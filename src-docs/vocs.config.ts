@@ -159,6 +159,9 @@ export default defineConfig({
         ['Errors', '/sdk/errors'],
         ['Limits', '/sdk/limits'],
       ]),
+      group('Integrations', [
+        ['ACP (Editors)', '/sdk/acp'],
+      ]),
       group('Reference', [
         ['Transport', '/sdk/reference/transport'],
         ['State', '/sdk/reference/state'],
