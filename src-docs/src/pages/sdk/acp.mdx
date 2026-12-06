@@ -49,6 +49,6 @@ If Zed cannot find `koma-acp` or `koma`, use their absolute paths (`"command"` f
 ## Modes and Options
 
 - **Approval modes** (`session/set_mode`): `ask` (default, prompts via `session/request_permission`), `auto` (approves tool gates in the session), and `reject` (denies approval-requiring gates).
-- **Config options** (`session/set_config_option`): `mode`, `model` (user-owned provider models from `config.get`), and `thought_level` (reasoning effort from `config.effort.get`).
+- **Config options** (`session/set_config_option`): `mode`, `model` (Main model from `config.get`), `thought_level` (reasoning effort from `config.effort.get`), plus per-role `model_config` selectors `planner_model`, `compactor_model`, `safeguard_model` (guardrails), and `awareness_model`.
 - **Lifecycle**: supports `session/new`, `session/load` (with transcript replay), `session/resume`, `session/list`, `session/close`, `session/delete`, and `session/cancel`.
-- **CLI flags**: `--koma <path>`, `--mode <ask|auto|reject>`, `--model <model-id>`, `--no-external-approvals`, `--timeout-ms <ms>`, and `--debug` (writes diagnostics to `stderr` only).
+- **CLI flags**: `--koma <path>`, `--mode <ask|auto|reject>`, `--model <model-id>`, `--planner-model <model>`, `--compactor-model <model>`, `--safeguard-model <model>`, `--awareness-model <model>`, `--no-external-approvals`, `--timeout-ms <ms>`, and `--debug` (writes diagnostics to `stderr` only).

@@ -104,6 +104,10 @@ If Zed cannot locate `koma-acp` or `koma`, set `"command"` to the full path of `
   - `mode` — stays in sync with `session/set_mode`.
   - `model` — populated from `config.get` (`view: "session"`); switches user-owned provider Main models via `session.configure`.
   - `thought_level` — populated from `config.effort.get` and updated via `config.effort.set`.
+  - `planner_model` — Planner role model (`category: "model_config"`); switches via `session.configure` or reverts to inheriting Main (`inherit_main`) via `config.roles.unassign`.
+  - `compactor_model` — Compactor role model (`category: "model_config"`); switches via `session.configure` or reverts to inheriting Main (`inherit_main`) via `config.roles.unassign`.
+  - `safeguard_model` — Safeguard (guardrails) classifier model (`category: "model_config"`); switches via `session.configure` or unassigns (`unassigned`) via `config.roles.unassign` (never inherits Main).
+  - `awareness_model` — Awareness role model (`category: "model_config"`); switches via `session.configure` or reverts to inheriting Main (`inherit_main`) via `config.roles.unassign`.
 
 ### Content, Skills, and Metadata
 
@@ -117,7 +121,11 @@ If Zed cannot locate `koma-acp` or `koma`, set `"command"` to the full path of `
 | --- | --- | --- | --- |
 | `--koma <path>` | `KOMA_EXECUTABLE` | `koma` | Path to the `koma` executable |
 | `--mode <ask\|auto\|reject>` | `KOMA_ACP_MODE` | `ask` | Initial approval mode |
-| `--model <model-id>` | `KOMA_ACP_MODEL` | *(Koma default)* | Default model ID for new sessions |
+| `--model <model-id>` | `KOMA_ACP_MODEL` | *(Koma default)* | Default Main model ID for new sessions |
+| `--planner-model <model>` | `KOMA_ACP_PLANNER_MODEL` | *(Koma config)* | Planner role model override for new sessions |
+| `--compactor-model <model>` | `KOMA_ACP_COMPACTOR_MODEL` | *(Koma config)* | Compactor role model override for new sessions |
+| `--safeguard-model <model>` | `KOMA_ACP_SAFEGUARD_MODEL` | *(Koma config)* | Safeguard (guardrails) model override for new sessions |
+| `--awareness-model <model>` | `KOMA_ACP_AWARENESS_MODEL` | *(Koma config)* | Awareness role model override for new sessions |
 | `--no-external-approvals` | — | `false` | Enforce daemon-level `approval: "reject"` with `external_approvals: false` |
 | `--timeout-ms <ms>` | — | *(SDK default)* | Timeout for Koma SDK calls in milliseconds |
 | `--debug` | `KOMA_ACP_DEBUG=1` | `false` | Write diagnostic logs to `stderr` |
