@@ -1,25 +1,38 @@
 import { describe, expect, test } from "bun:test"
-import { afterGc, CALM, CLEANUP_INTERVAL_MS, collectStep, GC_MISSES, GC_REARM_BYTES, GC_USEFUL_BYTES, LIVE_COLLECT_MS, TURN_END_SWEEP_MS, IDLE_COLLECT, IDLE_COLLECT_FLOOR, IDLE_COLLECT_MS, RECYCLE_GAP_MS, idleCollectDue, idleCollectResult, idleCollectStep, pressureLimits, pressureNotice, pressureTick, ramTone, recycleArmed, viewRecycleDue } from "./pressure.ts"
+import { act, createElement } from "react"
+import { testRender } from "@opentui/react/test-utils"
+import { afterGc, CALM, CLEANUP_INTERVAL_MS, collectStep, GC_MISSES, GC_REARM_BYTES, GC_USEFUL_BYTES, LIVE_COLLECT_MS, LIVE_SWEEP, LIVE_SWEEP_FLOOR, LIVE_SWEEP_MAX_MS, LIVE_SWEEP_MS, LIVE_SWEEP_SHARE, liveSweepDue, liveSweepResult, TURN_END_SWEEP_MS, IDLE_COLLECT, IDLE_COLLECT_FLOOR, IDLE_COLLECT_MS, RECYCLE_GAP_MS, idleCollectDue, idleCollectResult, idleCollectStep, pressureLimits, pressureNotice, pressureTick, ramTone, recycleArmed, useLiveSweep, viewRecycleDue } from "./pressure.ts"
 
 const MIB = 1024 * 1024
-const limits = { high: 768 * MIB, low: 512 * MIB, warn: 2048 * MIB }
+const limits = { high: 160 * MIB, low: 120 * MIB, warn: 512 * MIB }
 
 describe("pressure valve", () => {
   test("reads limits from KOMA_TERM_MEM and keeps defaults for bad parts", () => {
     expect(pressureLimits(undefined)).toEqual(limits)
     expect(pressureLimits("1000,600,3000")).toEqual({ high: 1000 * MIB, low: 600 * MIB, warn: 3000 * MIB })
-    expect(pressureLimits("900,,x")).toEqual({ high: 900 * MIB, low: 512 * MIB, warn: 2048 * MIB })
-    expect(pressureLimits("400").low).toBe(400 * MIB)
+    expect(pressureLimits("900,,x")).toEqual({ high: 900 * MIB, low: 120 * MIB, warn: 512 * MIB })
+    expect(pressureLimits("100").low).toBe(100 * MIB)
+  })
+
+  test("defaults fit a client whose target is under 100 MB", () => {
+    expect(IDLE_COLLECT_FLOOR).toBe(64 * MIB)
+    expect(GC_REARM_BYTES).toBe(32 * MIB)
+    expect(GC_USEFUL_BYTES).toBe(8 * MIB)
+    // A sweep from just above the high mark down to the low mark counts as useful.
+    expect(limits.high - limits.low).toBeGreaterThanOrEqual(GC_USEFUL_BYTES)
+    // An idle client sits between the floor and the high mark, so it collects without shrinking.
+    expect(IDLE_COLLECT_FLOOR).toBeLessThan(100 * MIB)
+    expect(limits.low).toBeGreaterThan(100 * MIB)
   })
 
   test("shrinks above the high mark and restores only below the low mark", () => {
     const start = CLEANUP_INTERVAL_MS
-    const hot = pressureTick(CALM, 800 * MIB, start, limits)
+    const hot = pressureTick(CALM, 170 * MIB, start, limits)
     expect(hot.reduced).toBe(true)
     expect(hot.cleanups).toBe(1)
-    const between = pressureTick(hot, 600 * MIB, start + 5000, limits)
+    const between = pressureTick(hot, 140 * MIB, start + 5000, limits)
     expect(between).toBe(hot)
-    const cool = pressureTick(between, 500 * MIB, start + 10_000, limits)
+    const cool = pressureTick(between, 110 * MIB, start + 10_000, limits)
     expect(cool.reduced).toBe(false)
     expect(cool.cleanups).toBe(1)
   })
@@ -27,37 +40,37 @@ describe("pressure valve", () => {
   test("cleans up at most once per interval, and the diagnostic signal ignores the high mark", () => {
     const first = pressureTick(CALM, 0, CLEANUP_INTERVAL_MS, limits, true)
     expect(first.cleanups).toBe(1)
-    expect(pressureTick(first, 900 * MIB, CLEANUP_INTERVAL_MS + 1000, limits).cleanups).toBe(1)
-    expect(pressureTick(first, 900 * MIB, 2 * CLEANUP_INTERVAL_MS, limits).cleanups).toBe(2)
+    expect(pressureTick(first, 180 * MIB, CLEANUP_INTERVAL_MS + 1000, limits).cleanups).toBe(1)
+    expect(pressureTick(first, 180 * MIB, 2 * CLEANUP_INTERVAL_MS, limits).cleanups).toBe(2)
   })
 
   test("stops forcing GC after two weak cleanups in a row, and then explains the short window", () => {
-    const hot = pressureTick(CALM, 800 * MIB, CLEANUP_INTERVAL_MS, limits)
-    expect(afterGc(hot, 800 * MIB, 800 * MIB - GC_USEFUL_BYTES)).toBe(hot)
-    const once = afterGc(hot, 800 * MIB, 790 * MIB)
+    const hot = pressureTick(CALM, 170 * MIB, CLEANUP_INTERVAL_MS, limits)
+    expect(afterGc(hot, 170 * MIB, 170 * MIB - GC_USEFUL_BYTES)).toBe(hot)
+    const once = afterGc(hot, 170 * MIB, 166 * MIB)
     expect(once.gcUseful).toBe(true)
     expect(pressureNotice(once)).toBeNull()
-    expect(afterGc(once, 800 * MIB, 700 * MIB).gcMisses).toBe(0)
-    const stuck = afterGc(once, 800 * MIB, 790 * MIB)
+    expect(afterGc(once, 170 * MIB, 150 * MIB).gcMisses).toBe(0)
+    const stuck = afterGc(once, 170 * MIB, 166 * MIB)
     expect(stuck.gcUseful).toBe(false)
     expect(pressureNotice(stuck)).toBe("Memory high; reduced history window.")
   })
 
   test("warns above the warning mark until RSS falls below the low mark", () => {
-    const warned = pressureTick(CALM, 2100 * MIB, CLEANUP_INTERVAL_MS, limits)
+    const warned = pressureTick(CALM, 520 * MIB, CLEANUP_INTERVAL_MS, limits)
     expect(warned.warned).toBe(true)
     expect(pressureNotice(warned)).toBe("Memory is high. History window reduced.")
-    expect(pressureTick(warned, 600 * MIB, 2 * CLEANUP_INTERVAL_MS, limits).warned).toBe(true)
-    expect(pressureTick(warned, 500 * MIB, 2 * CLEANUP_INTERVAL_MS, limits).warned).toBe(false)
+    expect(pressureTick(warned, 140 * MIB, 2 * CLEANUP_INTERVAL_MS, limits).warned).toBe(true)
+    expect(pressureTick(warned, 110 * MIB, 2 * CLEANUP_INTERVAL_MS, limits).warned).toBe(false)
   })
 
   test("GC that gave up turns back on once RSS grows past the re-arm margin", () => {
-    const hot = pressureTick(CALM, 800 * MIB, CLEANUP_INTERVAL_MS, limits)
-    const stuck = afterGc(afterGc(hot, 800 * MIB, 790 * MIB), 800 * MIB, 790 * MIB)
+    const hot = pressureTick(CALM, 170 * MIB, CLEANUP_INTERVAL_MS, limits)
+    const stuck = afterGc(afterGc(hot, 170 * MIB, 166 * MIB), 170 * MIB, 166 * MIB)
     expect(stuck.gcUseful).toBe(false)
-    expect(stuck.stuckRss).toBe(790 * MIB)
-    expect(pressureTick(stuck, 790 * MIB + GC_REARM_BYTES - 1, CLEANUP_INTERVAL_MS + 1000, limits).gcUseful).toBe(false)
-    const rearmed = pressureTick(stuck, 790 * MIB + GC_REARM_BYTES, CLEANUP_INTERVAL_MS + 1000, limits)
+    expect(stuck.stuckRss).toBe(166 * MIB)
+    expect(pressureTick(stuck, 166 * MIB + GC_REARM_BYTES - 1, CLEANUP_INTERVAL_MS + 1000, limits).gcUseful).toBe(false)
+    const rearmed = pressureTick(stuck, 166 * MIB + GC_REARM_BYTES, CLEANUP_INTERVAL_MS + 1000, limits)
     expect(rearmed.gcUseful).toBe(true)
     expect(rearmed.gcMisses).toBe(0)
     expect(rearmed.hint).toBe(false)
@@ -78,6 +91,28 @@ describe("pressure valve", () => {
     expect(end.action).toBe("full")
     expect(end.state.liveSeen).toBe(false)
     expect(collectStep(end.state, end.state.lastAt + 1000, true, hot).action).toBe("none")
+  })
+
+  test("a live turn over the live floor sweeps on its gap; a quiet or small client does not", () => {
+    expect(LIVE_SWEEP_FLOOR).toBeGreaterThan(IDLE_COLLECT_FLOOR)
+    const hot = LIVE_SWEEP_FLOOR
+    const t0 = LIVE_SWEEP_MS
+    expect(liveSweepDue(LIVE_SWEEP, t0, true, hot)).toBe(true)
+    expect(liveSweepDue(LIVE_SWEEP, t0, false, hot)).toBe(false)
+    expect(liveSweepDue(LIVE_SWEEP, t0, true, LIVE_SWEEP_FLOOR - 1)).toBe(false)
+    const swept = liveSweepResult(LIVE_SWEEP, t0, 15)
+    expect(swept).toEqual({ at: t0, gap: LIVE_SWEEP_MS })
+    expect(liveSweepDue(swept, t0 + LIVE_SWEEP_MS - 1, true, hot)).toBe(false)
+    expect(liveSweepDue(swept, t0 + LIVE_SWEEP_MS, true, hot)).toBe(true)
+  })
+
+  test("a slow live sweep stretches the gap to keep sweeping a small share of the turn", () => {
+    const slow = liveSweepResult(LIVE_SWEEP, 1000, 100)
+    expect(slow.gap).toBe(100 * LIVE_SWEEP_SHARE)
+    expect(liveSweepDue(slow, 1000 + LIVE_SWEEP_MS, true, LIVE_SWEEP_FLOOR)).toBe(false)
+    expect(liveSweepDue(slow, 1000 + slow.gap, true, LIVE_SWEEP_FLOOR)).toBe(true)
+    expect(liveSweepResult(slow, 2000, 10_000).gap).toBe(LIVE_SWEEP_MAX_MS)
+    expect(liveSweepResult(slow, 2000, 5).gap).toBe(LIVE_SWEEP_MS)
   })
 
   test("a turn end retries a paused sweep", () => {
@@ -114,13 +149,13 @@ describe("pressure valve", () => {
   })
 
   test("view recycle is disabled; the launcher gap helper still arms after the wait", () => {
-    const stuck = { ...pressureTick(CALM, 800 * MIB, CLEANUP_INTERVAL_MS, limits), gcUseful: false }
-    expect(viewRecycleDue(stuck, 800 * MIB, limits.high, true, true)).toBe(false)
-    expect(viewRecycleDue(stuck, 800 * MIB, limits.high, false, true)).toBe(false)
+    const stuck = { ...pressureTick(CALM, 170 * MIB, CLEANUP_INTERVAL_MS, limits), gcUseful: false }
+    expect(viewRecycleDue(stuck, 170 * MIB, limits.high, true, true)).toBe(false)
+    expect(viewRecycleDue(stuck, 170 * MIB, limits.high, false, true)).toBe(false)
     expect(viewRecycleDue(stuck, limits.high - 1, limits.high, true, true)).toBe(false)
-    expect(viewRecycleDue({ ...stuck, gcUseful: true }, 800 * MIB, limits.high, true, true)).toBe(false)
-    expect(viewRecycleDue({ ...stuck, reduced: false }, 800 * MIB, limits.high, true, true)).toBe(false)
-    expect(viewRecycleDue(stuck, 800 * MIB, limits.high, true, false)).toBe(false)
+    expect(viewRecycleDue({ ...stuck, gcUseful: true }, 170 * MIB, limits.high, true, true)).toBe(false)
+    expect(viewRecycleDue({ ...stuck, reduced: false }, 170 * MIB, limits.high, true, true)).toBe(false)
+    expect(viewRecycleDue(stuck, 170 * MIB, limits.high, true, false)).toBe(false)
     expect(recycleArmed(1_000, 0)).toBe(true)
     expect(recycleArmed(1_000, 1_000)).toBe(false)
     expect(recycleArmed(1_000 + RECYCLE_GAP_MS, 1_000)).toBe(true)
@@ -128,8 +163,32 @@ describe("pressure valve", () => {
 
   test("the RAM row stays dim until the window shrinks, and turns error at the warn mark", () => {
     expect(ramTone(CALM)).toBe("dim")
-    const hot = pressureTick(CALM, 800 * MIB, CLEANUP_INTERVAL_MS, limits)
+    const hot = pressureTick(CALM, 170 * MIB, CLEANUP_INTERVAL_MS, limits)
     expect(ramTone(hot)).toBe("warn")
-    expect(ramTone(pressureTick(CALM, 2100 * MIB, CLEANUP_INTERVAL_MS, limits))).toBe("error")
+    expect(ramTone(pressureTick(CALM, 520 * MIB, CLEANUP_INTERVAL_MS, limits))).toBe("error")
   })
+})
+
+test("useLiveSweep sweeps a hot live turn once per gap and never a quiet one", async () => {
+  const wait = (ms: number) => act(async () => { await new Promise((resolve) => setTimeout(resolve, ms)) })
+  const live = { current: false }
+  let sweeps = 0
+  function Probe() {
+    useLiveSweep(() => live.current, () => LIVE_SWEEP_FLOOR, 5, () => { sweeps++ })
+    return createElement("box")
+  }
+  const view = await testRender(createElement(Probe), { width: 10, height: 4 })
+  try {
+    await wait(40)
+    expect(sweeps).toBe(0)
+    live.current = true
+    await wait(60)
+    // The gap is LIVE_SWEEP_MS; ticks every 5 ms do not sweep again inside it.
+    expect(sweeps).toBe(1)
+    live.current = false
+    await wait(40)
+    expect(sweeps).toBe(1)
+  } finally {
+    await act(async () => { await view.dispose() })
+  }
 })

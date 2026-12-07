@@ -21,10 +21,13 @@
 //! builder, so the wire projection can never drift from a second hand-rolled copy.
 
 mod diff;
+pub mod lean;
 pub(crate) mod projection;
+pub mod window;
 
 #[allow(unused_imports)]
-pub use diff::diff_for_client;
+pub use diff::{diff_for_client, DiffOpts};
+pub use lean::{lean_for_client, trim_for_wire};
 #[cfg(test)]
 pub use diff::{diff, DiffResult};
 pub use projection::{bash_job_views, build_snapshot, build_snapshot_with_mode, mode_snapshot};

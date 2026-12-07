@@ -1,4 +1,4 @@
-import { useRef } from "react"
+import { useMemo, useRef } from "react"
 import { useKeyboard } from "@opentui/react"
 import type { ScrollBoxRenderable } from "@opentui/core"
 import { BORDER_BOTTOM, scrollbars, type Theme } from "../theme.ts"
@@ -44,9 +44,27 @@ export function SubagentPanel({
   )
 }
 
+export const VIEWER_MESSAGES = 40
+export const VIEWER_BYTES = 256 * 1024
+export const VIEWER_LIVE_CHARS = 64 * 1024
+
+export function viewerTail(messages: Rec[], maxMessages: number, maxBytes: number): { from: number; rows: Rec[] } {
+  let from = messages.length
+  let bytes = 0
+  while (from > 0 && messages.length - from < maxMessages) {
+    const size = str(messages[from - 1]!.content).length
+    if (from < messages.length && bytes + size > maxBytes) break
+    bytes += size
+    from--
+  }
+  return { from, rows: messages.slice(from) }
+}
+
+const lastChars = (text: string, max: number) => (text.length > max ? text.slice(text.length - max) : text)
+
 export function AgentViewer({ agent, theme }: { agent: Rec | null; theme: Theme }) {
-  const messages = rows(agent?.messages)
-  const lines = messages.map((row) => `${str(row.role)}\n${str(row.content)}`)
+  const source = agent?.messages
+  const tail = useMemo(() => viewerTail(rows(source), VIEWER_MESSAGES, VIEWER_BYTES), [source])
   const scroll = useRef<ScrollBoxRenderable | null>(null)
   useKeyboard((key) => {
     if (key.eventType === "release") return
@@ -55,13 +73,14 @@ export function AgentViewer({ agent, theme }: { agent: Rec | null; theme: Theme 
     if (key.name === "pageup") scroll.current?.scrollBy(-1, "viewport")
     if (key.name === "pagedown") scroll.current?.scrollBy(1, "viewport")
   })
-  const live = str(agent?.live_text)
+  const live = lastChars(str(agent?.live_text), VIEWER_LIVE_CHARS)
+  const hidden = tail.from + num(agent?.messages_base)
   return (
     <box flexGrow={1} flexDirection="column" backgroundColor={theme.bg}>
       <text fg={theme.dim}>{` ${str(agent?.label) || str(agent?.name) || "sub-agent"}`}</text>
       <box height={1} border={BORDER_BOTTOM} borderColor={theme.dim} />
       <box flexGrow={1} flexDirection="column" paddingLeft={1} paddingTop={1}>
-<scrollbox ref={scroll} flexGrow={1} minHeight={0} scrollY focusable={false} scrollbarOptions={scrollbars(theme)}>{lines.map((line, i) => <text key={i} fg={theme.fg}>{line}</text>)}{live ? <text fg={theme.fg}>{live}</text> : null}</scrollbox>
+<scrollbox ref={scroll} flexGrow={1} minHeight={0} scrollY focusable={false} scrollbarOptions={scrollbars(theme)}>{hidden > 0 ? <text key="earlier" fg={theme.dim}>{`… ${hidden} earlier messages`}</text> : null}{tail.rows.map((row, i) => <text key={tail.from + i} fg={theme.fg}>{`${str(row.role)}\n${lastChars(str(row.content), VIEWER_BYTES)}`}</text>)}{live ? <text fg={theme.fg}>{live}</text> : null}</scrollbox>
       </box>
       <text fg={theme.dim}> ↑↓ scroll · esc back</text>
     </box>

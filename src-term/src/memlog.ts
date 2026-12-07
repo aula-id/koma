@@ -2,7 +2,21 @@ import { appendFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-type Counts = { loadedMessages: number; mountedMessages: number; mountedTurns: number; loadedContentBytes: number; streaming: boolean; cleanups: number }
+type Counts = {
+  /** Absolute history index of the first loaded message. */
+  base: number
+  /** Length of the daemon's history. */
+  total: number
+  /** The newest messages are not loaded (the reader paged far back). */
+  detached: boolean
+  loadedMessages: number
+  mountedMessages: number
+  mountedRows?: number
+  mountedTurns: number
+  loadedContentBytes: number
+  streaming: boolean
+  cleanups: number
+}
 
 export const memlogEnabled = process.env.KOMA_TERM_MEMLOG === "1"
 let source: (() => Counts) | null = null

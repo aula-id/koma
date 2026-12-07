@@ -105,6 +105,7 @@ fn daemon_selftest_inner() -> Result<()> {
         let attach = serde_json::to_vec(&ClientRequest::Attach {
             foreground_id: None,
             cwd: None,
+            sync: None,
         })?;
         write_frame(&mut stream, &attach).await?;
         let mut saw_snapshot = false;

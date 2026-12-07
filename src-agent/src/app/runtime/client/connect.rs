@@ -98,6 +98,7 @@ pub(crate) fn connect_attach_and_handshake(
     let _ = req_tx.send(ClientRequest::Attach {
         foreground_id: None,
         cwd,
+        sync: None,
     });
 
     // Pre-render handshake: pull frames until the daemon's `Hello` (bounded). `Hello`

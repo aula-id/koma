@@ -40,7 +40,13 @@ test("a session with no socket, pid, or lock is free", () => {
 
 test("local daemon link probes and attaches over a Unix socket or Windows named pipe", async () => {
   const requests = await attachFixture([])
-  expect(requests).toContainEqual({ Attach: { foreground_id: null, cwd: process.cwd() } })
+  const attach = requests.find((request): request is { Attach: Record<string, unknown> } =>
+    typeof request === "object" && request !== null && "Attach" in request)
+  expect(attach?.Attach).toMatchObject({
+    foreground_id: null,
+    cwd: process.cwd(),
+    sync: { progress_deltas: true, session_patch: true, history_window: expect.any(Object) },
+  })
   expect(requests).toContain("GetMenuCapabilities")
   expect(requests).not.toContainEqual({ SetProgressDeltas: { enabled: true } })
   expect(requests).not.toContain("Resync")

@@ -216,6 +216,22 @@ pub(super) struct HubClient {
     pub(super) usage_reader: bool,
     /// Receives `StateDelta::SessionProgress` instead of a full snapshot per agent step.
     pub(super) progress_deltas: bool,
+    /// Opted in via `Attach { sync: Some(ClientSync { session_patch: true, .. }) }`: this
+    /// client's baselines are lean (`ipc::snapshot::lean_for_client`), its full snapshots
+    /// are cut for the wire, and it receives `SessionPatch` / `SubagentToken` /
+    /// `GlobalPatch` deltas.
+    pub(super) session_patch: bool,
+    /// Opted in via `Attach { sync: Some(ClientSync { history_window: Some(..), .. }) }`
+    /// (clamped): every full snapshot SENT to this client carries only each session's
+    /// tail window (`ipc::snapshot::window`); its baseline keeps the full history, so
+    /// `SessionProgress` indices stay absolute. Older ranges come via `GetHistory`.
+    pub(super) history_window: Option<crate::ipc::proto::HistoryWindow>,
+    /// This connection's history-epoch seed (unix micros, taken at each windowed
+    /// attach); 0 for a client without `history_window`.
+    pub(super) epoch_seed: u64,
+    /// Per-session history epochs that moved off `epoch_seed` (a session absent here is
+    /// at `epoch_seed`). Bumped on a history rewrite, `Resync` and a forced resync.
+    pub(super) history_epochs: std::collections::HashMap<String, u64>,
 }
 
 /// The sync-loop <-> per-client-task bridge + the render-state streaming engine

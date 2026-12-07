@@ -1,7 +1,10 @@
 use std::time::{Duration, Instant};
 
 use crate::app::state::{AppState, SessionRuntime};
-use crate::ipc::proto::{ClientRequest, DaemonEvent, DaemonFrame, StateDelta, StateSnapshot};
+use crate::ipc::proto::{
+    ClientRequest, DaemonEvent, DaemonFrame, GlobalPatch, SessionPatch, SessionSnapshot, StateDelta,
+    StateSnapshot,
+};
 
 use crate::app::runtime::client_shadow::*;
 
@@ -207,6 +210,7 @@ pub(super) fn apply_frame(
         | DaemonEvent::AttachSession { .. }
         | DaemonEvent::RunUpdate
         | DaemonEvent::FileSearchResults { .. }
+        | DaemonEvent::HistoryPage { .. }
         | DaemonEvent::PasteBody { .. }
         | DaemonEvent::AttachmentLocated { .. }
         | DaemonEvent::ModelList { .. }
@@ -587,6 +591,51 @@ pub(super) fn apply_delta(shadow: &mut AppState, delta: StateDelta) -> FrameEffe
             }
             FrameEffect::none()
         }
+        // The three `session_patch` deltas: this shadow never opts in, so it never
+        // receives them, but folds them faithfully anyway.
+        StateDelta::SessionPatch(patch) => apply_session_patch(shadow, *patch),
+        StateDelta::SubagentToken {
+            session_id,
+            id,
+            text,
+        } => {
+            if let Some(rt) = session_by_id_mut(shadow, &session_id) {
+                if let Some(agent) = rt.subagents.iter_mut().find(|a| a.id == id) {
+                    agent.live_text.push_str(&text);
+                    return FrameEffect::light();
+                }
+            }
+            FrameEffect::none()
+        }
+        StateDelta::GlobalPatch(patch) => {
+            let GlobalPatch {
+                palette_sel,
+                file_palette,
+                command_palette: _,
+                pending_attachments,
+                subagents_open,
+                subagent_sel,
+                agent_viewer,
+                // Client-owned, as on the Snapshot path.
+                agent_viewer_scroll: _,
+                agent_viewer_follow: _,
+                pending_steer_sel,
+                pending_steer_focus,
+            } = *patch;
+            if shadow.rest.agent_viewer != agent_viewer {
+                shadow.rest.agent_viewer_scroll = 0;
+                shadow.rest.agent_viewer_follow = true;
+            }
+            shadow.rest.agent_viewer = agent_viewer;
+            shadow.rest.subagents_open = subagents_open;
+            shadow.rest.subagent_sel = subagent_sel;
+            shadow.rest.palette_sel = palette_sel;
+            shadow.rest.pending_steer_sel = pending_steer_sel;
+            shadow.rest.pending_steer_focus = pending_steer_focus;
+            shadow.rest.fg_mut().pending_attachments = pending_attachments;
+            shadow.rest.file_palette = file_palette;
+            FrameEffect::full()
+        }
         StateDelta::Toast {
             session,
             id,
@@ -600,6 +649,136 @@ pub(super) fn apply_delta(shadow: &mut AppState, delta: StateDelta) -> FrameEffe
             FrameEffect::light()
         }
     }
+}
+
+/// Fold a [`SessionPatch`] into the shadow session it names: replace the small
+/// per-session fields, and rebuild the sub-agent rows (when sent) the way the Snapshot
+/// path does while keeping each agent's existing body unless the patch supplies one.
+fn apply_session_patch(shadow: &mut AppState, patch: SessionPatch) -> FrameEffect {
+    let Some(rt) = session_by_id_mut(shadow, &patch.session_id) else {
+        return FrameEffect::none();
+    };
+    let SessionPatch {
+        session_id,
+        name,
+        cwd,
+        // The shadow's `waiting` mirrors the composite `working` flag, which rides
+        // `SessionStatusChanged`; the projection's own `waiting` has no shadow slot.
+        waiting: _,
+        awaiting_approval,
+        approval_reason,
+        pending_tool_calls,
+        tool_idx,
+        subagents,
+        subagent_bodies,
+        pending_subagents,
+        bash_jobs,
+        resolved_model_id,
+        effort,
+        loaded_skill_names,
+        model_routes,
+        pending_steer,
+        pending_steer_attachments,
+        plan_todos,
+        file_changes,
+        sdlc_phase,
+        sdlc_goal,
+        sdlc_branch,
+        sdlc_open,
+        sdlc_sealed,
+    } = patch;
+    // Reuse the Snapshot-path reconstruction for every list field: project the patch as
+    // a body-free session and lift the rebuilt fields off it.
+    let built = shadow_session_runtime(&SessionSnapshot {
+        id: session_id,
+        turn: None,
+        name,
+        cwd,
+        messages: Vec::new(),
+        committed_reasoning: Vec::new(),
+        messages_base: 0,
+        messages_total: 0,
+        history_epoch: 0,
+        streaming: None,
+        stream_reasoning: String::new(),
+        tokens_in: 0,
+        tokens_out: 0,
+        cost: 0.0,
+        tokens_cached: 0,
+        context_usage: None,
+        waiting: false,
+        awaiting_approval,
+        approval_reason,
+        pending_tool_calls,
+        tool_idx,
+        working: false,
+        finished_unseen: false,
+        subagents: Vec::new(),
+        pending_subagents,
+        resolved_model_id,
+        effort,
+        loaded_skill_names,
+        model_routes,
+        pending_steer,
+        pending_steer_attachments,
+        bash_jobs,
+        file_changes,
+        plan_todos,
+        sdlc_phase,
+        sdlc_goal,
+        sdlc_branch,
+        sdlc_open,
+        sdlc_sealed,
+    });
+    if let (Some(session), Some(from)) = (rt.session.as_mut(), built.session.as_ref()) {
+        session.name = from.name.clone();
+        session.settings.name = from.settings.name.clone();
+        session.settings.model = from.settings.model.clone();
+    }
+    rt.active_cwd = built.active_cwd;
+    rt.awaiting_approval = built.awaiting_approval;
+    rt.approval_reason = built.approval_reason;
+    rt.pending_tool_calls = built.pending_tool_calls;
+    rt.tool_idx = built.tool_idx;
+    rt.projected_loaded_skill_names = built.projected_loaded_skill_names;
+    rt.model_routes = built.model_routes;
+    rt.pending_subagents = built.pending_subagents;
+    rt.bash_jobs = built.bash_jobs;
+    rt.file_changes = built.file_changes;
+    rt.plan_todos = built.plan_todos;
+    rt.pending_steer = built.pending_steer;
+    rt.sdlc_phase = built.sdlc_phase;
+    rt.sdlc_branch = built.sdlc_branch;
+    rt.sdlc_goal = built.sdlc_goal;
+    rt.sdlc_open = built.sdlc_open;
+    rt.sdlc_sealed = built.sdlc_sealed;
+    if let Some(rows) = subagents {
+        let mut old = std::mem::take(&mut rt.subagents);
+        rt.subagents = rows
+            .iter()
+            .map(|row| {
+                let mut agent = shadow_subagent(row);
+                if let Some(prev) = old.iter_mut().find(|a| a.id == row.id) {
+                    agent.messages = std::mem::take(&mut prev.messages);
+                    agent.transcript = std::mem::take(&mut prev.transcript);
+                }
+                agent
+            })
+            .collect();
+    }
+    for body in subagent_bodies {
+        if let Some(agent) = rt.subagents.iter_mut().find(|a| a.id == body.id) {
+            let mut messages = body.messages;
+            for (i, msg) in messages.iter_mut().enumerate() {
+                if let Some(Some(reasoning)) = body.committed_reasoning.get(i) {
+                    msg.reasoning = Some(reasoning.clone());
+                }
+            }
+            agent.messages = messages;
+        }
+    }
+    reconcile_work_clock(shadow);
+    FrameEffect::full()
 }
 
 /// Find a shadow session runtime by its stable id (mutable).
@@ -627,5 +806,88 @@ pub(super) fn reconcile_work_clock(shadow: &mut AppState) {
         }
     } else {
         shadow.rest.work_since = None;
+    }
+}
+
+#[cfg(test)]
+mod patch_tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+    use super::*;
+    use crate::app::mode::Mode;
+    use crate::dto::chat::{ChatMessage, Role};
+    use crate::ipc::proto::{SubAgentSnapshot, SubagentBody};
+
+    fn agent(id: usize, messages: Vec<ChatMessage>) -> SubAgentSnapshot {
+        SubAgentSnapshot {
+            id,
+            name: "general".into(),
+            label: "task".into(),
+            status: "running".into(),
+            detached: false,
+            blocking: false,
+            steps: 1,
+            transcript: vec!["t".into()],
+            messages,
+            live_text: "live".into(),
+            committed_reasoning: Vec::new(),
+            messages_base: 0,
+        }
+    }
+
+    #[test]
+    fn shadow_folds_patch_deltas() {
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let _guard = runtime.enter();
+        let mut shadow = AppState::new(Mode::Chat);
+        let mut snap = crate::ipc::snapshot::build_snapshot(&AppState::new(Mode::Chat));
+        let id = snap.sessions[0].id.clone();
+        snap.sessions[0].subagents = vec![agent(4, vec![ChatMessage::new(Role::User, "kept")])];
+        apply_snapshot(&mut shadow, snap);
+
+        let mut row = agent(4, Vec::new());
+        row.steps = 5;
+        row.transcript.clear();
+        let patch = SessionPatch {
+            session_id: id.clone(),
+            name: "renamed".into(),
+            cwd: "/w".into(),
+            awaiting_approval: true,
+            tool_idx: 2,
+            subagents: Some(vec![row, agent(5, Vec::new())]),
+            pending_steer: vec!["next".into()],
+            sdlc_open: Some(3),
+            ..SessionPatch::default()
+        };
+        assert!(apply_delta(&mut shadow, StateDelta::SessionPatch(Box::new(patch))).snapshot);
+        let rt = shadow.rest.fg();
+        assert!(rt.awaiting_approval && rt.tool_idx == 2 && rt.sdlc_open == Some(3));
+        assert_eq!(rt.session.as_ref().unwrap().name, "renamed");
+        assert_eq!(rt.pending_steer.len(), 1);
+        assert_eq!(rt.subagents.len(), 2);
+        assert_eq!(rt.subagents[0].messages[0].content, "kept", "body kept without a new one");
+        assert_eq!(rt.subagents[0].transcript, vec!["t".to_string()]);
+
+        let patch = SessionPatch {
+            session_id: id.clone(),
+            subagent_bodies: vec![SubagentBody {
+                id: 5,
+                messages_base: 9,
+                messages: vec![ChatMessage::new(Role::Assistant, "new")],
+                committed_reasoning: vec![Some("why".into())],
+            }],
+            ..SessionPatch::default()
+        };
+        apply_delta(&mut shadow, StateDelta::SessionPatch(Box::new(patch)));
+        let five = &shadow.rest.fg().subagents[1];
+        assert_eq!(five.messages[0].content, "new");
+        assert_eq!(five.messages[0].reasoning.as_deref(), Some("why"));
+
+        let effect = apply_delta(&mut shadow, StateDelta::SubagentToken { session_id: id, id: 5, text: "+".into() });
+        assert!(effect.visual && !effect.snapshot);
+        assert_eq!(shadow.rest.fg().subagents[1].live_text, "live+");
+
+        let global = GlobalPatch { palette_sel: 3, agent_viewer: Some(1), ..GlobalPatch::default() };
+        assert!(apply_delta(&mut shadow, StateDelta::GlobalPatch(Box::new(global))).snapshot);
+        assert_eq!((shadow.rest.palette_sel, shadow.rest.agent_viewer), (3, Some(1)));
     }
 }

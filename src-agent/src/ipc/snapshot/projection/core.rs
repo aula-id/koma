@@ -100,6 +100,9 @@ pub fn session_snapshot(
             .unwrap_or_default(),
         messages,
         committed_reasoning,
+        messages_base: 0,
+        messages_total: 0,
+        history_epoch: 0,
         streaming: rt.streaming.clone(),
         stream_reasoning: rt.stream_reasoning.clone(),
         tokens_in: rt.tokens_in,
@@ -268,6 +271,7 @@ fn subagent_snapshot(sa: &crate::app::subagent::SubAgent) -> SubAgentSnapshot {
         messages: sa.messages.clone(),
         live_text: sa.live_text.clone(),
         committed_reasoning,
+        messages_base: 0,
     }
 }
 

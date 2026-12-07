@@ -1,21 +1,22 @@
 import { BoxRenderable, CodeRenderable, type RenderNodeContext } from "@opentui/core"
-import { syntaxClient } from "./syntax.ts"
+import { holdSyntax, markdownHighlighter, noteSyntaxUse } from "./syntax.ts"
 import type { Renderable, ScrollBoxRenderable, SyntaxStyle, TextareaRenderable, TextareaAction } from "@opentui/core"
 import { useKeyboard, useRenderer } from "@opentui/react"
 import { charIndexAt, composerIsAhead, mergeComposerChange, utf16Offset } from "./caret.ts"
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import {
-  CHAT_TURNS_DEFAULT,
-  CHAT_MOUNT_TURNS,
-  CHAT_WINDOW_BYTES,
   assignSlots,
   countTurns,
   historyRows,
+  isDetached,
+  keepRange,
   messageSize,
   nextRenderFrom,
-  visibleFromTurn,
-  windowEnd,
   shiftWindow,
+  tailFrom,
+  turnOwners,
+  windowBudget,
+  windowEnd,
 } from "./history.ts"
 import { FolderGuide } from "./dirs.tsx"
 import { PALETTE_VISIBLE, commandSuggestions, commandSuggestionOffset, paletteWindow } from "./palette.ts"
@@ -36,7 +37,7 @@ import { BORDER_LEFT, BORDER_TOP, scrollbars, type Theme } from "./theme.ts"
 const ATTACHMENT_ROW = { flexDirection: "row", flexWrap: "wrap" } as const
 import { Toast, type LocalNotice } from "./toast.tsx"
 import { memlogEnabled, registerMemorySource } from "./memlog.ts"
-import { CALM, IDLE_COLLECT_MS, ramTone, useCleaning, useIdleCollect, usePressureValve, type Pressure } from "./pressure.ts"
+import { CALM, fullSweep, IDLE_COLLECT_MS, ramTone, useCleaning, useIdleCollect, useLiveSweep, usePressureValve, type Pressure } from "./pressure.ts"
 import { memoryFootprint } from "./footprint.ts"
 
 function useTerminalSize() {
@@ -72,6 +73,30 @@ export const PALETTE_KEYS = [
   { name: "tab", action: "palette-nav" as const },
 ]
 
+/** Wait after the first history lands, so the attach snapshot's parse garbage and first paint have settled. */
+export const STARTUP_SWEEP_MS = 1500
+
+/**
+ * One sweep shortly after the first history renders. The attach snapshot is parsed whole
+ * and the first paint allocates widely; the freed pages otherwise stay in the footprint
+ * until a later sweep, which kept the first seconds of a long session near 100 MB.
+ */
+function useStartupSweep(ready: boolean): void {
+  const done = useRef(false)
+  useEffect(() => {
+    if (!ready || done.current) return
+    done.current = true
+    const timer = setTimeout(() => {
+      try {
+        fullSweep()
+      } catch {
+        // A failed sweep frees nothing.
+      }
+    }, STARTUP_SWEEP_MS)
+    return () => clearTimeout(timer)
+  }, [ready])
+}
+
 export function Chat({
   snap,
   theme,
@@ -87,6 +112,7 @@ export function Chat({
   onFlushError,
   onRecycle: _onRecycle,
   roomOn = false,
+  history,
 }: {
   snap: Snapshot
   theme: Theme
@@ -104,6 +130,8 @@ export function Chat({
   onRecycle?: (id: string) => void
   /** A secure room is running beside this chat. */
   roomOn?: boolean
+  /** History paging for a windowed daemon. Keep its identity across renders. */
+  history?: HistoryAccess
 }) {
   void _onRecycle
   const flushRef = useRef<() => Promise<boolean>>(async () => true)
@@ -118,6 +146,7 @@ export function Chat({
     },
     IDLE_COLLECT_MS,
   )
+  useStartupSweep(session != null && session.messages.length > 0)
   const cleaning = useCleaning()
   if (!session) {
     return (
@@ -137,7 +166,7 @@ export function Chat({
     <box flexDirection="column" flexGrow={1} backgroundColor={theme.bg} paddingTop={1} paddingBottom={1}>
       {snap.global.toast ? <Toast key={`daemon:${snap.global.toast_event_id ?? snap.global.toast.join(":")}`} id={snap.global.toast_event_id ?? snap.global.toast.join(":")} kind={snap.global.toast[0]} text={snap.global.toast[1]} theme={theme} hidden={notice != null} /> : null}
       {notice ? <Toast key={`local:${notice.id}`} id={notice.id} kind={notice.kind ?? "info"} text={notice.text} theme={theme} onDismiss={onNoticeDismiss} /> : null}
-      <HistoryPane session={session} theme={theme} syntaxStyle={syntaxStyle} onPressure={setPressure} />
+      <HistoryPane session={session} theme={theme} syntaxStyle={syntaxStyle} onPressure={setPressure} history={history} />
       <Steers session={session} theme={theme} selected={snap.global.pending_steer_sel} focused={snap.global.pending_steer_focus} />
       <Composer
         snap={snap}
@@ -177,33 +206,62 @@ function modeMark(agentMode: string, session: SessionSnap | undefined): { icon: 
   }
 }
 
+/**
+ * History paging for a windowed daemon (`DaemonLink.fetchHistory` / `setView`).
+ * `fetch` resolves true once the page is in the session the pane is given next.
+ */
+export type HistoryAccess = {
+  fetch: (sessionId: string, at: { before: number } | { after: number }) => Promise<boolean>
+  view: (sessionId: string, view: { keepFrom: number; keepTo: number } | null) => void
+}
+
+type PageKind = "older" | "newer" | "tail"
+
 export function HistoryPane({
   session,
   theme,
   syntaxStyle,
   onPressure,
+  history,
+  latestRef,
 }: {
   session: SessionSnap
   theme: Theme
   syntaxStyle: SyntaxStyle
   onPressure?: (pressure: Pressure) => void
+  history?: HistoryAccess
+  /** Set to a function that jumps to the newest messages and follows them. */
+  latestRef?: { current: (() => void) | null }
 }) {
   const scrollRef = useRef<ScrollBoxRenderable | null>(null)
   const stickRef = useRef(true)
   const expandingRef = useRef(false)
   const restoreRef = useRef<(() => void) | null>(null)
-  // A forward page drops the turns above the viewport. The scroll offset falls
-  // to 0, which is the top of the new page, not a request to load older turns.
+  // A forward page drops the rows above the viewport. The scroll offset falls
+  // to 0, which is the top of the new page, not a request to load older rows.
   const pagedForward = useRef(false)
   const sessionRef = useRef(session)
   sessionRef.current = session
-  const rows = useMemo(() => historyRows(session.messages), [session.messages])
+  // Absolute index of messages[0]; rows carry absolute `sourceIndex`.
+  const base = session.base ?? 0
+  const detached = isDetached({ base, total: session.total ?? base + session.messages.length, messages: session.messages })
+  // A history page in flight, and whether the last one landed in the session.
+  const pendingPage = useRef<PageKind | null>(null)
+  const pageLanded = useRef(false)
+  const [pageTick, setPageTick] = useState(0)
+  const rows = useMemo(() => historyRows(session.messages, base), [session.messages, base])
+  // The turn each row belongs to, so a turn whose head is not mounted keeps its id and slot.
+  const owners = useMemo(() => turnOwners(rows), [rows])
   const historyKey = `${session.id}:${session.history_rev}`
-  const [from, setFrom] = useState(() => visibleFromTurn(historyRows(session.messages), CHAT_TURNS_DEFAULT, CHAT_WINDOW_BYTES))
+  const historyKeyRef = useRef(historyKey)
+  historyKeyRef.current = historyKey
+  const [from, setFrom] = useState(() => {
+    const full = windowBudget(false)
+    return tailFrom(historyRows(session.messages, session.base ?? 0), full.tailRows, full.tailBytes)
+  })
   const [following, setFollowing] = useState(true)
   const [sticky, setSticky] = useState<ChatMessage | null>(null)
-  // Moved during render: a commit with the stale window mounts and drops whole
-  // turns, and OpenTUI keeps some native memory for every destroyed renderable.
+  // Moved during render, so no commit mounts the stale window and then drops its rows.
   const [seen, setSeen] = useState({ rows, historyKey })
   const pressureCleanup = useRef(() => {})
   const pressure = usePressureValve(
@@ -211,27 +269,36 @@ export function HistoryPane({
     () => pressureCleanup.current(),
     (run) => { const box = scrollRef.current; if (box) box.afterLayout(run); else run() },
   )
+  // A streaming reply leaves garbage faster than the idle collector's hints free it.
+  useLiveSweep(() => {
+    const live = sessionRef.current
+    return !live.awaiting_approval && Boolean(live.working || live.waiting || live.streaming || live.stream_reasoning)
+  })
   const reduced = pressure.reduced
-  const mountBytes = reduced ? CHAT_WINDOW_BYTES / 2 : CHAT_WINDOW_BYTES
-  const step = reduced ? 15 : 30
+  const budget = windowBudget(reduced)
   if (seen.rows !== rows || seen.historyKey !== historyKey) {
     const sessionChanged = seen.historyKey !== historyKey
     if (sessionChanged) {
       stickRef.current = true
       setFollowing(true)
       setSticky(null)
+      // A page asked for the replaced history is dropped when it lands.
+      if (pendingPage.current) {
+        pendingPage.current = null
+        expandingRef.current = false
+      }
     }
-    const next = nextRenderFrom(seen.rows, rows, from, stickRef.current, CHAT_TURNS_DEFAULT, sessionChanged, 0, mountBytes)
+    const next = nextRenderFrom(seen.rows, rows, from, stickRef.current, sessionChanged, budget.tailRows, budget.tailBytes)
     setSeen({ rows, historyKey })
     if (next !== from) setFrom(next)
   }
-  const end = windowEnd(rows, from, reduced ? CHAT_TURNS_DEFAULT : CHAT_MOUNT_TURNS, mountBytes)
+  const end = windowEnd(rows, from, budget.mountRows, budget.mountBytes)
 
   useEffect(() => { onPressure?.(pressure) }, [onPressure, pressure])
 
   useEffect(() => {
     if (!stickRef.current) return
-    const tail = visibleFromTurn(rows, CHAT_TURNS_DEFAULT, mountBytes)
+    const tail = tailFrom(rows, budget.tailRows, budget.tailBytes)
     setFrom((current) => current === tail ? current : tail)
   }, [reduced])
 
@@ -246,9 +313,73 @@ export function HistoryPane({
     })
   }, [from, pressure.cleanups])
 
+  /**
+   * Ask the daemon for the page beyond the loaded range. Scrolling waits until it lands;
+   * then the pane runs the same page step again over the longer rows.
+   */
+  function requestPage(kind: PageKind) {
+    const live = sessionRef.current
+    if (!history || pendingPage.current) return
+    const liveBase = live.base ?? 0
+    const at = kind === "older" ? { before: liveBase } : kind === "newer" ? { after: liveBase + live.messages.length } : { before: live.total }
+    pendingPage.current = kind
+    expandingRef.current = true
+    const key = historyKeyRef.current
+    history.fetch(live.id, at).then((landed) => landed, () => false).then((landed) => {
+      if (pendingPage.current !== kind || historyKeyRef.current !== key) return
+      pageLanded.current = landed
+      setPageTick((n) => n + 1)
+    })
+  }
+
+  useEffect(() => {
+    const kind = pendingPage.current
+    if (!kind || pageTick === 0) return
+    pendingPage.current = null
+    expandingRef.current = false
+    if (!pageLanded.current) return
+    if (kind === "older") expand()
+    else if (kind === "newer") newer()
+    else {
+      // The tail replaced the range: land on its newest row, then follow.
+      followTail()
+      landAtBottom()
+    }
+  }, [pageTick])
+
+  /** Scroll to the newest row once the next layout has run; scrolling waits until then. */
+  function landAtBottom() {
+    const box = scrollRef.current
+    if (!box) return
+    expandingRef.current = true
+    box.afterLayout(() => {
+      box.scrollTo(box.scrollHeight)
+      expandingRef.current = false
+    })
+  }
+
+  // A replaced history (rewind, compaction, another session) starts at its newest row,
+  // wherever the reader was.
+  const shownKey = useRef(historyKey)
+  useEffect(() => {
+    if (shownKey.current === historyKey) return
+    shownKey.current = historyKey
+    landAtBottom()
+  }, [historyKey])
+
   function expand() {
-    if (expandingRef.current || from <= 0 || pagedForward.current) return
-    const next = shiftWindow(rows, from, -1, step, mountBytes)
+    if (expandingRef.current || pagedForward.current) return
+    if (from <= 0) {
+      // The first loaded row: the rest of the history is on the daemon.
+      if (base > 0) {
+        stickRef.current = false
+        setFollowing(false)
+        requestPage("older")
+      }
+      return
+    }
+    // Crossing half the tail budget keeps the whole tail mounted on the first page back.
+    const next = shiftWindow(rows, from, -1, budget.pageRows, budget.tailBytes)
     if (next >= from) return
     const box = scrollRef.current
     if (box) preserveAnchor(box)
@@ -258,16 +389,18 @@ export function HistoryPane({
     setFrom(next)
   }
 
+  /** Anchor on the first visible row, not its turn: a page inside one long turn moves the turn's top. */
   function preserveAnchor(box: ScrollBoxRenderable) {
-    const turns = box.getChildren()[0]?.getChildren() ?? []
-    const visible = turns.find((turn) => turn.y + turn.height > box.viewport.y)
+    const visible = mountedRows(box).find((row) => row.y + row.height > box.viewport.y)
     if (visible) restoreRef.current = box.anchor(visible)
   }
   pressureCleanup.current = () => {
     const box = scrollRef.current
-    if (!box || stickRef.current) return
-    const turn = box.getChildren()[0]?.getChildren().find((node) => node.y + node.height > box.viewport.y)
-    const sourceIndex = turn ? turnIndex(turn) : -1
+    // A page step whose anchor has not been restored yet: the rows' positions are from
+    // before its layout, and a new anchor would replace the one keeping the reader's row.
+    if (!box || stickRef.current || expandingRef.current || restoreRef.current) return
+    const row = mountedRows(box).find((node) => node.y + node.height > box.viewport.y)
+    const sourceIndex = row ? rowIndex(row) : -1
     if (sourceIndex < 0) return
     const next = rows.findIndex((row) => row.sourceIndex === sourceIndex)
     if (next >= 0) { preserveAnchor(box); setFrom(next) }
@@ -276,15 +409,19 @@ export function HistoryPane({
   function newer() {
     const box = scrollRef.current
     if (!box || expandingRef.current) return
-    const next = shiftWindow(rows, from, 1, step, mountBytes)
+    if (end >= rows.length && isDetached(sessionRef.current)) {
+      // The last loaded row while the newest part is not loaded: page it in first.
+      requestPage("newer")
+      return
+    }
+    const next = shiftWindow(rows, from, 1, budget.pageRows, budget.tailBytes)
     if (next <= from) {
       followTail()
       return
     }
     const nextSource = rows[next]?.sourceIndex ?? Number.POSITIVE_INFINITY
-    const turns = box.getChildren()[0]?.getChildren() ?? []
-    const surviving = turns.filter((turn) => turnIndex(turn) >= nextSource)
-    const visible = surviving.find((turn) => turn.y + turn.height > box.viewport.y)
+    const surviving = mountedRows(box).filter((row) => rowIndex(row) >= nextSource)
+    const visible = surviving.find((row) => row.y + row.height > box.viewport.y)
     const anchor = visible ?? surviving[0]
     restoreRef.current = anchor ? box.anchor(anchor) : () => { box.scrollTo(box.scrollHeight) }
     pagedForward.current = true
@@ -293,12 +430,21 @@ export function HistoryPane({
   }
 
   function followTail() {
+    if (isDetached(sessionRef.current)) {
+      // The newest part is not loaded: replace the range with the tail, then follow it.
+      requestPage("tail")
+      return
+    }
     stickRef.current = true
     pagedForward.current = false
     setFollowing(true)
-    const tail = visibleFromTurn(rows, CHAT_TURNS_DEFAULT, mountBytes)
+    const tail = tailFrom(rows, budget.tailRows, budget.tailBytes)
+    // Keep the newest part loaded from now on, before the next render reports the window.
+    const live = sessionRef.current
+    history?.view(live.id, { keepFrom: rows[tail]?.sourceIndex ?? (live.base ?? 0) + live.messages.length, keepTo: Infinity })
     if (tail !== from) setFrom(tail)
   }
+  if (latestRef) latestRef.current = () => { if (!expandingRef.current) followTail() }
 
   function updateSticky() {
     const box = scrollRef.current
@@ -310,11 +456,18 @@ export function HistoryPane({
       const index = turnIndex(turn)
       if (index < 0) continue
       const user = turn.getChildren().find((child) => String(child.id ?? "").startsWith("user-"))
-      if (!user) continue
       const y = turn.y - root.y
       const pos = y >= 0 && y < box.scrollHeight ? y : turn.y
+      if (!user) {
+        // The window starts inside this turn: its prompt is not mounted, so name it from history.
+        // The prompt may not be loaded at all: then no band rather than a wrong one.
+        if (pos > top) break
+        const owner = messageAt(sessionRef.current, index)
+        next = owner?.role === "user" ? owner : null
+        continue
+      }
       if (pos + user.height <= top) {
-        next = sessionRef.current.messages[index] ?? null
+        next = messageAt(sessionRef.current, index)
       } else {
         break
       }
@@ -329,7 +482,7 @@ export function HistoryPane({
     const view = box.viewport?.height ?? box.height
     const distance = box.scrollHeight - box.scrollTop - view
     if (distance < 2) {
-      if (end < rows.length && !stickRef.current) { newer(); return }
+      if ((end < rows.length || isDetached(sessionRef.current)) && !stickRef.current) { newer(); return }
       followTail()
       return
     }
@@ -349,11 +502,28 @@ export function HistoryPane({
   syncRef.current = syncScroll
   const onScrollEvent = useRef(() => queueMicrotask(() => syncRef.current())).current
 
-  const start = rows[from]?.sourceIndex ?? rows[visibleFromTurn(rows, CHAT_TURNS_DEFAULT, CHAT_WINDOW_BYTES)]?.sourceIndex ?? 0
-  const stop = rows[end]?.sourceIndex ?? session.messages.length
-  const mountedMessages = useMemo(() => session.messages.slice(start, stop), [session.messages, start, stop])
+  const start = rows[from]?.sourceIndex ?? rows[tailFrom(rows, budget.tailRows, budget.tailBytes)]?.sourceIndex ?? base
+  const stop = rows[end]?.sourceIndex ?? base + session.messages.length
+  // The turn the first mounted row belongs to; its prompt may sit above the window.
+  const head = owners[from] ?? start
+  const mountedMessages = useMemo(() => session.messages.slice(start - base, stop - base), [session.messages, start, stop, base])
+  // The live reply and pending calls belong below the newest message: hidden while it is not mounted.
   const mounted = { ...session, messages: mountedMessages,
-    ...(end < rows.length ? { streaming: null, stream_reasoning: "", pending_tool_calls: [] } : {}) }
+    ...(end < rows.length || detached ? { streaming: null, stream_reasoning: "", pending_tool_calls: [] } : {}),
+    ...(detached ? { working: false, waiting: false } : {}) }
+
+  // Tell the link which messages the window needs, so trimming never drops them.
+  useEffect(() => {
+    if (!history) return
+    const keep = keepRange(rows, from, end, base + session.messages.length, budget.pageRows, budget.tailBytes)
+    history.view(session.id, stickRef.current && !detached ? { keepFrom: keep.keepFrom, keepTo: Infinity } : keep)
+  }, [history, session.id, rows, from, end, base, following, detached, budget])
+  useEffect(() => {
+    if (!history) return
+    const id = session.id
+    return () => history.view(id, null)
+  }, [history, session.id])
+
   const memory = useRef({ session, rows, from, end, start, stop, cleanups: pressure.cleanups })
   memory.current = { session, rows, from, end, start, stop, cleanups: pressure.cleanups }
   useEffect(() => {
@@ -363,8 +533,12 @@ export function HistoryPane({
       let loadedContentBytes = 0
       for (const message of session.messages) loadedContentBytes += messageSize(message)
       return {
+        base: session.base ?? 0,
+        total: session.total ?? session.messages.length,
+        detached: isDetached({ base: session.base ?? 0, total: session.total ?? session.messages.length, messages: session.messages }),
         loadedMessages: session.messages.length,
         mountedMessages: stop - start,
+        mountedRows: Math.max(0, end - from),
         mountedTurns: countTurns(rows.slice(from, end)),
         loadedContentBytes,
         streaming: Boolean(session.streaming || session.stream_reasoning),
@@ -399,6 +573,7 @@ export function HistoryPane({
         >
           <Transcript
             sourceOffset={start}
+            head={head}
             session={mounted}
             theme={theme}
             syntaxStyle={syntaxStyle}
@@ -417,8 +592,12 @@ const EXT_PROMPT_MARK = "\u2060\u2060"
 
 type Turn = { at: number; user: ChatMessage | null; rest: { message: ChatMessage; at: number }[] }
 
-/** Group visible messages into turns. `at` is the index in the full session history. */
-function groupTurns(messages: ChatMessage[], offset: number): Turn[] {
+/**
+ * Group visible messages into turns. `at` is the index in the full session history.
+ * A slice that starts inside a turn gives that turn `user: null` and `at = head`,
+ * the history index of the turn's prompt, so the turn keeps its id while its head scrolls out.
+ */
+function groupTurns(messages: ChatMessage[], offset: number, head = offset): Turn[] {
   const turns: Turn[] = []
   messages.forEach((message, i) => {
     if (message.role === "system" || message.role === "tool") return
@@ -427,10 +606,15 @@ function groupTurns(messages: ChatMessage[], offset: number): Turn[] {
       turns.push({ at, user: message, rest: [] })
       return
     }
-    if (turns.length === 0) turns.push({ at, user: null, rest: [] })
+    if (turns.length === 0) turns.push({ at: head, user: null, rest: [] })
     turns[turns.length - 1]!.rest.push({ message, at })
   })
   return turns
+}
+
+/** The loaded message at absolute history index `index`, or null when it is not loaded. */
+function messageAt(session: SessionSnap, index: number): ChatMessage | null {
+  return session.messages[index - (session.base ?? 0)] ?? null
 }
 
 /** History index of a mounted turn box, or -1. */
@@ -439,13 +623,34 @@ function turnIndex(node: { id?: unknown }): number {
   return id.startsWith("turn-") ? Number(id.slice("turn-".length)) : -1
 }
 
+/** History index of a mounted row box (`user-<at>` or `row-<at>`), or -1. */
+function rowIndex(node: { id?: unknown }): number {
+  const id = String(node.id ?? "")
+  if (id.startsWith("row-")) return Number(id.slice("row-".length))
+  if (id.startsWith("user-")) return Number(id.slice("user-".length))
+  return -1
+}
+
+/** Mounted row boxes in screen order, across every turn box. */
+function mountedRows(box: ScrollBoxRenderable): Renderable[] {
+  const out: Renderable[] = []
+  for (const turn of box.getChildren()[0]?.getChildren() ?? []) {
+    if (turnIndex(turn) < 0) continue
+    for (const child of turn.getChildren()) if (rowIndex(child) >= 0) out.push(child as Renderable)
+  }
+  return out
+}
+
 function Transcript({
   sourceOffset,
+  head,
   session,
   theme,
   syntaxStyle,
 }: {
   sourceOffset: number
+  /** History index of the prompt that owns the first mounted row. */
+  head: number
   session: SessionSnap
   theme: Theme
   syntaxStyle: SyntaxStyle
@@ -463,18 +668,34 @@ function Transcript({
     return { results, used }
   }, [session.messages])
   const live = Boolean(session.streaming || session.stream_reasoning)
+  const running = Boolean(session.working || session.waiting)
   const pending = session.pending_tool_calls.filter((call) => !used.has(call.id))
-  const turns = groupTurns(session.messages, sourceOffset)
+  const turns = groupTurns(session.messages, sourceOffset, head)
+  const lastTurn = turns.length - 1
   const slots = useRef(new Map<number, number>())
   const rev = useRef(session.history_rev)
   if (rev.current !== session.history_rev) {
     rev.current = session.history_rev
     slots.current = new Map()
   }
-  slots.current = assignSlots(slots.current, turns.map((turn) => turn.at))
+  const ats = turns.map((turn) => turn.at)
+  // A turn whose prompt was not loaded is named after its first row. When an older page
+  // brings the prompt in, the same turn gets the prompt's index: keep its slot, so its
+  // rows stay mounted under the reader.
+  const firstAt = useRef<number | null>(null)
+  let previous: ReadonlyMap<number, number> = slots.current
+  const was = firstAt.current
+  if (ats.length > 0 && was != null && was !== ats[0] && !ats.includes(was) && !previous.has(ats[0]!) && previous.has(was)) {
+    const moved = new Map(previous)
+    moved.set(ats[0]!, moved.get(was)!)
+    moved.delete(was)
+    previous = moved
+  }
+  firstAt.current = ats[0] ?? null
+  slots.current = assignSlots(previous, ats)
   return (
     <box flexDirection="column" gap={1} paddingLeft={1} paddingRight={1}>
-      {turns.map((turn) => (
+      {turns.map((turn, turnAt) => (
         <box key={slots.current.get(turn.at)} id={`turn-${turn.at}`} flexDirection="column" gap={1}>
           {turn.user ? (
             <box id={`user-${turn.at}`}>
@@ -483,17 +704,21 @@ function Transcript({
                 theme={theme}
                 syntaxStyle={syntaxStyle}
                 results={results}
+                live={false}
               />
             </box>
           ) : null}
-          {turn.rest.map(({ message }, index) => (
-            <HistoryTurn
-              key={index}
-              message={message}
-              theme={theme}
-              syntaxStyle={syntaxStyle}
-              results={results}
-            />
+          {turn.rest.map(({ message, at }) => (
+            // Keyed and named by history index: a page inside a long turn keeps the surviving rows.
+            <box key={at} id={`row-${at}`}>
+              <HistoryTurn
+                message={message}
+                theme={theme}
+                syntaxStyle={syntaxStyle}
+                results={results}
+                live={running && turnAt === lastTurn}
+              />
+            </box>
           ))}
         </box>
       ))}
@@ -508,7 +733,7 @@ function Transcript({
           {pending.length > 0 ? (
             <box flexDirection="column" gap={0}>
               {pending.map((call) => (
-                <ToolCard key={call.id} call={call} result={results.get(call.id)} theme={theme} syntaxStyle={syntaxStyle} />
+                <ToolCard key={call.id} call={call} result={results.get(call.id)} theme={theme} syntaxStyle={syntaxStyle} live={running} />
               ))}
             </box>
           ) : null}
@@ -523,11 +748,14 @@ const HistoryTurn = memo(function HistoryTurn({
   theme,
   syntaxStyle,
   results,
+  live,
 }: {
   message: ChatMessage
   theme: Theme
   syntaxStyle: SyntaxStyle
   results: Map<string, ChatMessage>
+  /** The owning turn is still running, so a call without a result may spin. */
+  live: boolean
 }) {
   if (message.role === "user") {
     if (message.content.startsWith(BASH_NUDGE_MARK) || message.content.startsWith(EXT_PROMPT_MARK)) {
@@ -574,13 +802,14 @@ const HistoryTurn = memo(function HistoryTurn({
               result={results.get(call.id)}
               theme={theme}
               syntaxStyle={syntaxStyle}
+              live={live}
             />
           ))}
         </box>
       ) : null}
     </AssistantCard>
   )
-}, (prev, next) => prev.message === next.message && prev.theme === next.theme && prev.syntaxStyle === next.syntaxStyle &&
+}, (prev, next) => prev.message === next.message && prev.live === next.live && prev.theme === next.theme && prev.syntaxStyle === next.syntaxStyle &&
   (prev.message.tool_calls ?? []).every((call) => prev.results.get(call.id) === next.results.get(call.id)))
 
 function pasteFence(): RegExp {
@@ -709,11 +938,15 @@ export function MarkdownBody({
     renderMarkdownNode(token, context, streamingRef.current),
   ).current
   const painted = useStreamPaint(content, live)
+  // The highlighter worker starts on the first request and is released after a
+  // quiet spell, never while a reply streams.
+  useEffect(() => (live ? holdSyntax() : undefined), [live])
+  useEffect(() => noteSyntaxUse(), [painted])
   return (
     <markdown
       content={painted}
       syntaxStyle={syntaxStyle}
-      treeSitterClient={syntaxClient}
+      treeSitterClient={markdownHighlighter}
       fg={fg}
       bg={bg}
       conceal
@@ -875,6 +1108,7 @@ export function ToolCard({
   syntaxStyle,
   digest: given,
   failed = false,
+  live = true,
 }: {
   call: ToolCall
   result?: ChatMessage
@@ -884,17 +1118,19 @@ export function ToolCard({
   digest?: string | null
   /** The result reported failure; the room sets it from the result's `ok`. */
   failed?: boolean
+  /** A call without a result spins only while its turn runs; otherwise it shows a static mark. */
+  live?: boolean
 }) {
   const [open, setOpen] = useState(false)
   const [hot, setHot] = useState(false)
   const [tick, setTick] = useState(0)
   const done = Boolean(result)
   useEffect(() => {
-    if (done) return
+    if (done || !live) return
     const timer = setInterval(() => setTick((value) => value + 1), 80)
     return () => clearInterval(timer)
-  }, [done])
-  const mark = done ? (failed ? "✗" : "✓") : (SPINNER[tick % SPINNER.length] ?? "⠋")
+  }, [done, live])
+  const mark = done ? (failed ? "✗" : "✓") : !live ? "○" : (SPINNER[tick % SPINNER.length] ?? "⠋")
   const digest = given ?? planDigest(call.function.arguments)
   const image = result ? showImagePath(result.content) : null
   return (
@@ -909,7 +1145,7 @@ export function ToolCard({
         onMouseDown={() => setOpen((value) => !value)}
       >
         <text>
-          <span fg={done ? (failed ? theme.error : theme.accent) : theme.info}>{`${mark} `}</span>
+          <span fg={done ? (failed ? theme.error : theme.accent) : live ? theme.info : theme.dim}>{`${mark} `}</span>
           <span fg={theme.fg}>{call.function.name}</span>
           <span fg={theme.dim}>{`  ${toolHint(call.function.arguments)}`}</span>
         </text>

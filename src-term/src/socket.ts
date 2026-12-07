@@ -1,7 +1,8 @@
 import { createConnection, type Socket } from "node:net"
 import type { DaemonTransport } from "./transport.ts"
 import { EventDispatcher, PendingOperations } from "./events.ts"
-import { controlOf, encodeFrame, fold, FrameReader, isSnapshotEvent, needsRestart, needsResync, type Control, type Snapshot } from "./protocol.ts"
+import { applyHistoryPage, controlOf, encodeFrame, fold, FrameReader, invalidateRanges, isSnapshotEvent, needsRestart, needsResync, normalizePage, type Control, type HistoryPage, type PageKind, type Snapshot } from "./protocol.ts"
+import { ATTACH_TAIL_BYTES, ATTACH_TAIL_MESSAGES, LOADED_BYTES, PAGE_BYTES, PAGE_MESSAGES, trimLoaded } from "./history.ts"
 import { ensureDaemon, killSession, socketPath } from "./paths.ts"
 import { countFrames } from "./memlog.ts"
 
@@ -10,12 +11,50 @@ type ClientSocket = {
   end(): void
 }
 
+/**
+ * Opt in to progress deltas, the lean sub-agent projection with its patches, and windowed
+ * histories (snapshots carry only the tail). Old daemons ignore it.
+ */
+const ATTACH_SYNC = {
+  progress_deltas: true,
+  session_patch: true,
+  history_window: { tail_messages: ATTACH_TAIL_MESSAGES, tail_bytes: ATTACH_TAIL_BYTES },
+}
+
+/** A `GetHistory` reply that has not come back. */
+const HISTORY_TIMEOUT_MS = 10_000
+
+/** Where a history page starts: the range ending at `before`, or the one starting at `after`. */
+export type HistoryAt = { before: number } | { after: number }
+export type HistoryLimits = { maxMessages?: number; maxBytes?: number }
+/** The loaded range a session must keep: the mounted window and its margins, absolute indexes. */
+export type HistoryView = { keepFrom: number; keepTo: number }
+
+type HistoryRequest = {
+  resolve: (page: HistoryPage | null) => void
+  reject: (error: Error) => void
+  timer: ReturnType<typeof setTimeout>
+  /** How the page joins the loaded range, or null to hand it back without storing it. */
+  kind: PageKind | null
+  key: string | null
+}
+
 export class DaemonLink {
   private socket: ClientSocket | null = null
   private reader = new FrameReader()
   private seq = -1
   /** A Resync is in flight; deltas until the next Snapshot would apply to a stale shadow. */
   private resyncing = false
+  /** The daemon advertised `session_patch` in Hello. */
+  sessionPatch = false
+  /** The daemon advertised `history_window` in Hello: snapshots carry tails and `GetHistory` pages the rest. */
+  historyWindow = false
+  private history = new Map<string, HistoryRequest>()
+  /** One stored request per session and direction. */
+  private historyInFlight = new Map<string, Promise<HistoryPage | null>>()
+  private views = new Map<string, HistoryView>()
+  /** Hello asked for progress deltas before `connect()` assigned the socket; send it after Attach. */
+  private progressDeltasPending = false
   private closed = false
   private detached = false
   private restarting = false
@@ -70,6 +109,131 @@ export class DaemonLink {
     return (await pending) ?? "ack"
   }
 
+  /**
+   * Load a page of `sessionId`'s history into the held snapshot: older (`before` its base),
+   * newer (`after` its end) or the tail (`before` its total, replacing the range). Resolves
+   * the page once it is stored and `onUpdate` has run, or null when it could not be stored
+   * (another epoch, not adjacent any more, nothing there, or a daemon without paging).
+   * One request per session and direction is in flight; a second call shares it.
+   * Rejects when the connection closes or the daemon does not answer in time.
+   */
+  fetchHistory(sessionId: string, at: HistoryAt, limits: HistoryLimits = {}): Promise<HistoryPage | null> {
+    const session = this.snap?.sessions.find((row) => row.id === sessionId)
+    if (!session || !this.historyWindow || session.epoch <= 0) return Promise.resolve(null)
+    const kind: PageKind = "after" in at ? "newer" : at.before >= session.total ? "tail" : "older"
+    const key = `${sessionId}:${kind === "newer" ? "newer" : "older"}`
+    const running = this.historyInFlight.get(key)
+    if (running) return running
+    // The tail replaces the whole range, so it is as long as a snapshot's tail.
+    const sized = kind === "tail" ? { maxMessages: ATTACH_TAIL_MESSAGES, maxBytes: ATTACH_TAIL_BYTES, ...limits } : limits
+    return this.requestHistory(sessionId, at, sized, kind, key)
+  }
+
+  /** One page of history handed back without storing it (the `/select` transcript copy). */
+  readHistory(sessionId: string, at: HistoryAt, limits: HistoryLimits = {}): Promise<HistoryPage | null> {
+    if (!this.historyWindow) return Promise.resolve(null)
+    return this.requestHistory(sessionId, at, limits, null, null)
+  }
+
+  /**
+   * The window `sessionId` shows, so trimming keeps it. Without a view a session keeps
+   * its newest messages. Trims the held snapshot at once when that frees anything.
+   */
+  setView(sessionId: string, view: HistoryView | null): void {
+    const prev = this.views.get(sessionId)
+    if (view) {
+      if (prev && prev.keepFrom === view.keepFrom && prev.keepTo === view.keepTo) return
+      this.views.set(sessionId, view)
+    } else if (prev) this.views.delete(sessionId)
+    else return
+    const trimmed = this.trim(this.snap)
+    if (trimmed !== this.snap) {
+      this.snap = trimmed
+      this.onUpdate(trimmed)
+    }
+  }
+
+  private requestHistory(sessionId: string, at: HistoryAt, limits: HistoryLimits, kind: PageKind | null, key: string | null): Promise<HistoryPage | null> {
+    if (!this.socket || this.closed || this.detached) return Promise.resolve(null)
+    const request_id = crypto.randomUUID()
+    let resolve!: (page: HistoryPage | null) => void
+    let reject!: (error: Error) => void
+    const promise = new Promise<HistoryPage | null>((ok, fail) => { resolve = ok; reject = fail })
+    const timer = setTimeout(() => this.settleHistory(request_id, new Error("Timed out waiting for history from the daemon.")), HISTORY_TIMEOUT_MS)
+    this.history.set(request_id, { resolve, reject, timer, kind, key })
+    // Registered before sending: a transport may answer within `send`.
+    if (key) this.historyInFlight.set(key, promise)
+    this.send({
+      GetHistory: {
+        request_id,
+        session_id: sessionId,
+        ...("before" in at ? { before: at.before } : { after: at.after }),
+        max_messages: limits.maxMessages ?? PAGE_MESSAGES,
+        max_bytes: limits.maxBytes ?? PAGE_BYTES,
+      },
+    })
+    return promise
+  }
+
+  /** Finish one history request with a page, or fail it with `error`. */
+  private settleHistory(requestId: string, outcome: HistoryPage | Error): void {
+    const request = this.history.get(requestId)
+    if (!request) return
+    this.history.delete(requestId)
+    clearTimeout(request.timer)
+    if (request.key) this.historyInFlight.delete(request.key)
+    if (outcome instanceof Error) {
+      request.reject(outcome)
+      return
+    }
+    if (!request.kind) {
+      request.resolve(outcome)
+      return
+    }
+    const stored = applyHistoryPage(this.snap, outcome, request.kind)
+    if (!stored) {
+      request.resolve(null)
+      return
+    }
+    // The reader is heading into this page: the view reported before it landed must not
+    // trim it away again, so the kept range reaches over it.
+    const id = outcome.session_id
+    const view = this.views.get(id)
+    if (view && request.kind !== "tail") {
+      const pageEnd = outcome.from_index + outcome.messages.length
+      this.views.set(id, request.kind === "older"
+        ? { keepFrom: Math.min(view.keepFrom, outcome.from_index), keepTo: view.keepTo }
+        : { keepFrom: view.keepFrom, keepTo: Math.max(view.keepTo, pageEnd) })
+    }
+    this.snap = this.trim(stored)
+    this.onUpdate(this.snap)
+    request.resolve(outcome)
+  }
+
+  /** Fail every history request in flight: the connection that would answer it is gone. */
+  private dropHistory(reason: string): void {
+    for (const id of [...this.history.keys()]) this.settleHistory(id, new Error(reason))
+  }
+
+  /**
+   * Keep each windowed session's loaded range within `LOADED_BYTES` around its view.
+   * A session whose messages are those `since` already held was trimmed then.
+   */
+  private trim(snap: Snapshot | null, since: Snapshot | null = null): Snapshot | null {
+    if (!snap) return snap
+    let changed = false
+    const sessions = snap.sessions.map((session) => {
+      if (session.epoch <= 0) return session
+      if (since?.sessions.some((row) => row.id === session.id && row.messages === session.messages)) return session
+      const end = session.base + session.messages.length
+      const view = this.views.get(session.id) ?? { keepFrom: end, keepTo: end }
+      const next = trimLoaded(session, view.keepFrom, view.keepTo, LOADED_BYTES)
+      if (next !== session) changed = true
+      return next
+    })
+    return changed ? { ...snap, sessions } : snap
+  }
+
   private async attach(sessionId: string, restarted: boolean): Promise<void> {
     if (!this.transport?.remote) await ensureDaemon(sessionId)
     if (this.closed) return
@@ -112,11 +276,13 @@ export class DaemonLink {
     this.reader = new FrameReader()
     this.seq = -1
     this.resyncing = false
+    this.progressDeltasPending = false
     if (this.transport) {
       await this.transport.open(sessionId, (data) => this.onData(data), () => this.onClose(), (error) => this.fail(error))
       if (this.closed || this.detached) { this.transport.end(); return }
       this.socket = this.transport
-      this.send({ Attach: { foreground_id: null, cwd: null } })
+      this.send({ Attach: { foreground_id: null, cwd: null, sync: ATTACH_SYNC } })
+      this.flushProgressDeltas()
       this.send("GetMenuCapabilities")
       return
     }
@@ -134,13 +300,21 @@ export class DaemonLink {
     }
     this.socket = socket
     this.send({
-      Attach: { foreground_id: null, cwd: process.cwd() },
+      Attach: { foreground_id: null, cwd: process.cwd(), sync: ATTACH_SYNC },
     })
+    this.flushProgressDeltas()
     this.send("GetMenuCapabilities")
+  }
+
+  private flushProgressDeltas(): void {
+    if (!this.progressDeltasPending) return
+    this.progressDeltasPending = false
+    this.send({ SetProgressDeltas: { enabled: true } })
   }
 
   private dropSocket(): void {
     this.helloResolve?.(null)
+    this.dropHistory("The daemon connection closed.")
     const socket = this.socket
     this.socket = null
     try {
@@ -154,6 +328,7 @@ export class DaemonLink {
     if (this.detached) return
     this.helloResolve?.(null)
     this.operations.close()
+    this.dropHistory("The daemon connection closed.")
     this.detached = true
     this.closed = true
     try {
@@ -198,13 +373,24 @@ export class DaemonLink {
     if (this.detached || this.closed) return
     if (event && typeof event === "object" && "Hello" in (event as object)) {
       const hello = (event as { Hello?: { version?: string; capabilities?: unknown } }).Hello ?? {}
+      this.sessionPatch = Array.isArray(hello.capabilities) && hello.capabilities.includes("session_patch")
+      this.historyWindow = Array.isArray(hello.capabilities) && hello.capabilities.includes("history_window")
+      // A new connection: nothing loaded before it may merge with its snapshots.
+      this.dropHistory("The daemon connection was replaced.")
+      this.snap = invalidateRanges(this.snap)
       if (Array.isArray(hello.capabilities) && hello.capabilities.includes("session_progress")) {
-        this.send({ SetProgressDeltas: { enabled: true } })
+        if (this.socket) this.send({ SetProgressDeltas: { enabled: true } })
+        else this.progressDeltasPending = true
       }
       this.helloResolve?.(String(hello.version ?? ""))
       return
     }
     if (event === "Ack") return
+    if (event && typeof event === "object" && "HistoryPage" in event) {
+      const page = normalizePage((event as { HistoryPage: unknown }).HistoryPage)
+      if (page) this.settleHistory(page.request_id, page)
+      return
+    }
     if (isSnapshotEvent(event)) this.resyncing = false
     else if (event && typeof event === "object" && "Delta" in event) {
       if (this.resyncing) return
@@ -219,7 +405,7 @@ export class DaemonLink {
       this.onControl(control)
       if (control.kind === "home" || control.kind === "new" || control.kind === "open" || control.kind === "update" || control.kind === "secure") return
     }
-    const next = fold(this.snap, event)
+    const next = this.trim(fold(this.snap, event), this.snap)
     if (next !== this.snap) {
       this.snap = next
       this.onUpdate(next)

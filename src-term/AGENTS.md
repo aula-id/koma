@@ -329,10 +329,35 @@ future image renderer. Keep the existing daemon harness and Rust protocol checks
   valve (768 MB) and warning (2 GB) never fired. The footprint is
   `phys_footprint` on macOS (what Activity Monitor shows) and RSS + swap on Linux.
 
-- Keep props stable across renders in the history. OpenTUI keeps native memory
-  each time a mounted turn re-renders, even when nothing on screen changes. A
-  live turn re-renders many times a second, and a long session reached 2 GB this
-  way. `themeFor` and `scrollbars` return one object per palette. Border lists
-  are the shared `BORDER_*` constants. `Transcript` memoizes the mounted slice
-  and the tool-result map so `HistoryTurn` memo holds. Do not pass a fresh
-  object, array or closure to a history widget on each render.
+- Keep props stable across renders in the history. The growth that reached 2 GB
+  was not OpenTUI. It was React's DEVELOPMENT build, which ran because NODE_ENV
+  was unset. react-reconciler calls `performance.measure` with a deep props diff
+  on every re-render and never clears the entries. Bun keeps each entry in native
+  memory outside the JS heap (20,000 measures is about 634 MB). A live turn
+  re-renders many times a second, so a session grew from about 114 MB to 648 MB
+  in thirty replies. The launcher (`src-agent/src/app/term_preview.rs`) starts the
+  client with `NODE_ENV=production` and records the user's own value in
+  `KOMA_PARENT_NODE_ENV`. Every process the client spawns must take its
+  environment from `childEnv()` in `src/child-env.ts`, which restores the user's
+  NODE_ENV, so the session daemon and the commands it runs never see `production`.
+  `Bun.spawn` does not pick up changes to `process.env`, so always pass
+  `env: childEnv()`. `src/perf-guard-install.ts` is the first import of
+  `src/index.tsx` and disables `performance.measure` before React loads, for
+  starts that bypass the launcher. `KOMA_TERM_PROFILE=1` turns the guard off for
+  profiling. `fullSweep` clears measures and marks. `bun test` and
+  `packaging-self-test.tsx` keep the dev build because `act` needs it; never set
+  NODE_ENV=production for them. Stable props are still required, because they keep
+  `HistoryTurn` memo hits and avoid native work. `themeFor` and `scrollbars`
+  return one object per palette. Border lists are the shared `BORDER_*`
+  constants. `Transcript` memoizes the mounted slice and the tool-result map so
+  `HistoryTurn` memo holds. Do not pass a fresh object, array or closure to a
+  history widget on each render.
+
+- The client targets under 100 MB footprint in steady state (idle, streaming, a
+  200+ turn session, sub-agents). Budgets in `history.ts` enforce it:
+  `CHAT_TAIL_ROWS` / `CHAT_MOUNT_ROWS` / `CHAT_PAGE_ROWS`, `CHAT_WINDOW_BYTES`,
+  `LOADED_BYTES`, `ATTACH_TAIL_MESSAGES` / `ATTACH_TAIL_BYTES`, `PAGE_BYTES`;
+  thresholds are in `pressure.ts`. Re-measure any transcript, window, paging or
+  projection change with the pty bench against the table in
+  `docs/implementation/terminal-memory.md`; `footprint-budget.test.tsx` only
+  checks the bounds.

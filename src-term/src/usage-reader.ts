@@ -3,6 +3,7 @@ import { createContext } from "react"
 import { encodeFrame, FrameReader } from "./protocol.ts"
 import { komaBin } from "./paths.ts"
 import type { Rec } from "./modes/read.ts"
+import { childEnv } from "./child-env"
 
 export interface UsageRequest { version: 1; request_id: number; scope: string; range: string; session_uuid: string }
 export interface UsageResponse extends UsageRequest {
@@ -15,7 +16,7 @@ export class LocalUsageLane implements UsageLane {
   private pending: { id: number; resolve: (r: UsageResponse) => void; reject: (e: Error) => void } | null = null
   request(request: UsageRequest): Promise<UsageResponse> {
     if (!this.child) {
-      const child = spawn(komaBin(), ["remote-usage"], { stdio: "pipe" })
+      const child = spawn(komaBin(), ["remote-usage"], { stdio: "pipe", env: childEnv() })
       this.child = child
       const reader = new FrameReader()
       let diagnostic = ""

@@ -122,6 +122,53 @@ pub struct GlobalSnapshot {
     pub current_version: String,
 }
 
+/// The composer-picker and sub-agent panel/viewer globals of a [`GlobalSnapshot`],
+/// replaced wholesale by the client (`StateDelta::GlobalPatch`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct GlobalPatch {
+    #[serde(default)]
+    pub palette_sel: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_palette: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub command_palette: Vec<(String, String)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_attachments: Vec<crate::dto::chat::Attachment>,
+    #[serde(default)]
+    pub subagents_open: bool,
+    #[serde(default)]
+    pub subagent_sel: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_viewer: Option<usize>,
+    #[serde(default)]
+    pub agent_viewer_scroll: u16,
+    #[serde(default)]
+    pub agent_viewer_follow: bool,
+    #[serde(default)]
+    pub pending_steer_sel: usize,
+    #[serde(default)]
+    pub pending_steer_focus: bool,
+}
+
+impl GlobalPatch {
+    /// The patch group of `g`.
+    pub fn of(g: &GlobalSnapshot) -> Self {
+        Self {
+            palette_sel: g.palette_sel,
+            file_palette: g.file_palette.clone(),
+            command_palette: g.command_palette.clone(),
+            pending_attachments: g.pending_attachments.clone(),
+            subagents_open: g.subagents_open,
+            subagent_sel: g.subagent_sel,
+            agent_viewer: g.agent_viewer,
+            agent_viewer_scroll: g.agent_viewer_scroll,
+            agent_viewer_follow: g.agent_viewer_follow,
+            pending_steer_sel: g.pending_steer_sel,
+            pending_steer_focus: g.pending_steer_focus,
+        }
+    }
+}
+
 // -- mode payload projections (stage 2: core interactive modes) ----------------
 
 /// A serde-safe projection of the first-run connection chooser (`Mode::Onboard`).

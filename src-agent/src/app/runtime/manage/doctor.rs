@@ -415,6 +415,7 @@ fn probe_session_hello(path: &Path) -> anyhow::Result<Option<String>> {
         &ClientRequest::Attach {
             foreground_id: None,
             cwd: None,
+            sync: None,
         },
     )?;
 

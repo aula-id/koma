@@ -13,7 +13,100 @@ use crate::service::openrouter::OpenRouterClient;
 
 use super::core::DaemonHub;
 
+/// The fields of one [`crate::ipc::proto::ClientRequest::GetHistory`].
+pub(super) struct HistoryQuery {
+    pub(super) request_id: String,
+    pub(super) session_id: String,
+    pub(super) before: Option<usize>,
+    pub(super) after: Option<usize>,
+    pub(super) max_messages: usize,
+    pub(super) max_bytes: usize,
+}
+
 impl DaemonHub {
+    /// Apply a `ClientSync::history_window` opt-in (clamped). The epoch seed is taken by
+    /// the [`attach`](Self::attach) that follows.
+    pub(super) fn set_history_window(
+        &mut self,
+        idx: usize,
+        window: Option<crate::ipc::proto::HistoryWindow>,
+    ) {
+        self.clients[idx].history_window = window.map(crate::ipc::proto::HistoryWindow::clamped);
+    }
+
+    /// Every attach of a `history_window` client takes a fresh epoch seed and forgets the
+    /// old epochs, so nothing it loaded before this attach (on this or an earlier
+    /// connection, or from an earlier daemon) matches an epoch it is sent from now on.
+    fn reseed_epochs(&mut self, idx: usize) {
+        let client = &mut self.clients[idx];
+        client.history_epochs.clear();
+        client.epoch_seed = if client.history_window.is_some() {
+            crate::ipc::snapshot::window::new_epoch_seed()
+        } else {
+            0
+        };
+    }
+
+    /// Bump client `idx`'s history epoch for every session (a `Resync` or a forced
+    /// resync). No-op for a client without `history_window`.
+    pub(super) fn bump_all_epochs(&mut self, idx: usize, state: &AppState) {
+        let client = &mut self.clients[idx];
+        if client.history_window.is_none() {
+            return;
+        }
+        for rt in &state.rest.sessions {
+            crate::ipc::snapshot::window::bump_epoch(
+                client.epoch_seed,
+                &mut client.history_epochs,
+                &rt.id,
+            );
+        }
+    }
+
+    /// `GetHistory`: one page of a session's committed messages, sent only to the
+    /// requester. Strictly read-only: it touches neither `attached`, the baseline, the
+    /// foreground nor the epoch. An unknown session answers with an empty page and
+    /// `total: 0`.
+    pub(super) fn get_history(&mut self, idx: usize, state: &AppState, q: HistoryQuery) {
+        use crate::ipc::snapshot::window::{epoch_of, page_range};
+        let messages = state
+            .rest
+            .sessions
+            .iter()
+            .find(|rt| rt.id == q.session_id)
+            .map(|rt| {
+                rt.session
+                    .as_ref()
+                    .map_or(&[][..], |s| s.conversation.messages())
+            });
+        let event = match messages {
+            Some(msgs) => {
+                let range = page_range(msgs, q.before, q.after, q.max_messages, q.max_bytes);
+                let client = &self.clients[idx];
+                DaemonEvent::HistoryPage {
+                    from_index: range.start,
+                    total: msgs.len(),
+                    history_epoch: epoch_of(
+                        client.epoch_seed,
+                        &client.history_epochs,
+                        &q.session_id,
+                    ),
+                    messages: msgs[range].to_vec(),
+                    request_id: q.request_id,
+                    session_id: q.session_id,
+                }
+            }
+            None => DaemonEvent::HistoryPage {
+                request_id: q.request_id,
+                session_id: q.session_id,
+                from_index: 0,
+                total: 0,
+                history_epoch: 0,
+                messages: Vec::new(),
+            },
+        };
+        self.send_to(idx, event);
+    }
     // Daemon-per-session: the daemon ALREADY OWNS its one session (created or
     // loaded at startup, keyed to its socket — see `install_daemon_session`),
     // so Attach NO LONGER creates a session. The `cwd` the client carries is
@@ -36,7 +129,7 @@ impl DaemonHub {
             DaemonEvent::Hello {
                 version: self.version.clone(),
                 protocol: crate::ipc::proto::IPC_PROTOCOL_VERSION,
-                capabilities: vec!["submit_turn".into(), "interrupt_turn".into(), "session_policy".into(), "session_policy_readback".into(), "enqueue_follow_up".into(), "interrupt_and_submit".into(), "turn_attachments".into(), "session_progress".into()],
+                capabilities: vec!["submit_turn".into(), "interrupt_turn".into(), "session_policy".into(), "session_policy_readback".into(), "enqueue_follow_up".into(), "interrupt_and_submit".into(), "turn_attachments".into(), "session_progress".into(), "session_patch".into(), "history_window".into()],
             },
         );
         // Reload global catalogue from disk so a reconnecting client always sees
@@ -55,7 +148,8 @@ impl DaemonHub {
         // hub-global one — so a late attach can't swallow deltas another
         // already-attached client still owes; that client diffs against its
         // own untouched baseline. Reflects the daemon's single owned session.
-        let snap = if self.clients[idx].usage_reader {
+        self.reseed_epochs(idx);
+        let mut snap = if self.clients[idx].usage_reader {
             crate::ipc::snapshot::build_snapshot_with_mode(
                 state,
                 crate::ipc::snapshot::projection::mode_snapshot_for_reader(state),
@@ -63,7 +157,8 @@ impl DaemonHub {
         } else {
             build_snapshot(state)
         };
-        self.send_to(idx, DaemonEvent::Snapshot(Box::new(snap.clone())));
+        self.shape_baseline(idx, &mut snap);
+        self.send_snapshot(idx, &mut snap);
         self.clients[idx].attached = true;
         self.clients[idx].last_snapshot = Some(snap);
     }
@@ -75,7 +170,7 @@ impl DaemonHub {
     // untouched (blocker #2), so one client's resync never disturbs another's
     // delta stream.
     pub(super) fn resync_or_list_sessions(&mut self, idx: usize, state: &mut AppState) {
-        let snap = if self.clients[idx].usage_reader {
+        let mut snap = if self.clients[idx].usage_reader {
             crate::ipc::snapshot::build_snapshot_with_mode(
                 state,
                 crate::ipc::snapshot::projection::mode_snapshot_for_reader(state),
@@ -83,7 +178,8 @@ impl DaemonHub {
         } else {
             build_snapshot(state)
         };
-        self.send_to(idx, DaemonEvent::Snapshot(Box::new(snap.clone())));
+        self.shape_baseline(idx, &mut snap);
+        self.send_snapshot(idx, &mut snap);
         self.clients[idx].attached = true;
         self.clients[idx].last_snapshot = Some(snap);
     }

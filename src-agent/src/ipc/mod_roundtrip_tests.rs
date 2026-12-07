@@ -29,6 +29,9 @@ fn sample_session_snapshot() -> SessionSnapshot {
         // Index-aligned with `messages`; a populated entry proves the
         // display-only reasoning side-channel survives the round-trip.
         committed_reasoning: vec![Some("pondering".to_string())],
+        messages_base: 0,
+        messages_total: 0,
+        history_epoch: 0,
         streaming: Some("partial".to_string()),
         stream_reasoning: "thinking".to_string(),
         tokens_in: 100,
@@ -68,6 +71,7 @@ fn sample_session_snapshot() -> SessionSnapshot {
             messages: vec![ChatMessage::new(Role::User, "scan")],
             live_text: "streaming report…".to_string(),
             committed_reasoning: Vec::new(),
+            messages_base: 0,
         }],
         pending_subagents: vec![PendingSubagentSnapshot {
             id: 2,
@@ -204,6 +208,7 @@ fn client_request_variants_roundtrip() {
         ClientRequest::Attach {
             foreground_id: Some("abc".to_string()),
             cwd: Some("/home/u/project".to_string()),
+            sync: None,
         },
         ClientRequest::Detach,
         ClientRequest::ListSessions,
@@ -1183,7 +1188,7 @@ fn turn_projection_changes_force_full_snapshot() {
 }
 
 fn progress_diff(prev: &StateSnapshot, next: &StateSnapshot) -> super::snapshot::DiffResult {
-    super::snapshot::diff_for_client(prev, next, None, None, true)
+    super::snapshot::diff_for_client(prev, next, None, None, super::snapshot::DiffOpts { progress_deltas: true, session_patch: false })
 }
 
 #[test]
@@ -1277,4 +1282,543 @@ fn progress_delta_and_opt_in_roundtrip() {
         cost: 0.25,
         context_usage: session.context_usage,
     }));
+}
+
+// ─── session_patch clients: lean projection + SessionPatch / SubagentToken / GlobalPatch ──
+
+fn patch_opts(session_patch: bool) -> super::snapshot::DiffOpts {
+    super::snapshot::DiffOpts { progress_deltas: true, session_patch }
+}
+
+/// The sample snapshot with no viewer / panel open and one attached sub-agent.
+fn patch_base() -> StateSnapshot {
+    let mut snap = sample_snapshot();
+    snap.global.agent_viewer = None;
+    snap.global.subagents_open = false;
+    snap
+}
+
+fn lean(mut snap: StateSnapshot) -> StateSnapshot {
+    super::snapshot::lean_for_client(&mut snap);
+    snap
+}
+
+/// Diff `prev` -> `next` as a `session_patch` client (lean baselines) and as a plain one.
+fn both(prev: &StateSnapshot, next: &StateSnapshot) -> (super::snapshot::DiffResult, super::snapshot::DiffResult) {
+    let patched = super::snapshot::diff_for_client(&lean(prev.clone()), &lean(next.clone()), None, None, patch_opts(true));
+    let plain = super::snapshot::diff_for_client(prev, next, None, None, patch_opts(false));
+    (patched, plain)
+}
+
+fn only_session_patch(result: &super::snapshot::DiffResult) -> &SessionPatch {
+    assert!(!result.needs_full, "unexpected full: {result:?}");
+    match result.deltas.as_slice() {
+        [StateDelta::SessionPatch(p)] => p,
+        other => panic!("expected one SessionPatch, got {other:?}"),
+    }
+}
+
+#[test]
+fn client_sync_and_patch_deltas_roundtrip() {
+    roundtrip(&ClientRequest::Attach { foreground_id: None, cwd: None, sync: None });
+    roundtrip(&ClientRequest::Attach {
+        foreground_id: Some("a".into()),
+        cwd: None,
+        sync: Some(ClientSync { progress_deltas: true, session_patch: true, history_window: None }),
+    });
+    let old: ClientRequest = serde_json::from_str(r#"{"Attach":{"foreground_id":null,"cwd":"/w"}}"#).unwrap();
+    assert_eq!(old, ClientRequest::Attach { foreground_id: None, cwd: Some("/w".into()), sync: None });
+    let json = serde_json::to_value(ClientRequest::Attach { foreground_id: None, cwd: None, sync: None }).unwrap();
+    assert!(json["Attach"].get("sync").is_none());
+    let partial: ClientRequest = serde_json::from_str(r#"{"Attach":{"foreground_id":null,"cwd":null,"sync":{"session_patch":true}}}"#).unwrap();
+    assert_eq!(partial, ClientRequest::Attach {
+        foreground_id: None,
+        cwd: None,
+        sync: Some(ClientSync { progress_deltas: false, session_patch: true, history_window: None }),
+    });
+
+    let agent = sample_session_snapshot().subagents[0].clone();
+    let json = serde_json::to_value(&agent).unwrap();
+    assert!(json.get("messages_base").is_none(), "{json}");
+    let mut cut = agent.clone();
+    cut.messages_base = 7;
+    assert_eq!(serde_json::to_value(&cut).unwrap()["messages_base"], 7);
+    roundtrip(&cut);
+
+    let session = sample_session_snapshot();
+    roundtrip(&DaemonEvent::Delta(StateDelta::SessionPatch(Box::new(SessionPatch {
+        session_id: session.id.clone(),
+        name: session.name.clone(),
+        cwd: session.cwd.clone(),
+        waiting: true,
+        awaiting_approval: true,
+        approval_reason: Some("why".into()),
+        pending_tool_calls: session.pending_tool_calls.clone(),
+        tool_idx: 1,
+        subagents: Some(vec![agent.clone()]),
+        subagent_bodies: vec![SubagentBody {
+            id: 1,
+            messages_base: 3,
+            messages: agent.messages.clone(),
+            committed_reasoning: vec![Some("r".into())],
+        }],
+        pending_subagents: session.pending_subagents.clone(),
+        plan_todos: session.plan_todos.clone(),
+        sdlc_open: Some(2),
+        ..SessionPatch::default()
+    }))));
+    roundtrip(&DaemonEvent::Delta(StateDelta::SessionPatch(Box::default())));
+    roundtrip(&DaemonEvent::Delta(StateDelta::SubagentToken { session_id: "s".into(), id: 2, text: "tok".into() }));
+    roundtrip(&DaemonEvent::Delta(StateDelta::GlobalPatch(Box::new(GlobalPatch::of(&sample_global_snapshot())))));
+    let json = serde_json::to_value(StateDelta::GlobalPatch(Box::default())).unwrap();
+    assert!(json.get("GlobalPatch").is_some(), "{json}");
+    let json = serde_json::to_value(StateDelta::SessionPatch(Box::default())).unwrap();
+    assert!(json["SessionPatch"].get("subagents").is_none(), "{json}");
+}
+
+#[test]
+fn lean_projection_keeps_only_the_viewed_body() {
+    let mut snap = patch_base();
+    let mut second = snap.sessions[0].subagents[0].clone();
+    second.id = 2;
+    second.live_text = "x".repeat(1000);
+    snap.sessions[0].subagents.push(second);
+    snap.global.agent_viewer = Some(1);
+    let shaped = lean(snap.clone());
+    let [a, b] = shaped.sessions[0].subagents.as_slice() else { panic!() };
+    assert!(a.messages.is_empty() && a.transcript.is_empty() && a.committed_reasoning.is_empty());
+    assert_eq!(a.live_text, snap.sessions[0].subagents[0].live_text);
+    assert_eq!(b.messages, snap.sessions[0].subagents[1].messages, "viewed body kept");
+    assert!(b.transcript.is_empty());
+    assert_eq!(b.live_text.len(), 1000);
+    // A non-foreground session has no viewed agent.
+    let mut other = snap.clone();
+    other.foreground_id = Some("elsewhere".into());
+    assert!(lean(other).sessions[0].subagents.iter().all(|a| a.messages.is_empty()));
+    // Head cut is on a char boundary.
+    let mut wide = patch_base();
+    wide.sessions[0].subagents[0].live_text = "é".repeat(400);
+    assert_eq!(lean(wide).sessions[0].subagents[0].live_text.chars().count(), 256);
+}
+
+#[test]
+fn non_viewed_agent_tokens_patch_inside_the_head_and_go_silent_past_it() {
+    let mut prev = patch_base();
+    prev.sessions[0].subagents[0].live_text = "a".repeat(10);
+    let mut next = prev.clone();
+    next.sessions[0].subagents[0].live_text = "a".repeat(100);
+    let (patched, plain) = both(&prev, &next);
+    let patch = only_session_patch(&patched);
+    let rows = patch.subagents.as_ref().expect("rows");
+    assert_eq!(rows[0].live_text.len(), 100);
+    assert!(rows[0].messages.is_empty() && rows[0].transcript.is_empty());
+    assert!(patch.subagent_bodies.is_empty());
+    assert!(plain.needs_full);
+
+    prev.sessions[0].subagents[0].live_text = "b".repeat(300);
+    next.sessions[0].subagents[0].live_text = "b".repeat(5000);
+    let (patched, plain) = both(&prev, &next);
+    assert_eq!(patched, super::snapshot::DiffResult::default(), "no frame at all");
+    assert!(plain.needs_full);
+}
+
+#[test]
+fn viewed_agent_append_is_a_subagent_token() {
+    let mut prev = patch_base();
+    prev.global.agent_viewer = Some(0);
+    let mut next = prev.clone();
+    next.sessions[0].subagents[0].live_text.push_str(" more");
+    let (patched, plain) = both(&prev, &next);
+    assert!(!patched.needs_full);
+    assert!(matches!(patched.deltas.as_slice(),
+        [StateDelta::SubagentToken { session_id, id: 1, text }] if text == " more" && session_id == &next.sessions[0].id));
+    assert!(plain.needs_full);
+}
+
+#[test]
+fn tool_steps_and_approval_are_session_patches() {
+    use crate::dto::chat::{FunctionCall, ToolCall};
+    let mut idle = patch_base();
+    idle.sessions[0].pending_tool_calls.clear();
+    idle.sessions[0].tool_idx = 0;
+    let call = |id: &str| ToolCall {
+        id: id.into(),
+        kind: "function".into(),
+        function: FunctionCall { name: "read".into(), arguments: "{}".into() },
+    };
+    let mut set = idle.clone();
+    set.sessions[0].pending_tool_calls = vec![call("a"), call("b")];
+    let mut bumped = set.clone();
+    bumped.sessions[0].tool_idx = 1;
+    let cleared = idle.clone();
+    for (prev, next, idx) in [(&idle, &set, 0), (&set, &bumped, 1), (&bumped, &cleared, 0)] {
+        let (patched, plain) = both(prev, next);
+        let patch = only_session_patch(&patched);
+        assert_eq!(patch.pending_tool_calls, next.sessions[0].pending_tool_calls);
+        assert_eq!(patch.tool_idx, idx);
+        assert!(patch.subagents.is_none() && patch.subagent_bodies.is_empty());
+        assert!(plain.needs_full);
+    }
+
+    let mut asking = idle.clone();
+    asking.sessions[0].awaiting_approval = true;
+    let mut reason = asking.clone();
+    reason.sessions[0].approval_reason = Some("writes outside the workspace".into());
+    for (prev, next) in [(&idle, &asking), (&asking, &reason)] {
+        let (patched, plain) = both(prev, next);
+        let patch = only_session_patch(&patched);
+        assert_eq!(patch.awaiting_approval, next.sessions[0].awaiting_approval);
+        assert_eq!(patch.approval_reason, next.sessions[0].approval_reason);
+        assert!(plain.needs_full);
+    }
+
+    // Fields not diffed for plain clients still patch a patch client.
+    let mut planned = idle.clone();
+    planned.sessions[0].plan_todos.clear();
+    planned.sessions[0].sdlc_open = Some(9);
+    planned.sessions[0].waiting = !planned.sessions[0].waiting;
+    let (patched, plain) = both(&idle, &planned);
+    let patch = only_session_patch(&patched);
+    assert!(patch.plan_todos.is_empty() && patch.sdlc_open == Some(9));
+    assert!(plain.deltas.is_empty() && !plain.needs_full, "unchanged for plain clients");
+}
+
+#[test]
+fn palette_typing_is_a_global_patch() {
+    let prev = patch_base();
+    let mut sel = prev.clone();
+    sel.global.palette_sel += 1;
+    let mut commands = prev.clone();
+    commands.global.command_palette = vec![("/model".into(), "Pick a model".into())];
+    let mut files = prev.clone();
+    files.global.file_palette = Some(vec!["a.rs".into()]);
+    for next in [&sel, &commands, &files] {
+        let (patched, plain) = both(&prev, next);
+        assert!(!patched.needs_full);
+        let [StateDelta::GlobalPatch(g)] = patched.deltas.as_slice() else {
+            panic!("expected one GlobalPatch, got {:?}", patched.deltas);
+        };
+        assert_eq!(**g, GlobalPatch::of(&next.global));
+        assert!(plain.needs_full);
+    }
+}
+
+#[test]
+fn opening_the_viewer_sends_a_cut_body() {
+    use crate::dto::chat::{ChatMessage, Role};
+    let mut prev = patch_base();
+    let agent = &mut prev.sessions[0].subagents[0];
+    agent.messages = (0..500).map(|i| ChatMessage::new(Role::Assistant, format!("{i:04}{}", "m".repeat(4092)))).collect();
+    agent.committed_reasoning = (0..500).map(|i| (i % 2 == 0).then(|| "r".to_string())).collect();
+    agent.live_text = "L".repeat(100 * 1024);
+    let mut next = prev.clone();
+    next.global.agent_viewer = Some(0);
+    let (patched, plain) = both(&prev, &next);
+    assert!(plain.needs_full);
+    assert!(!patched.needs_full);
+    let [StateDelta::GlobalPatch(g), StateDelta::SessionPatch(p)] = patched.deltas.as_slice() else {
+        panic!("expected GlobalPatch then SessionPatch, got {:?}", patched.deltas.len());
+    };
+    assert_eq!(g.agent_viewer, Some(0));
+    let [body] = p.subagent_bodies.as_slice() else { panic!("one body") };
+    assert_eq!(body.id, 1);
+    assert!(body.messages.len() <= super::snapshot::lean::VIEWED_AGENT_MESSAGES);
+    let bytes: usize = body.messages.iter().map(|m| m.content.len()).sum();
+    assert!(bytes <= super::snapshot::lean::VIEWED_AGENT_BYTES, "{bytes}");
+    assert_eq!(body.messages_base + body.messages.len(), 500);
+    assert_eq!(body.messages_base, 460);
+    assert_eq!(body.messages[0].content[..4], *"0460");
+    assert_eq!(body.committed_reasoning.len(), body.messages.len());
+    assert_eq!(body.committed_reasoning[0], Some("r".into()));
+    // The row's live text is the 64 KiB tail; it carried the 256-char head before.
+    let rows = p.subagents.as_ref().expect("rows changed: live text head -> tail");
+    assert_eq!(rows[0].live_text.len(), super::snapshot::lean::VIEWED_AGENT_LIVE_BYTES);
+    assert!(rows[0].messages.is_empty());
+
+    // A full snapshot for the same client is cut the same way; the baseline is not.
+    let base = lean(next.clone());
+    let mut wire = base.clone();
+    super::snapshot::trim_for_wire(&mut wire);
+    let a = &wire.sessions[0].subagents[0];
+    assert_eq!((a.messages_base, a.messages.len()), (460, 40));
+    assert_eq!(a.live_text.len(), super::snapshot::lean::VIEWED_AGENT_LIVE_BYTES);
+    assert_eq!(base.sessions[0].subagents[0].messages.len(), 500);
+
+    // Closing the viewer drops the body (an empty one rides along).
+    let (patched, _) = both(&next, &prev);
+    let [StateDelta::GlobalPatch(_), StateDelta::SessionPatch(p)] = patched.deltas.as_slice() else {
+        panic!("expected GlobalPatch then SessionPatch");
+    };
+    assert!(matches!(p.subagent_bodies.as_slice(), [b] if b.messages.is_empty()));
+}
+
+#[test]
+fn oversized_single_message_still_ships_one() {
+    use crate::dto::chat::{ChatMessage, Role};
+    let mut snap = patch_base();
+    snap.global.agent_viewer = Some(0);
+    snap.sessions[0].subagents[0].messages = vec![
+        ChatMessage::new(Role::User, "small"),
+        ChatMessage::new(Role::Assistant, "x".repeat(400 * 1024)),
+    ];
+    let mut wire = lean(snap);
+    super::snapshot::trim_for_wire(&mut wire);
+    let a = &wire.sessions[0].subagents[0];
+    assert_eq!((a.messages_base, a.messages.len()), (1, 1));
+}
+
+#[test]
+fn rewind_and_structural_changes_still_resync_patch_clients() {
+    use crate::dto::chat::{ChatMessage, Role};
+    let mut prev = patch_base();
+    prev.sessions[0].messages.push(ChatMessage::new(Role::Assistant, "one"));
+    let mut rewound = prev.clone();
+    rewound.sessions[0].messages.truncate(1);
+    let (patched, plain) = both(&prev, &rewound);
+    assert!(patched.needs_full && plain.needs_full);
+    let mut themed = prev.clone();
+    themed.global.theme = "dark".into();
+    themed.global.palette_sel += 1;
+    let (patched, _) = both(&prev, &themed);
+    assert!(patched.needs_full);
+    let mut added = prev.clone();
+    added.sessions.push(sample_session_snapshot());
+    added.sessions[1].id = "other".into();
+    assert!(both(&prev, &added).0.needs_full);
+    // Unchanged: nothing for anyone.
+    let (patched, plain) = both(&prev, &prev);
+    assert_eq!(patched, super::snapshot::DiffResult::default());
+    assert_eq!(plain, super::snapshot::DiffResult::default());
+}
+
+#[test]
+fn patch_precedes_progress_in_one_tick() {
+    use crate::dto::chat::{ChatMessage, Role};
+    let prev = patch_base();
+    let mut next = prev.clone();
+    next.sessions[0].tool_idx += 1;
+    next.sessions[0].messages.push(ChatMessage::new(Role::Tool, "out"));
+    next.global.palette_sel += 1;
+    let (patched, _) = both(&prev, &next);
+    assert!(matches!(patched.deltas.as_slice(),
+        [StateDelta::GlobalPatch(_), StateDelta::SessionPatch(_), StateDelta::SessionProgress { .. }]),
+        "{:?}", patched.deltas);
+}
+
+// ─── history_window clients: tail window, GetHistory paging, history epochs ──
+
+#[test]
+fn history_window_wire_shapes_roundtrip() {
+    use crate::dto::chat::{ChatMessage, Role};
+    let attach = ClientRequest::Attach {
+        foreground_id: None,
+        cwd: None,
+        sync: Some(ClientSync {
+            progress_deltas: true,
+            session_patch: true,
+            history_window: Some(HistoryWindow { tail_messages: 120, tail_bytes: 2 << 20 }),
+        }),
+    };
+    roundtrip(&attach);
+    let json = serde_json::to_value(&attach).unwrap();
+    assert_eq!(json["Attach"]["sync"]["history_window"], serde_json::json!({"tail_messages": 120, "tail_bytes": 2097152}));
+    // No window: the key is absent, so older daemons see the same Attach as before.
+    let plain = serde_json::to_value(ClientSync { progress_deltas: true, session_patch: true, history_window: None }).unwrap();
+    assert!(plain.get("history_window").is_none());
+
+    let get = ClientRequest::GetHistory {
+        request_id: "h1".into(),
+        session_id: "s".into(),
+        before: Some(380),
+        after: None,
+        max_messages: 200,
+        max_bytes: 1 << 20,
+    };
+    roundtrip(&get);
+    assert_eq!(serde_json::to_value(&get).unwrap(), serde_json::json!({"GetHistory": {
+        "request_id": "h1", "session_id": "s", "before": 380, "after": null,
+        "max_messages": 200, "max_bytes": 1048576}}));
+    // `before` / `after` may be omitted.
+    let omitted: ClientRequest = serde_json::from_str(r#"{"GetHistory":{"request_id":"h","session_id":"s","after":5,"max_messages":1,"max_bytes":1}}"#).unwrap();
+    assert!(matches!(omitted, ClientRequest::GetHistory { before: None, after: Some(5), .. }));
+
+    let page = DaemonEvent::HistoryPage {
+        request_id: "h1".into(),
+        session_id: "s".into(),
+        from_index: 180,
+        total: 500,
+        history_epoch: 1_765_000_000_000_001,
+        messages: vec![ChatMessage::new(Role::User, "old")],
+    };
+    roundtrip(&page);
+    let v = serde_json::to_value(&page).unwrap();
+    assert_eq!(v["HistoryPage"]["from_index"], 180);
+    assert_eq!(v["HistoryPage"]["total"], 500);
+    assert_eq!(v["HistoryPage"]["history_epoch"], 1_765_000_000_000_001u64);
+}
+
+#[test]
+fn session_snapshot_window_fields_are_skipped_when_zero() {
+    let plain = sample_session_snapshot();
+    let v = serde_json::to_value(&plain).unwrap();
+    for key in ["messages_base", "messages_total", "history_epoch"] {
+        assert!(v.get(key).is_none(), "{key} must be absent when zero");
+    }
+    let mut windowed = plain.clone();
+    windowed.messages_base = 7;
+    windowed.messages_total = 8;
+    windowed.history_epoch = 42;
+    roundtrip(&windowed);
+    let v = serde_json::to_value(&windowed).unwrap();
+    assert_eq!((v["messages_base"].as_u64(), v["messages_total"].as_u64(), v["history_epoch"].as_u64()), (Some(7), Some(8), Some(42)));
+    // An older daemon's snapshot (no fields) decodes as zeros.
+    let back: SessionSnapshot = serde_json::from_value(serde_json::to_value(&plain).unwrap()).unwrap();
+    assert_eq!((back.messages_base, back.messages_total, back.history_epoch), (0, 0, 0));
+}
+
+fn msgs(spec: &str, size: usize) -> Vec<crate::dto::chat::ChatMessage> {
+    use crate::dto::chat::{ChatMessage, Role};
+    spec.chars()
+        .map(|c| {
+            let role = match c {
+                'u' => Role::User,
+                'a' => Role::Assistant,
+                't' => Role::Tool,
+                _ => Role::System,
+            };
+            ChatMessage::new(role, "x".repeat(size))
+        })
+        .collect()
+}
+
+#[test]
+fn tail_window_selector_limits_and_tool_rule() {
+    use super::snapshot::window::tail_start;
+    let w = |m, b| HistoryWindow { tail_messages: m, tail_bytes: b };
+    // Message limit.
+    let h = msgs("suauauauau", 10);
+    assert_eq!(tail_start(&h, w(4, 1 << 20)), 6);
+    // Byte limit (clamped to at least 64 KiB): 30 KiB messages, 2 fit.
+    let big = msgs("uauauau", 30 * 1024);
+    assert_eq!(tail_start(&big, w(100, 1)), 5);
+    // At least one message, even when it alone exceeds the budget.
+    let huge = msgs("ua", 1 << 20);
+    assert_eq!(tail_start(&huge, w(100, 64 * 1024)), 1);
+    // Zero messages asked: clamped to one.
+    assert_eq!(tail_start(&h, w(0, 1 << 20)), 9);
+    // Never opens on a tool result: moved forward past it.
+    let tools = msgs("uattau", 10);
+    assert_eq!(tail_start(&tools, w(3, 1 << 20)), 4);
+    // Only tool results in the window: extended back to the call instead.
+    let trailing = msgs("uattt", 10);
+    assert_eq!(tail_start(&trailing, w(1, 1 << 20)), 1);
+    // Everything fits; empty history.
+    assert_eq!(tail_start(&h, w(100, 1 << 20)), 0);
+    assert_eq!(tail_start(&[], w(1, 1)), 0);
+}
+
+#[test]
+fn history_page_selector_limits_edges_and_tool_rule() {
+    use super::snapshot::window::page_range;
+    let h = msgs("suauauauau", 10);
+    // before: the range ending at i.
+    assert_eq!(page_range(&h, Some(6), None, 3, 1 << 20), 3..6);
+    assert_eq!(page_range(&h, Some(6), None, 100, 1 << 20), 0..6);
+    assert_eq!(page_range(&h, Some(0), None, 10, 1 << 20), 0..0);
+    assert_eq!(page_range(&h, Some(10), None, 2, 1 << 20), 8..10);
+    assert_eq!(page_range(&h, Some(99), None, 2, 1 << 20), 8..10);
+    // after: the range starting at i.
+    assert_eq!(page_range(&h, None, Some(2), 3, 1 << 20), 2..5);
+    assert_eq!(page_range(&h, None, Some(0), 2, 1 << 20), 0..2);
+    assert_eq!(page_range(&h, None, Some(10), 2, 1 << 20), 10..10);
+    assert_eq!(page_range(&h, None, Some(8), 100, 1 << 20), 8..10);
+    // Byte limit; a single message over max_bytes still comes back alone.
+    assert_eq!(page_range(&h, Some(10), None, 100, 25), 8..10);
+    assert_eq!(page_range(&h, Some(10), None, 100, 1), 9..10);
+    assert_eq!(page_range(&h, None, Some(3), 100, 0), 3..4);
+    // Never starts on a tool result when an earlier non-tool message exists.
+    let t = msgs("uatttau", 10);
+    assert_eq!(page_range(&t, Some(5), None, 2, 1 << 20), 1..5);
+    assert_eq!(page_range(&t, None, Some(3), 2, 1 << 20), 1..5);
+    let only_tools = msgs("tt", 10);
+    assert_eq!(page_range(&only_tools, Some(2), None, 1, 1 << 20), 1..2);
+    // Limits are clamped.
+    let long = msgs(&"ua".repeat(1500), 1);
+    assert_eq!(page_range(&long, Some(3000), None, usize::MAX, usize::MAX).len(), 2000);
+    let wide = msgs("uau", 3 << 20);
+    assert_eq!(page_range(&wide, Some(3), None, 100, usize::MAX), 2..3);
+}
+
+#[test]
+fn diff_reports_rewritten_sessions_only_for_history_rewrites() {
+    use crate::dto::chat::{ChatMessage, Role};
+    let mut prev = sample_snapshot();
+    prev.sessions[0].messages.push(ChatMessage::new(Role::Assistant, "one"));
+    prev.sessions[0].committed_reasoning = vec![None, None];
+    let id = prev.sessions[0].id.clone();
+    let opts = super::snapshot::DiffOpts { progress_deltas: true, session_patch: true };
+    let run = |next: &StateSnapshot| super::snapshot::diff_for_client(&prev, next, None, None, opts);
+    let plain = |next: &StateSnapshot| super::snapshot::diff(&prev, next, None, None);
+
+    let mut rewound = prev.clone();
+    rewound.sessions[0].messages.truncate(1);
+    rewound.sessions[0].committed_reasoning.truncate(1);
+    assert_eq!(run(&rewound).rewritten, vec![id.clone()]);
+    assert_eq!(plain(&rewound).rewritten, vec![id.clone()]);
+
+    let mut edited = prev.clone();
+    edited.sessions[0].messages[1].content = "changed".into();
+    assert_eq!(run(&edited).rewritten, vec![id.clone()]);
+
+    let mut reasoning = prev.clone();
+    reasoning.sessions[0].committed_reasoning[1] = Some("late".into());
+    assert_eq!(run(&reasoning).rewritten, vec![id.clone()]);
+
+    // A rewrite together with another structural change is still reported.
+    let mut themed_rewind = rewound.clone();
+    themed_rewind.global.theme = "other".into();
+    assert_eq!(run(&themed_rewind).rewritten, vec![id.clone()]);
+
+    let mut appended = prev.clone();
+    appended.sessions[0].messages.push(ChatMessage::new(Role::User, "two"));
+    appended.sessions[0].committed_reasoning.push(None);
+    let r = run(&appended);
+    assert!(!r.needs_full && r.rewritten.is_empty());
+    // Even a plain client's full snapshot for an append is not a rewrite.
+    let r = plain(&appended);
+    assert!(r.needs_full && r.rewritten.is_empty());
+
+    let mut patched = prev.clone();
+    patched.sessions[0].tool_idx += 1;
+    patched.sessions[0].awaiting_approval = !patched.sessions[0].awaiting_approval;
+    assert!(run(&patched).rewritten.is_empty());
+    assert!(plain(&patched).rewritten.is_empty());
+
+    let mut themed = prev.clone();
+    themed.global.theme = "other".into();
+    let r = run(&themed);
+    assert!(r.needs_full && r.rewritten.is_empty());
+}
+
+#[test]
+fn window_snapshot_cuts_only_the_wire_copy() {
+    use super::snapshot::window::window_snapshot;
+    let mut snap = sample_snapshot();
+    snap.sessions[0].messages = msgs("suatau", 10);
+    snap.sessions[0].committed_reasoning = (0..6).map(|i| Some(format!("r{i}"))).collect();
+    let before = snap.clone();
+    let wire = window_snapshot(&mut snap, HistoryWindow { tail_messages: 3, tail_bytes: 1 << 20 }, |_| 9);
+    assert_eq!(snap, before, "the baseline keeps its full history");
+    let s = &wire.sessions[0];
+    // The 3-message tail starts on the tool result at 3, so it moves forward to 4.
+    assert_eq!((s.messages_base, s.messages_total, s.history_epoch), (4, 6, 9));
+    assert_eq!(s.messages, before.sessions[0].messages[4..]);
+    assert_eq!(s.committed_reasoning, before.sessions[0].committed_reasoning[4..]);
+    let mut rest = wire.sessions[0].clone();
+    rest.messages = before.sessions[0].messages.clone();
+    rest.committed_reasoning = before.sessions[0].committed_reasoning.clone();
+    rest.messages_base = 0;
+    rest.messages_total = 0;
+    rest.history_epoch = 0;
+    assert_eq!(rest, before.sessions[0], "every other field is copied unchanged");
 }

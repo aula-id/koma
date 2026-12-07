@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react"
+import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from "react"
 import { SyntaxStyle } from "@opentui/core"
 import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/react"
 import { scrollbars, type Theme } from "./theme.ts"
@@ -321,7 +321,7 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   const mark = hidden > 0 ? ` · ${screen === "user" ? "team" : "you"} +${hidden}` : ""
   return (
     <box flexDirection="column" flexGrow={1} backgroundColor={theme.bg} paddingLeft={2} paddingRight={2}>
-      {body}
+      <RoomLive.Provider value={working}>{body}</RoomLive.Provider>
       <RoomComposer
         theme={theme}
         draft={draft}
@@ -470,6 +470,9 @@ function Ram({ tone, theme }: { tone: "dim" | "warn" | "error"; theme: Theme }) 
   return <text fg={ink} wrapMode="none">{`RAM[${Math.round(rss / (1024 * 1024))}mb]`}</text>
 }
 
+/** True while any lane is running; a tool call without a result only spins then. */
+const RoomLive = createContext(false)
+
 // A message is replaced, not edited, so an unchanged one keeps its identity and is not drawn again.
 const EMPTY = "Message the Chief to start. The Chief hands work to the specialists."
 
@@ -541,11 +544,12 @@ const Message = memo(function Message({ line, theme, syntaxStyle }: { line: Line
 })
 
 function Piece({ item, theme, syntaxStyle }: { item: Item; theme: Theme; syntaxStyle: SyntaxStyle }) {
+  const live = useContext(RoomLive)
   if (item.kind === "reasoning") return <Reasoning text={item.text} theme={theme} syntaxStyle={syntaxStyle} defaultOpen={Boolean(item.streaming)} streaming={item.streaming} />
   if (item.kind === "tool") {
     const call = { id: item.id, type: "function", function: { name: item.name, arguments: item.args } }
     const result = item.result ? { role: "tool", content: item.result.text, tool_call_id: item.id } : undefined
-    return <ToolCard call={call} result={result} theme={theme} syntaxStyle={syntaxStyle} digest={toolDigest(item.name, item.args)} failed={item.result?.ok === false} />
+    return <ToolCard call={call} result={result} theme={theme} syntaxStyle={syntaxStyle} digest={toolDigest(item.name, item.args)} failed={item.result?.ok === false} live={live} />
   }
   return <MarkdownBody content={item.streaming ? item.text : prettyText(item.text)} syntaxStyle={syntaxStyle} fg={theme.fg} bg={theme.bg} streaming={item.streaming} />
 }

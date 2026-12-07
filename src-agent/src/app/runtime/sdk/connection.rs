@@ -77,6 +77,7 @@ impl Connection {
             c.send(&ClientRequest::Attach {
                 foreground_id: Some(id),
                 cwd,
+                sync: None,
             })
             .await?;
             let f = c.receive().await?;

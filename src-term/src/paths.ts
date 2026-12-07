@@ -5,6 +5,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { childEnv } from "./child-env"
 
 const NAMESPACE_OID = "6ba7b812-9dad-11d1-80b4-00c04fd430c8"
 
@@ -119,6 +120,7 @@ export async function listSessions(): Promise<SessionsFile> {
     stdout: "pipe",
     stderr: "pipe",
     stdin: "ignore",
+    env: childEnv(),
   })
   const text = await new Response(proc.stdout).text()
   const code = await proc.exited
@@ -142,6 +144,7 @@ export async function killSession(sessionId: string): Promise<void> {
     stdout: "ignore",
     stderr: "pipe",
     stdin: "ignore",
+    env: childEnv(),
   })
   await proc.exited
 }
@@ -151,6 +154,7 @@ export async function deleteSession(sessionId: string): Promise<void> {
     stdout: "ignore",
     stderr: "pipe",
     stdin: "ignore",
+    env: childEnv(),
   })
   await proc.exited
 }
@@ -182,7 +186,7 @@ export function spawnDaemon(sessionId: string, kind?: "secure", env?: Record<str
     detached: true,
     stdio: "ignore",
     cwd: process.cwd(),
-    env: env ? { ...process.env, ...env } : process.env,
+    env: childEnv(env),
   })
   child.unref()
 }

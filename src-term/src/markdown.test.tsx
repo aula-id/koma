@@ -6,7 +6,7 @@ import { useRenderer } from "@opentui/react"
 import { CodeRenderable, SyntaxStyle, rgbToHex, type Renderable } from "@opentui/core"
 import { testRender } from "@opentui/react/test-utils"
 import { MarkdownBody } from "./chat.tsx"
-import { syntaxClient, syntaxStyles } from "./syntax.ts"
+import { releaseSyntaxClient, syntaxClient, syntaxClientStarted, syntaxGeneration, syntaxStyles } from "./syntax.ts"
 import { PALETTE_NAMES, themeFor } from "./theme.ts"
 import { writeFileSync } from "node:fs"
 const frames: string[] = []
@@ -25,10 +25,10 @@ test("bundled parsers and aliases highlight offline",async()=>{
   const original=globalThis.fetch
   globalThis.fetch=(()=>{throw Error("network unavailable")}) as unknown as typeof fetch
   try {
-    await syntaxClient.initialize()
+    await syntaxClient().initialize()
     for(const [language,content] of Object.entries(examples)) {
       for(const alias of [language, ...({python:["py","python3"],rust:["rs"],javascript:["js"],typescript:["ts"]}[language]??[])]) {
-        const result=await syntaxClient.highlightOnce(content,alias)
+        const result=await syntaxClient().highlightOnce(content,alias)
         expect(result.error).toBeUndefined()
         expect(result.highlights?.some(h=>h[2].startsWith("keyword"))).toBe(true)
       }
@@ -74,7 +74,9 @@ test("code tokens preserve indentation, empty/unknown blocks, long Unicode lines
   }
   const view=await testRender(<Streaming/>,{width:50,height:40})
   try {
-    await act(async()=>{await view.waitForVisualIdle()})
+    // A streamed fence paints once highlighted. Every disposed renderer destroys
+    // the shared highlighter, so wait for the highlight instead of racing a cold worker.
+    await settle(view)
     const before=view.captureCharFrame()
     expect(before).toContain("indented `literal`")
     expect(before).toContain('return "``` literal"')
@@ -91,5 +93,64 @@ test("code tokens preserve indentation, empty/unknown blocks, long Unicode lines
     expect(contents).toContain("")
     expect(contents).toContain('def hello():\n    return "``` literal"')
   } finally {await act(async()=>{await view.dispose()})}
+})
+async function settle(view: Awaited<ReturnType<typeof testRender>>) {
+  await act(async()=>{await view.waitForVisualIdle()})
+  await act(async()=>{
+    const wait = async (node: Renderable): Promise<void> => {
+      if (node instanceof CodeRenderable) await node.highlightingDone
+      await Promise.all(node.getChildren().map(wait))
+    }
+    await wait(view.renderer.root)
+    await view.waitForVisualIdle()
+  })
+}
+test("a released highlighter leaves settled markdown styled and restarts for new content",async()=>{
+  let setContent=(_:string)=>{}, setPalette=(_:string)=>{}
+  function Live() {
+    const [content,set]=useState('```python\n'+examples.python+'\n```'), [palette,setP]=useState("dark")
+    setContent=set; setPalette=setP
+    return <Body content={content} palette={palette}/>
+  }
+  const view=await testRender(<Live/>,{width:80,height:24})
+  const spans=()=>view.captureSpans().lines.flatMap(l=>l.spans)
+  try {
+    await settle(view)
+    const accent=themeFor("dark").accent
+    expect(rgbToHex(spans().find(s=>s.text.includes("def"))!.fg)).toBe(accent)
+    const before=syntaxGeneration()
+    expect(syntaxClientStarted()).toBe(true)
+    await act(async()=>{expect(await releaseSyntaxClient()).toBe(true)})
+    expect(syntaxClientStarted()).toBe(false)
+    expect(syntaxGeneration()).toBe(before+1)
+    // Resize and repaint without a content change: still styled, no new worker.
+    await act(async()=>{view.resize(70,24);await view.waitForVisualIdle()})
+    await settle(view)
+    expect(rgbToHex(spans().find(s=>s.text.includes("def"))!.fg)).toBe(accent)
+    expect(syntaxClientStarted()).toBe(false)
+    // New content highlights through a fresh worker.
+    await act(async()=>{setContent('```rust\n'+examples.rust+'\n```')})
+    await settle(view)
+    expect(syntaxClientStarted()).toBe(true)
+    expect(rgbToHex(spans().find(s=>s.text.includes("fn"))!.fg)).toBe(accent)
+    // A theme switch after another release re-highlights in the new palette.
+    await act(async()=>{await releaseSyntaxClient()})
+    await act(async()=>{setPalette("light")})
+    await settle(view)
+    const light=themeFor("light").accent
+    expect(rgbToHex(spans().find(s=>s.text.includes("fn"))!.fg)).toBe(light)
+  } finally {await act(async()=>{await view.dispose()})}
+})
+test("a streaming body holds the highlighter",async()=>{
+  const view=await testRender(<Body content={"# streaming\n\nhello"} streaming/>,{width:60,height:12})
+  try {
+    await settle(view)
+    syntaxClient()
+    expect(await releaseSyntaxClient()).toBe(false)
+    expect(syntaxClientStarted()).toBe(true)
+  } finally {await act(async()=>{await view.dispose()})}
+  // Unmounting lets go of the hold.
+  syntaxClient()
+  expect(await releaseSyntaxClient()).toBe(true)
 })
 afterAll(()=>{writeFileSync(process.env.KOMA_CODE_PREVIEW_PATH??join(tmpdir(), "koma-code-frames.txt"),frames.join("\n\n"))})

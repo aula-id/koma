@@ -126,6 +126,16 @@ fn update_and_reopen(_exe: Option<std::path::PathBuf>, _session: &str) -> Result
     super::run_update()
 }
 
+/// Environment the launcher forces on the client. `KOMA_PARENT_NODE_ENV` is
+/// always set; empty means the parent had no NODE_ENV.
+fn client_env(parent_node_env: Option<String>) -> Vec<(&'static str, String)> {
+    vec![
+        ("BUN_JSC_numberOfWasmCompilerThreads", "1".to_string()),
+        ("NODE_ENV", "production".to_string()),
+        ("KOMA_PARENT_NODE_ENV", parent_node_env.unwrap_or_default()),
+    ]
+}
+
 /// Run the client until it exits. `None` means it was killed by a signal.
 /// `recycled_at` is set when this view replaces one that could not return memory.
 fn run_client(
@@ -153,7 +163,12 @@ fn run_client(
         cmd.env("KOMA_BIN", exe);
     }
     // Tree-sitter wasm keeps about 10 MB per compiler thread. One thread is enough.
-    cmd.env("BUN_JSC_numberOfWasmCompilerThreads", "1");
+    // NODE_ENV=production: React's dev build retains a performance.measure entry
+    // per re-render, natively and without bound. Setting it inside the app is too
+    // late. The client restores the parent's value for every child it spawns
+    // (src-term/src/child-env.ts). `bun test` and the packaging self-test keep
+    // the dev build.
+    cmd.envs(client_env(std::env::var("NODE_ENV").ok()));
     // Hello.version is this fingerprint. The client restarts a session daemon
     // that was built from an older binary, which would reject ReplaceInput.
     cmd.env("KOMA_DATA_DIR", crate::model::store::base_dir()?);
@@ -364,6 +379,22 @@ fn blank_to_none(value: Option<String>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use super::client_env;
+
+    #[test]
+    fn client_env_forces_production_and_records_missing_parent() {
+        let env = client_env(None);
+        assert!(env.contains(&("NODE_ENV", "production".to_string())));
+        assert!(env.contains(&("KOMA_PARENT_NODE_ENV", String::new())));
+        assert!(env.contains(&("BUN_JSC_numberOfWasmCompilerThreads", "1".to_string())));
+    }
+
+    #[test]
+    fn client_env_records_parent_value() {
+        let env = client_env(Some("test".into()));
+        assert!(env.contains(&("KOMA_PARENT_NODE_ENV", "test".to_string())));
+        assert!(env.contains(&("NODE_ENV", "production".to_string())));
+    }
     use super::recycle_cooled;
 
     #[test]

@@ -1,3 +1,4 @@
+import "./perf-guard-install.ts"
 import { writeFileSync } from "node:fs"
 import { createCliRenderer, SyntaxStyle, type SyntaxStyle as SyntaxStyleHandle } from "@opentui/core"
 import { createRoot, useKeyboard, useRenderer, useSelectionHandler } from "@opentui/react"

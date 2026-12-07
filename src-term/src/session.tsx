@@ -3,9 +3,10 @@ import { FormGuard } from "./modes/drafts.ts"
 import { Action, Fullscreen, Note } from "./modes/bits.tsx"
 import type { SyntaxStyle } from "@opentui/core"
 import { useKeyboard, usePaste } from "@opentui/react"
-import { useCallback, useEffect, useRef, useState } from "react"
-import { Approval, approvalRequest, Chat } from "./chat.tsx"
-import { copyText } from "./copy.ts"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { Approval, approvalRequest, Chat, type HistoryAccess } from "./chat.tsx"
+import { copyStream, copyText, type ClipboardStream } from "./copy.ts"
+import { PAGE_BYTES, PAGE_MESSAGES } from "./history.ts"
 import { useColumns } from "./columns.ts"
 import { forwardKey } from "./keys.ts"
 import { OpeningSplash, WarmingSplash, warmSplash } from "./loading.tsx"
@@ -14,7 +15,7 @@ import { placeOf, selectedOf, wideEnough } from "./modes/place.ts"
 import { nativeMenuInput } from "./modes/bits.tsx"
 import type { MenuAction } from "./modes/actions.ts"
 import { ModeSurface } from "./modes/surface.tsx"
-import { foregroundSession, modeName, type RemoteHandoff, type Snapshot } from "./protocol.ts"
+import { foregroundSession, fullyLoaded, modeName, type RemoteHandoff, type Snapshot } from "./protocol.ts"
 import { QuitScreen, quitState } from "./quit.tsx"
 import { rewindOf } from "./screens.tsx"
 import { RoomScreen } from "./room.tsx"
@@ -138,6 +139,12 @@ export function SessionScreen({
   const sendTracked = useCallback((request: unknown) => {
     return linkRef.current?.sendTracked(request) ?? Promise.resolve("not connected")
   }, [])
+  // One object for the life of the screen; it reads the current link when called.
+  const history = useMemo<HistoryAccess>(() => ({
+    fetch: (sessionId, at) => linkRef.current?.fetchHistory(sessionId, at).then((page) => page != null) ?? Promise.resolve(false),
+    view: (sessionId, view) => linkRef.current?.setView(sessionId, view),
+  }), [])
+  const copying = useRef(false)
 
   useEffect(() => {
     let dead = false
@@ -179,11 +186,35 @@ export function SessionScreen({
           return
         }
         if (control.kind === "select") {
-          const text = transcriptOf(snapRef.current)
-          if (text) {
-            copyText(text)
-            setNotice({ id: crypto.randomUUID(), text: "copied the transcript" })
+          const current = snapRef.current
+          const fg = current ? foregroundSession(current) : null
+          if (!fg || copying.current) return
+          if (fullyLoaded(fg) || !link.historyWindow) {
+            const text = transcriptOf(current)
+            if (text) {
+              copyText(text)
+              setNotice({ id: crypto.randomUUID(), text: "copied the transcript" })
+            }
+            return
           }
+          // Most of the history is on the daemon: stream it page by page to the clipboard.
+          const out = copyStream()
+          if (!out) {
+            report("No clipboard helper could start.")
+            return
+          }
+          copying.current = true
+          void streamTranscript(link, fg.id, out)
+            .catch(() => "interrupted" as const)
+            .then((outcome) => {
+              // An interrupted copy must not leave a partial transcript on the clipboard.
+              if (outcome === "done") out.end()
+              else out.abort()
+              copying.current = false
+              if (dead) return
+              if (outcome === "done") setNotice({ id: crypto.randomUUID(), text: "copied the transcript" })
+              else setNotice({ id: crypto.randomUUID(), text: "The transcript copy was interrupted: the history changed or the daemon went away.", kind: "error" })
+            })
           return
         }
         if (control.kind === "remote") {
@@ -479,10 +510,47 @@ export function SessionScreen({
         sendTracked={sendTracked}
         onFlushError={report}
         roomOn={roomOn}
+        history={history}
         onRecycle={onRecycle && !transport?.remote ? (sessionId) => { linkRef.current?.detach(); onRecycle(sessionId) } : undefined}
       />
     </box>
   )
+}
+
+/**
+ * Write the user and assistant text of `sessionId`'s whole history to `out`, joined by
+ * blank lines as `transcriptOf` does, one daemon page at a time. No page is stored, and
+ * each goes before the next is asked for. Stops as "interrupted" when the history epoch
+ * changes (a rewind or resync rewrote it) or the daemon does not answer.
+ */
+export async function streamTranscript(
+  link: Pick<DaemonLink, "readHistory">,
+  sessionId: string,
+  out: Pick<ClipboardStream, "write">,
+): Promise<"done" | "interrupted"> {
+  let at = 0
+  let epoch: number | null = null
+  let first = true
+  for (;;) {
+    const page = await link.readHistory(sessionId, { after: at }, { maxMessages: PAGE_MESSAGES, maxBytes: PAGE_BYTES })
+    if (!page) return "interrupted"
+    if (epoch == null) epoch = page.history_epoch
+    if (page.history_epoch !== epoch) return "interrupted"
+    let chunk = ""
+    // A page never opens on a tool result, so it may start before `at`: skip what was written.
+    page.messages.forEach((message, i) => {
+      if (page.from_index + i < at) return
+      if (message.role !== "user" && message.role !== "assistant") return
+      if (message.content.trim().length === 0) return
+      chunk += first ? message.content : "\n\n" + message.content
+      first = false
+    })
+    const next = page.from_index + page.messages.length
+    if (chunk) await out.write(chunk)
+    if (page.messages.length === 0 || next >= page.total) return "done"
+    if (next <= at) return "interrupted"
+    at = next
+  }
 }
 
 function transcriptOf(snap: Snapshot | null): string {

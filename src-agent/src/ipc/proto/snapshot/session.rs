@@ -27,6 +27,20 @@ pub struct SessionSnapshot {
     pub messages: Vec<ChatMessage>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub committed_reasoning: Vec<Option<String>>,
+    /// Absolute index of `messages[0]` in the session's full history. Non-zero only in
+    /// a windowed snapshot sent to a `history_window` client (`ClientSync`).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub messages_base: usize,
+    /// Length of the session's full history. Set (non-zero when there is history)
+    /// only for a `history_window` client; 0 and absent from the wire otherwise.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub messages_total: usize,
+    /// The `history_window` client's history epoch for this session: unchanged while
+    /// the ranges it loaded stay valid, changed whenever the daemon rewrote history
+    /// (rewind, compaction, in-place edit) or resynced. Never 0 for such a client;
+    /// 0 and absent from the wire for everyone else.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub history_epoch: u64,
     pub streaming: Option<String>,
     pub stream_reasoning: String,
     pub tokens_in: u64,
@@ -199,6 +213,90 @@ pub struct SubAgentSnapshot {
     /// channel to survive IPC. Empty vec = no reasoning on any message.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub committed_reasoning: Vec<Option<String>>,
+    /// How many of the agent's oldest messages were cut before sending, so
+    /// `messages[0]` is message number `messages_base`. Always 0 (and absent from
+    /// the wire) except for the viewed agent of a `session_patch` client.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub messages_base: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+fn is_zero_u64(n: &u64) -> bool {
+    *n == 0
+}
+
+/// One sub-agent's committed body inside a [`SessionPatch`]: the (cut) message
+/// list and its index-aligned reasoning. `messages[0]` is message `messages_base`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SubagentBody {
+    pub id: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub messages_base: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub messages: Vec<ChatMessage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub committed_reasoning: Vec<Option<String>>,
+}
+
+/// The small per-session fields of a [`SessionSnapshot`], replaced wholesale by
+/// the client (`StateDelta::SessionPatch`). Never carries the session's history.
+///
+/// `subagents`, when present, lists every agent with `messages`,
+/// `committed_reasoning` and `transcript` empty; absent means the rows did not
+/// change. `subagent_bodies` carries a body only for an agent whose body changed;
+/// the client keeps every other agent's existing body.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SessionPatch {
+    pub session_id: String,
+    pub name: String,
+    pub cwd: String,
+    #[serde(default)]
+    pub waiting: bool,
+    #[serde(default)]
+    pub awaiting_approval: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_tool_calls: Vec<crate::dto::chat::ToolCall>,
+    #[serde(default)]
+    pub tool_idx: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagents: Option<Vec<SubAgentSnapshot>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subagent_bodies: Vec<SubagentBody>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_subagents: Vec<PendingSubagentSnapshot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bash_jobs: Vec<BashJobSnapshot>,
+    #[serde(default)]
+    pub resolved_model_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub effort: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub loaded_skill_names: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub model_routes: Vec<crate::app::resolve::RoleResolution>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_steer: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_steer_attachments: Vec<Vec<crate::dto::chat::Attachment>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plan_todos: Vec<PlanTodoSnapshot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub file_changes: Vec<FileChangeSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sdlc_phase: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sdlc_goal: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sdlc_branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sdlc_open: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sdlc_sealed: Option<usize>,
 }
 
 /// A plain-data projection of one queued PendingSubagent.
