@@ -1188,7 +1188,7 @@ fn turn_projection_changes_force_full_snapshot() {
 }
 
 fn progress_diff(prev: &StateSnapshot, next: &StateSnapshot) -> super::snapshot::DiffResult {
-    super::snapshot::diff_for_client(prev, next, None, None, super::snapshot::DiffOpts { progress_deltas: true, session_patch: false })
+    super::snapshot::diff_for_client(prev, next, None, None, super::snapshot::DiffOpts { progress_deltas: true, session_patch: false, history_window: true })
 }
 
 #[test]
@@ -1287,7 +1287,7 @@ fn progress_delta_and_opt_in_roundtrip() {
 // ─── session_patch clients: lean projection + SessionPatch / SubagentToken / GlobalPatch ──
 
 fn patch_opts(session_patch: bool) -> super::snapshot::DiffOpts {
-    super::snapshot::DiffOpts { progress_deltas: true, session_patch }
+    super::snapshot::DiffOpts { progress_deltas: true, session_patch, history_window: true }
 }
 
 /// The sample snapshot with no viewer / panel open and one attached sub-agent.
@@ -1756,7 +1756,7 @@ fn diff_reports_rewritten_sessions_only_for_history_rewrites() {
     prev.sessions[0].messages.push(ChatMessage::new(Role::Assistant, "one"));
     prev.sessions[0].committed_reasoning = vec![None, None];
     let id = prev.sessions[0].id.clone();
-    let opts = super::snapshot::DiffOpts { progress_deltas: true, session_patch: true };
+    let opts = super::snapshot::DiffOpts { progress_deltas: true, session_patch: true, history_window: true };
     let run = |next: &StateSnapshot| super::snapshot::diff_for_client(&prev, next, None, None, opts);
     let plain = |next: &StateSnapshot| super::snapshot::diff(&prev, next, None, None);
 
@@ -1764,7 +1764,8 @@ fn diff_reports_rewritten_sessions_only_for_history_rewrites() {
     rewound.sessions[0].messages.truncate(1);
     rewound.sessions[0].committed_reasoning.truncate(1);
     assert_eq!(run(&rewound).rewritten, vec![id.clone()]);
-    assert_eq!(plain(&rewound).rewritten, vec![id.clone()]);
+    // Without `history_window` the scan is skipped.
+    assert!(plain(&rewound).rewritten.is_empty());
 
     let mut edited = prev.clone();
     edited.sessions[0].messages[1].content = "changed".into();
@@ -1778,6 +1779,20 @@ fn diff_reports_rewritten_sessions_only_for_history_rewrites() {
     let mut themed_rewind = rewound.clone();
     themed_rewind.global.theme = "other".into();
     assert_eq!(run(&themed_rewind).rewritten, vec![id.clone()]);
+
+    // An in-place system-prompt rewrite is not a history rewrite (still a full snapshot).
+    let mut sys_prev = prev.clone();
+    sys_prev.sessions[0].messages.insert(0, ChatMessage::new(Role::System, "prompt v1"));
+    sys_prev.sessions[0].committed_reasoning.insert(0, None);
+    let mut sys_next = sys_prev.clone();
+    sys_next.sessions[0].messages[0].content = "prompt v2".into();
+    let r = super::snapshot::diff_for_client(&sys_prev, &sys_next, None, None, opts);
+    assert!(r.needs_full && r.rewritten.is_empty());
+    // ...but a change below the system message still is one.
+    let mut sys_edit = sys_next.clone();
+    sys_edit.sessions[0].messages[1].content = "changed".into();
+    let r = super::snapshot::diff_for_client(&sys_prev, &sys_edit, None, None, opts);
+    assert_eq!(r.rewritten, vec![id.clone()]);
 
     let mut appended = prev.clone();
     appended.sessions[0].messages.push(ChatMessage::new(Role::User, "two"));
@@ -1821,4 +1836,18 @@ fn window_snapshot_cuts_only_the_wire_copy() {
     rest.messages_total = 0;
     rest.history_epoch = 0;
     assert_eq!(rest, before.sessions[0], "every other field is copied unchanged");
+}
+
+#[test]
+fn lean_zeroes_steps_of_hidden_agents_unless_panel_open() {
+    let mut prev = patch_base();
+    prev.sessions[0].subagents[0].steps = 1;
+    let mut next = prev.clone();
+    next.sessions[0].subagents[0].steps = 2;
+    let closed = super::snapshot::diff_for_client(&lean(prev.clone()), &lean(next.clone()), None, None, patch_opts(true));
+    assert!(!closed.needs_full && closed.deltas.is_empty(), "{closed:?}");
+    prev.global.subagents_open = true;
+    next.global.subagents_open = true;
+    let open = super::snapshot::diff_for_client(&lean(prev), &lean(next), None, None, patch_opts(true));
+    assert!(!open.deltas.is_empty(), "{open:?}");
 }

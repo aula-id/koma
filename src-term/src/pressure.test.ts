@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { act, createElement } from "react"
 import { testRender } from "@opentui/react/test-utils"
-import { afterGc, CALM, CLEANUP_INTERVAL_MS, collectStep, GC_MISSES, GC_REARM_BYTES, GC_USEFUL_BYTES, LIVE_COLLECT_MS, LIVE_SWEEP, LIVE_SWEEP_FLOOR, LIVE_SWEEP_MAX_MS, LIVE_SWEEP_MS, LIVE_SWEEP_SHARE, liveSweepDue, liveSweepResult, TURN_END_SWEEP_MS, IDLE_COLLECT, IDLE_COLLECT_FLOOR, IDLE_COLLECT_MS, RECYCLE_GAP_MS, idleCollectDue, idleCollectResult, idleCollectStep, pressureLimits, pressureNotice, pressureTick, ramTone, recycleArmed, useLiveSweep, viewRecycleDue } from "./pressure.ts"
+import { CLEANUP_LABEL_FLOOR, CLEANUP_MIN_MS, cleaningNow, sweepFor, afterGc, CALM, CLEANUP_INTERVAL_MS, collectStep, GC_MISSES, GC_REARM_BYTES, GC_USEFUL_BYTES, LIVE_COLLECT_MS, LIVE_SWEEP, LIVE_SWEEP_FLOOR, LIVE_SWEEP_MAX_MS, LIVE_SWEEP_MS, LIVE_SWEEP_SHARE, liveSweepDue, liveSweepResult, TURN_END_SWEEP_MS, IDLE_COLLECT, IDLE_COLLECT_FLOOR, IDLE_COLLECT_MS, RECYCLE_GAP_MS, idleCollectDue, idleCollectResult, idleCollectStep, pressureLimits, pressureNotice, pressureTick, ramTone, recycleArmed, useLiveSweep, viewRecycleDue } from "./pressure.ts"
 
 const MIB = 1024 * 1024
 const limits = { high: 160 * MIB, low: 120 * MIB, warn: 512 * MIB }
@@ -191,4 +191,30 @@ test("useLiveSweep sweeps a hot live turn once per gap and never a quiet one", a
   } finally {
     await act(async () => { await view.dispose() })
   }
+})
+
+describe("sweep label floor", () => {
+  test("label floor sits above the live sweep floor", () => {
+    expect(CLEANUP_LABEL_FLOOR).toBeGreaterThan(LIVE_SWEEP_FLOOR)
+    expect(CLEANUP_LABEL_FLOOR).toBe(128 * 1024 * 1024)
+  })
+  test("a steady-state footprint sweeps without the label", () => {
+    let ran = 0
+    sweepFor(CLEANUP_LABEL_FLOOR - 1, () => { ran++ })
+    expect(ran).toBe(1)
+    expect(cleaningNow()).toBe(false)
+  })
+  test("a throw below the floor is dropped", () => {
+    expect(() => sweepFor(IDLE_COLLECT_FLOOR, () => { throw new Error("x") })).not.toThrow()
+  })
+  test("at the floor the sweep is labelled and deferred", async () => {
+    let ran = 0
+    sweepFor(CLEANUP_LABEL_FLOOR, () => { ran++ }, 5)
+    expect(cleaningNow()).toBe(true)
+    expect(ran).toBe(0)
+    await new Promise((r) => setTimeout(r, 20))
+    expect(ran).toBe(1)
+    await new Promise((r) => setTimeout(r, CLEANUP_MIN_MS + 50))
+    expect(cleaningNow()).toBe(false)
+  })
 })

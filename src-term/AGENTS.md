@@ -322,6 +322,10 @@ future image renderer. Keep the existing daemon harness and Rust protocol checks
   gets the non-blocking `Bun.gc(false)` hint. The full sweep runs once the turn
   ends and on the quiet interval. `fullSweep` calls `Bun.shrink()` so freed heap
   pages leave RSS. The valve turns GC back on after RSS grows `GC_REARM_BYTES`.
+  Quiet and turn-end sweeps go through `sweepFor`: `cleanup…` shows only at or
+  above `CLEANUP_LABEL_FLOOR` (128 MiB); below it they run unlabelled, so the
+  label does not flash after every turn. Keep `CLEANUP_LABEL_FLOOR` above
+  `LIVE_SWEEP_FLOOR`.
 
 - Every memory reading goes through `memoryFootprint()` (`footprint.ts`), never
   `process.memoryUsage().rss`. macOS compresses and swaps idle pages, so RSS

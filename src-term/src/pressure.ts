@@ -14,6 +14,12 @@ export const IDLE_COLLECT_MS = 30_000
  * highlighter worker, and about 12 MB of mounted transcript at the tail.
  */
 export const IDLE_COLLECT_FLOOR = 64 * MIB
+/**
+ * A quiet or turn-end sweep shows "Cleanup…" only at or above this footprint. Below it the
+ * client is in its normal 90-100 MB steady state and the 12-25 ms sweep runs unlabelled,
+ * so the label does not flash after every turn. Must stay above `LIVE_SWEEP_FLOOR`.
+ */
+export const CLEANUP_LABEL_FLOOR = 128 * MIB
 /** After a view recycle, wait this long before asking for another. Kept for the launcher gap. */
 export const RECYCLE_GAP_MS = 10 * 60 * 1000
 /** Shortest time "Cleanup…" stays on the status line, so a fast sweep is still readable. */
@@ -298,6 +304,21 @@ export function useLiveSweep(
   }, [tickMs])
 }
 
+/** Run a blocking sweep with no label; a throw from `work` is dropped like in `sweepVisibly`. */
+export function sweepQuietly(work: () => void): void {
+  try {
+    work()
+  } catch {
+    // A failed sweep frees nothing.
+  }
+}
+
+/** Labelled sweep at or above `CLEANUP_LABEL_FLOOR`, unlabelled below it. */
+export function sweepFor(rss: number, work: () => void, paintMs = CLEANUP_PAINT_MS): void {
+  if (rss >= CLEANUP_LABEL_FLOOR) sweepVisibly(work, paintMs)
+  else sweepQuietly(work)
+}
+
 /**
  * Show "Cleanup…", let it paint, then run the blocking `work`.
  * The label stays at least `CLEANUP_MIN_MS`. A throw from `work` is dropped and the label still clears.
@@ -347,7 +368,7 @@ export function useIdleCollect(
       }
       if (step.action !== "full") return
       sweeping = true
-      sweepVisibly(() => {
+      sweepFor(rss, () => {
         try {
           fullSweep()
           state.current = idleCollectResult(state.current, rss, readRef.current())

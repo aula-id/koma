@@ -320,6 +320,7 @@ impl DaemonHub {
                 let opts = DiffOpts {
                     progress_deltas: self.clients[i].progress_deltas,
                     session_patch: self.clients[i].session_patch,
+                    history_window: self.clients[i].history_window.is_some(),
                 };
                 diff_for_client(prev, &next, stream_subagent, stream_session, opts)
             };
@@ -330,17 +331,12 @@ impl DaemonHub {
                 // across the loop, so clone per send.
                 //
                 // A `history_window` client first moves the history epoch of every
-                // session whose history was rewritten (every session on a forced
-                // resync), so it drops ranges it loaded; any other full snapshot keeps
-                // the epoch and its loaded ranges stay valid.
+                // session whose history was rewritten (never every session, not even
+                // on a forced resync), so it drops ranges it loaded; any other full
+                // snapshot keeps the epoch and its loaded ranges stay valid.
                 if self.clients[i].history_window.is_some() {
                     let client = &mut self.clients[i];
-                    let ids: Vec<&String> = if force {
-                        next.sessions.iter().map(|s| &s.id).collect()
-                    } else {
-                        result.rewritten.iter().collect()
-                    };
-                    for id in ids {
+                    for id in &result.rewritten {
                         bump_epoch(client.epoch_seed, &mut client.history_epochs, id);
                     }
                 }

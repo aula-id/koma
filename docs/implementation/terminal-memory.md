@@ -72,7 +72,9 @@ already shaped for it. The daemon advertises the matching capabilities in `Hello
 - Lean sub-agents for `session_patch` clients (`ipc/snapshot/lean.rs`): no
   transcripts; an agent that is not being viewed carries no messages and only the
   first 256 characters of `live_text`, so once its live text outgrows that head its
-  tokens produce no frame at all. The viewed agent (`global.agent_viewer`) is sent
+  tokens produce no frame at all. While the agent panel is closed, `steps` is zeroed
+  as well (the terminal never reads it), so a hidden agent's step count does not
+  emit a patch per step. The viewed agent (`global.agent_viewer`) is sent
   with its newest 40 messages or 256 KiB (`messages_base` records the cut) and the
   last 64 KiB of live text. The client bounds live text to the same 64 KiB
   (`SUBAGENT_LIVE_CHARS`), and the agent viewer (`modes/subagents.tsx`) mounts at
@@ -82,8 +84,8 @@ already shaped for it. The daemon advertises the matching capabilities in `Hello
   daemon was left for a separate change.
 
 Clients that do not opt in (the GUI, the Rust client shadow in
-`runtime/client/shadow.rs`, older terminals) keep receiving full snapshots; the
-shadow can also fold the patch deltas, but does not opt in.
+`runtime/client/shadow.rs`, older terminals) keep receiving full snapshots. The
+shadow does not fold the patch deltas, because it never opts in.
 
 ## History paging
 
@@ -99,12 +101,19 @@ session's messages, never the whole history.
   after, max_messages, max_bytes }`, answered to the requester only with
   `HistoryPage { from_index, total, history_epoch, messages }`. A page is
   `PAGE_MESSAGES` / `PAGE_BYTES` (200 messages, 512 KiB); the daemon caps pages at
-  2000 messages and 4 MiB.
+  2000 messages and 4 MiB. The daemon serves pages from the client's baseline (the
+  last full history it was sent, which the epoch describes), and from live state
+  only when the client has no baseline yet.
 - Epochs: a range stays valid while the session's `history_epoch` is unchanged.
-  The daemon changes it on rewind, compaction, in-place edits and resync, and each
-  connection starts from a fresh epoch seed. On every `Hello` (a new connection)
-  the client drops pending pages and marks every loaded range stale, so nothing
-  from the old connection merges with the new one.
+  The daemon bumps a session's epoch only on a real history rewrite (rewind,
+  compaction, in-place edits to earlier messages), on `Resync` and on `ListSessions`,
+  which replace the client's baseline. A forced resync no longer bumps every
+  session, only the rewritten ones. A leading system prompt rebuilt in place (model
+  switch, plan mode, memory edits, settings reload) is not a rewrite: rewrite
+  detection compares the rest of the history. Each connection starts from a fresh
+  epoch seed. On every `Hello` (a new connection) the client drops pending pages and
+  marks every loaded range stale, so nothing from the old connection merges with the
+  new one.
 - Loaded budget: one session holds at most `LOADED_BYTES` (3 MiB,
   `KOMA_TERM_LOADED_BYTES`) of message content, tool results included, apart from
   the mounted window and a one-page margin on each side (`keepRange`,
@@ -159,8 +168,12 @@ starts a new worker.
   (32 MiB). `SIGUSR2` requests the same cleanup (not on Windows).
 - While the turn is quiet and the footprint is at least `IDLE_COLLECT_FLOOR`
   (64 MiB), a full sweep (`gcAndSweep`, `Bun.gc(true)`, `Bun.shrink`) runs every 30
-  seconds and once 1.5 seconds after a turn ends, showing `cleanup…` while it
-  blocks. Two weak sweeps pause it until the footprint climbs 8 MiB.
+  seconds and once 1.5 seconds after a turn ends, blocking while it runs. It shows
+  `cleanup…` only at or above `CLEANUP_LABEL_FLOOR` (128 MiB); below that the normal
+  90-100 MB steady state would flash the label after every turn, so the sweep runs
+  unlabelled. The label rule applies to these quiet sweeps only (`sweepFor`); the
+  reduced-mode and `SIGUSR2` cleanups keep their label. Two weak sweeps pause it
+  until the footprint climbs 8 MiB.
 - A live turn gets a non-blocking GC hint every 10 seconds and, above
   `LIVE_SWEEP_FLOOR` (85 MiB), a short unlabelled sweep at most every 2 seconds
   (stretched when a sweep is slow).

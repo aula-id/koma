@@ -261,6 +261,9 @@ impl DaemonHub {
                 self.resync_or_list_sessions(idx, state);
             }
             ClientRequest::ListSessions => {
+                // Replaces the baseline just like Resync, so ranges loaded against the
+                // old one can't be trusted either.
+                self.bump_all_epochs(idx, state);
                 self.resync_or_list_sessions(idx, state);
             }
             ClientRequest::GetHistory {

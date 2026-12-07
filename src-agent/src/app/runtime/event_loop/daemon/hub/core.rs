@@ -230,7 +230,7 @@ pub(super) struct HubClient {
     /// attach); 0 for a client without `history_window`.
     pub(super) epoch_seed: u64,
     /// Per-session history epochs that moved off `epoch_seed` (a session absent here is
-    /// at `epoch_seed`). Bumped on a history rewrite, `Resync` and a forced resync.
+    /// at `epoch_seed`). Bumped on a history rewrite, `Resync` and `ListSessions`.
     pub(super) history_epochs: std::collections::HashMap<String, u64>,
 }
 

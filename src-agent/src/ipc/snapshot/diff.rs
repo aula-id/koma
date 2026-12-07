@@ -11,6 +11,7 @@ use crate::ipc::proto::{
     GlobalPatch, SessionPatch, SessionSnapshot, StateDelta, StateSnapshot, SubAgentSnapshot,
 };
 
+use crate::dto::chat::Role;
 use super::lean::{body_for_wire, row_for_wire, viewed_agent};
 
 /// One client's delta opt-ins (`HubClient::{progress_deltas, session_patch}`).
@@ -22,6 +23,9 @@ pub struct DiffOpts {
     /// global changes become [`StateDelta::SessionPatch`] / [`StateDelta::SubagentToken`]
     /// / [`StateDelta::GlobalPatch`] instead of a full snapshot.
     pub session_patch: bool,
+    /// The client negotiated `history_window`: only then is [`DiffResult::rewritten`]
+    /// computed (it drives the client's history-epoch bumps); otherwise it stays empty.
+    pub history_window: bool,
 }
 
 /// The outcome of diffing the current snapshot against the previously-sent one.
@@ -114,7 +118,7 @@ pub fn diff_for_client(
     let mut result = diff_changes(prev, next, stream_subagent, stream_session, opts);
     // A rewrite always forces a full snapshot (it is a `progressed` change with no
     // `SessionProgress` form), so only a full result needs the history scan.
-    if result.needs_full {
+    if result.needs_full && opts.history_window {
         result.rewritten = rewritten_sessions(prev, next);
     }
     result
@@ -484,7 +488,14 @@ fn rewritten_sessions(prev: &StateSnapshot, next: &StateSnapshot) -> Vec<String>
         .iter()
         .filter_map(|n| {
             let p = prev.sessions.iter().find(|p| p.id == n.id)?;
-            let rewritten = append_tail(&p.messages, &n.messages).is_none()
+            // A leading system prompt is rebuilt in place (model switch, plan mode,
+            // memory edits, settings reload) without touching the rest of the history:
+            // the full snapshot still carries it, but it is not a rewrite.
+            let skip = usize::from(
+                matches!(p.messages.first(), Some(m) if m.role == Role::System)
+                    && matches!(n.messages.first(), Some(m) if m.role == Role::System),
+            );
+            let rewritten = append_tail(&p.messages[skip..], &n.messages[skip..]).is_none()
                 || (p.messages.len() == n.messages.len()
                     && p.committed_reasoning != n.committed_reasoning);
             rewritten.then(|| n.id.clone())

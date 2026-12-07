@@ -39,6 +39,7 @@ pub fn viewed_agent(snap: &StateSnapshot, session_id: &str) -> Option<usize> {
 pub fn lean_for_client(snap: &mut StateSnapshot) {
     let fg = snap.foreground_id.clone();
     let viewer = snap.global.agent_viewer;
+    let panel_open = snap.global.subagents_open;
     for session in &mut snap.sessions {
         let viewed = if fg.as_deref() == Some(session.id.as_str()) {
             viewer
@@ -51,6 +52,11 @@ pub fn lean_for_client(snap: &mut StateSnapshot) {
                 agent.messages = Vec::new();
                 agent.committed_reasoning = Vec::new();
                 cut_head_chars(&mut agent.live_text, LEAN_LIVE_HEAD_CHARS);
+                // The terminal never reads `steps`; zeroing it while the panel is closed
+                // keeps a hidden agent's step count from emitting a patch per step.
+                if !panel_open {
+                    agent.steps = 0;
+                }
             }
         }
     }

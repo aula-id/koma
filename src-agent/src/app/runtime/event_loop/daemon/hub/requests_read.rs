@@ -47,8 +47,8 @@ impl DaemonHub {
         };
     }
 
-    /// Bump client `idx`'s history epoch for every session (a `Resync` or a forced
-    /// resync). No-op for a client without `history_window`.
+    /// Bump client `idx`'s history epoch for every session (a `Resync` or
+    /// `ListSessions`). No-op for a client without `history_window`.
     pub(super) fn bump_all_epochs(&mut self, idx: usize, state: &AppState) {
         let client = &mut self.clients[idx];
         if client.history_window.is_none() {
@@ -69,16 +69,25 @@ impl DaemonHub {
     /// `total: 0`.
     pub(super) fn get_history(&mut self, idx: usize, state: &AppState, q: HistoryQuery) {
         use crate::ipc::snapshot::window::{epoch_of, page_range};
-        let messages = state
-            .rest
-            .sessions
-            .iter()
-            .find(|rt| rt.id == q.session_id)
-            .map(|rt| {
-                rt.session
-                    .as_ref()
-                    .map_or(&[][..], |s| s.conversation.messages())
-            });
+        // Serve from this client's baseline (the full history it was last sent, and
+        // the one its epoch describes); live state only when it has none.
+        let baseline = self.clients[idx]
+            .last_snapshot
+            .as_ref()
+            .and_then(|snap| snap.sessions.iter().find(|s| s.id == q.session_id))
+            .map(|s| &s.messages[..]);
+        let messages = baseline.or_else(|| {
+            state
+                .rest
+                .sessions
+                .iter()
+                .find(|rt| rt.id == q.session_id)
+                .map(|rt| {
+                    rt.session
+                        .as_ref()
+                        .map_or(&[][..], |s| s.conversation.messages())
+                })
+        });
         let event = match messages {
             Some(msgs) => {
                 let range = page_range(msgs, q.before, q.after, q.max_messages, q.max_bytes);

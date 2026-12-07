@@ -1555,7 +1555,7 @@ fn session_patch_client_gets_lean_snapshots_and_no_frames_for_hidden_token_churn
     let agent = &lean.sessions[0].subagents[0];
     assert!(agent.messages.is_empty() && agent.transcript.is_empty());
     assert!(agent.live_text.chars().count() <= 256);
-    assert_eq!(agent.steps, 2, "rows keep their step count");
+    assert_eq!(agent.steps, 0, "hidden agent steps are zeroed while the panel is closed");
     let plain = first_snapshot(&plain_rx);
     let agent = &plain.sessions[0].subagents[0];
     assert_eq!(agent.messages.len(), 2);
@@ -1707,6 +1707,22 @@ fn history_window_client_gets_tail_window_epochs_and_history_pages() {
     assert_eq!(s.history_epoch, epoch0, "a non-rewrite full snapshot keeps the epoch");
     assert_eq!(plain_rx.try_iter().count(), 1);
 
+    // A plain client's SetStreamView forces a resync for everyone; the windowed
+    // client's history was not rewritten, so its epoch must hold.
+    hub.handle_inbound(
+        HubInbound::Request {
+            client_id: 2,
+            req: ClientRequest::SetStreamView { subagent: Some(0), bash: None, session: None },
+        },
+        &mut state,
+        &mut client,
+        &h,
+    );
+    hub.stream_deltas(&mut state);
+    let snap = snapshot(&win_rx);
+    assert_eq!(snap.sessions[0].history_epoch, epoch0, "a forced resync is not a rewrite");
+    plain_rx.try_iter().for_each(drop);
+
     // GetHistory before the window: the adjacent older page, and nothing else.
     hub.handle_inbound(
         HubInbound::Request {
@@ -1763,6 +1779,39 @@ fn history_window_client_gets_tail_window_epochs_and_history_pages() {
         Ok(DaemonEvent::HistoryPage { total: 0, ref messages, .. }) if messages.is_empty()
     ));
 
+    // GetHistory serves the client's baseline, not live state that has moved on.
+    conv(&mut state).push_user("live only");
+    hub.handle_inbound(
+        HubInbound::Request {
+            client_id: 1,
+            req: ClientRequest::GetHistory {
+                request_id: "baseline".into(),
+                session_id: session_id.clone(),
+                before: Some(400),
+                after: None,
+                max_messages: 50,
+                max_bytes: 1 << 20,
+            },
+        },
+        &mut state,
+        &mut client,
+        &h,
+    );
+    match win_rx.try_recv().map(|f| f.event) {
+        Ok(DaemonEvent::HistoryPage { total, .. }) => assert_eq!(total, 501),
+        other => panic!("expected HistoryPage, got {other:?}"),
+    }
+    hub.stream_deltas(&mut state);
+    win_rx.try_iter().for_each(drop);
+    plain_rx.try_iter().for_each(drop);
+    conv(&mut state).truncate_to_before_index(501);
+    hub.stream_deltas(&mut state);
+    let snap = snapshot(&win_rx);
+    assert_eq!(snap.sessions[0].messages_total, 501);
+    assert_eq!(snap.sessions[0].history_epoch, epoch0 + 1);
+    plain_rx.try_iter().for_each(drop);
+    let epoch0 = epoch0 + 1;
+
     // A rewind bumps the epoch.
     conv(&mut state).truncate_to_before_index(450);
     hub.stream_deltas(&mut state);
@@ -1773,10 +1822,16 @@ fn history_window_client_gets_tail_window_epochs_and_history_pages() {
     assert_eq!(s.history_epoch, epoch0 + 1);
     plain_rx.try_iter().for_each(drop);
 
+    // ListSessions replaces the baseline like Resync, so it bumps too.
+    hub.handle_inbound(HubInbound::Request { client_id: 1, req: ClientRequest::ListSessions }, &mut state, &mut client, &h);
+    let snap = snapshot(&win_rx);
+    assert_eq!(snap.sessions[0].history_epoch, epoch0 + 2);
+    win_rx.try_iter().for_each(drop);
+
     // Resync bumps it again.
     hub.handle_inbound(HubInbound::Request { client_id: 1, req: ClientRequest::Resync }, &mut state, &mut client, &h);
     let snap = snapshot(&win_rx);
-    assert_eq!(snap.sessions[0].history_epoch, epoch0 + 2);
+    assert_eq!(snap.sessions[0].history_epoch, epoch0 + 3);
     assert_eq!(snap.sessions[0].messages_total, 450);
 
     // A second windowed connection gets its own epoch.
@@ -1784,7 +1839,7 @@ fn history_window_client_gets_tail_window_epochs_and_history_pages() {
     let other = snapshot(&other_rx);
     let other_epoch = other.sessions[0].history_epoch;
     assert_ne!(other_epoch, 0);
-    for seen in [epoch0, epoch0 + 1, epoch0 + 2] {
+    for seen in [epoch0, epoch0 + 1, epoch0 + 2, epoch0 + 3] {
         assert_ne!(other_epoch, seen);
     }
     // The plain client still gets the whole history.
