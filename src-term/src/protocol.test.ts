@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { applyHistoryPage, controlOf, decodeFrames, encodeFrame, fold, FrameReader, invalidateRanges, modeName, needsRestart, needsResync, showImagePath, SUBAGENT_LIVE_CHARS, type HistoryPage, type Snapshot } from "./protocol.ts"
+import { applyHistoryPage, controlOf, decodeFrames, encodeFrame, fold, FrameReader, invalidateRanges, modeName, needsRestart, needsResync, normalizePage, showImagePath, SUBAGENT_LIVE_CHARS, toolPreview, type HistoryPage, type Snapshot } from "./protocol.ts"
+import { TOOL_PREVIEW_CHARS, TOOL_PREVIEW_LINES } from "./history.ts"
 import { uuidV5Simple } from "./paths.ts"
 import { themeFor } from "./theme.ts"
 
@@ -383,5 +384,137 @@ describe("windowed history", () => {
     const tail = applyHistoryPage(detached, page(70, 100, 9), "tail")!
     expect([tail.sessions[0]!.base, tail.sessions[0]!.messages.length, tail.sessions[0]!.total]).toEqual([70, 30, 100])
     expect(applyHistoryPage(detached, page(60, 90, 9), "tail")).toBeNull()
+  })
+})
+
+describe("tool result previews", () => {
+  const lines = (n: number, text = "line") => Array.from({ length: n }, (_, i) => `${text} ${i}`).join("\n")
+  // The card's cap, as `capResult` in chat.tsx draws it.
+  const capResult = (text: string) => {
+    const rows = text.split("\n")
+    return rows.length <= 15 ? text : [...rows.slice(0, 14), "...."].join("\n")
+  }
+
+  test("a short result is returned as is", () => {
+    const short = lines(TOOL_PREVIEW_LINES)
+    expect(toolPreview(short)).toBe(short)
+    const wide = "x".repeat(TOOL_PREVIEW_CHARS)
+    expect(toolPreview(wide)).toBe(wide)
+    expect(toolPreview("")).toBe("")
+  })
+
+  test("many lines keep the first 16 and an ellipsis line, so the card still shows its marker", () => {
+    const text = lines(500)
+    const preview = toolPreview(text)
+    const rows = preview.split("\n")
+    expect(rows.length).toBe(TOOL_PREVIEW_LINES + 1)
+    expect(rows.slice(0, TOOL_PREVIEW_LINES)).toEqual(text.split("\n").slice(0, TOOL_PREVIEW_LINES))
+    expect(rows.at(-1)).toBe("\u2026")
+    expect(capResult(preview)).toBe(capResult(text))
+    expect(capResult(preview).endsWith("\n....")).toBe(true)
+    // Exactly 17 lines: the 17th goes, the 16 kept lines still trip the cap.
+    expect(toolPreview(lines(17)).split("\n").length).toBe(17)
+    expect(capResult(toolPreview(lines(17))).endsWith("....")).toBe(true)
+  })
+
+  test("one 200 KB line is cut to the character budget", () => {
+    const text = "y".repeat(200_000)
+    const preview = toolPreview(text)
+    expect(preview).toBe(`${"y".repeat(TOOL_PREVIEW_CHARS)}\n\u2026`)
+    // A result cut by characters shows the cut preview.
+    expect(capResult(preview)).toBe(preview)
+  })
+
+  test("a surrogate pair at the cut is not split", () => {
+    const text = `${"a".repeat(TOOL_PREVIEW_CHARS - 1)}\u{1F331}${"b".repeat(100)}`
+    const preview = toolPreview(text)
+    expect(preview).toBe(`${"a".repeat(TOOL_PREVIEW_CHARS - 1)}\n\u2026`)
+    const whole = `${"a".repeat(TOOL_PREVIEW_CHARS - 2)}\u{1F331}${"b".repeat(100)}`
+    expect(toolPreview(whole)).toBe(`${"a".repeat(TOOL_PREVIEW_CHARS - 2)}\u{1F331}\n\u2026`)
+    expect(toolPreview(whole).isWellFormed()).toBe(true)
+  })
+
+  test("an image result keeps its first line", () => {
+    const text = `image resolved: /tmp/shot.png (1280x720, 88 KB)\n${"z".repeat(50_000)}`
+    const preview = toolPreview(text)
+    expect(preview.length).toBeLessThan(TOOL_PREVIEW_CHARS + 3)
+    expect(showImagePath(preview)).toBe("/tmp/shot.png")
+  })
+
+  const heavy = (n: number) => `result ${n}\n${lines(300, "row")}`
+  const history = () => [
+    { role: "user", content: lines(40, "prompt") },
+    { role: "assistant", content: lines(40, "reply"), tool_calls: [{ id: "c1", function: { name: "read", arguments: "{}" } }] },
+    { role: "tool", content: heavy(1), tool_call_id: "c1" },
+    { role: "tool", content: "small", tool_call_id: "c2" },
+  ]
+  const expectPreviews = (messages: { role: string; content: string; tool_call_id?: string }[]) => {
+    expect(messages[0]!.content).toBe(lines(40, "prompt"))
+    expect(messages[1]!.content).toBe(lines(40, "reply"))
+    expect(messages[2]).toEqual({ role: "tool", content: toolPreview(heavy(1)), tool_call_id: "c1" })
+    expect(messages[2]!.content.length).toBeLessThan(heavy(1).length)
+    expect(messages[3]).toEqual({ role: "tool", content: "small", tool_call_id: "c2" })
+  }
+
+  test("snapshots, history pages and progress deltas store previews for tool results only", () => {
+    const raw = { Snapshot: { sessions: [{ id: "s", messages: history(), messages_base: 0, messages_total: 4, history_epoch: 3 }], global: {} } }
+    const first = fold(null, structuredClone(raw))!
+    expectPreviews(first.sessions[0]!.messages)
+    // A second identical snapshot keeps every message object and the array.
+    const again = fold(first, structuredClone(raw))!
+    expect(again.sessions[0]!.messages).toBe(first.sessions[0]!.messages)
+    expect(again.sessions[0]!.messages[2]).toBe(first.sessions[0]!.messages[2])
+    // The same holds for a daemon without windowing, which compares content.
+    const plain = { Snapshot: { sessions: [{ id: "s", messages: history() }], global: {} } }
+    const old = fold(null, structuredClone(plain))!
+    expect(fold(old, structuredClone(plain))!.sessions[0]!.messages).toBe(old.sessions[0]!.messages)
+
+    const tail = fold(null, { Snapshot: { sessions: [{ id: "s", messages: [{ role: "user", content: "next" }], messages_base: 4, messages_total: 5, history_epoch: 3 }], global: {} } })
+    const page = normalizePage({ request_id: "r", session_id: "s", from_index: 0, total: 5, history_epoch: 3, messages: history() })!
+    expectPreviews(page.messages)
+    const paged = applyHistoryPage(tail, page, "older")!
+    expectPreviews(paged.sessions[0]!.messages)
+
+    const start = fold(null, { Snapshot: { sessions: [{ id: "s", messages: [], messages_base: 0, messages_total: 0, history_epoch: 3 }], global: {} } })
+    const progressed = fold(start, { Delta: { SessionProgress: { session_id: "s", from_index: 0, messages: history(), streaming: null, stream_reasoning: "" } } })!
+    expectPreviews(progressed.sessions[0]!.messages)
+  })
+
+  test("sub-agent bodies keep the full results the agent viewer draws", () => {
+    const body = { id: 1, messages: [{ role: "tool", content: heavy(2) }], messages_base: 0 }
+    const snap = fold(null, { Snapshot: { sessions: [{ id: "s", messages: [], subagents: [{ id: 1, name: "a" }] }], global: {} } })
+    const patched = fold(snap, { Delta: { SessionPatch: { session_id: "s", subagents: [{ id: 1, name: "a" }], subagent_bodies: [body] } } })!
+    const messages = patched.sessions[0]!.subagents[0]!.messages as { content: string }[]
+    expect(messages[0]!.content).toBe(heavy(2))
+  })
+
+  test("a preview does not keep the parsed result alive", async () => {
+    const { heapStats } = await import("bun:jsc")
+    const size = () => {
+      Bun.gc(true)
+      return heapStats().heapSize
+    }
+    const results = 100
+    const frame = () => encodeFrame({
+      Snapshot: {
+        sessions: [{
+          id: "s",
+          messages: Array.from({ length: results }, (_, i) => ({ role: "tool", content: `${i} ${"r".repeat(100)}\n`.repeat(2000), tool_call_id: `c${i}` })),
+          messages_base: 0,
+          messages_total: results,
+          history_epoch: 1,
+        }],
+        global: {},
+      },
+    })
+    let held: Snapshot | null = fold(null, decodeFrames(frame())[0])
+    held = null
+    const before = size()
+    for (let i = 0; i < 3; i++) held = fold(held, decodeFrames(frame())[0])
+    const grown = size() - before
+    expect(held!.sessions[0]!.messages.length).toBe(results)
+    expect(held!.sessions[0]!.messages[0]!.content.length).toBeLessThanOrEqual(TOOL_PREVIEW_CHARS + 2)
+    // 100 results of about 200 KB are 40 MB of UTF-16 when held; their previews are under 1 MB.
+    expect(grown).toBeLessThan(5 * 1024 * 1024)
   })
 })

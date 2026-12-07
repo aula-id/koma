@@ -169,9 +169,13 @@ pub fn self_test() -> Result<()> {
         version.status.success() && version.stdout == b"1.4.3\n",
         "embedded Bun version failed"
     );
+    // Same JSC options as the client. Bun exits 1 on an unknown name, so a runtime
+    // bump that renames one fails here. NODE_ENV stays unset: the test needs the
+    // development build of React.
     let status = std::process::Command::new(&launch.bun)
         .arg(launch.dir.join("src/packaging-self-test.tsx"))
         .env("KOMA_BIN", std::env::current_exe()?)
+        .envs(super::term_preview::CLIENT_JSC_ENV)
         .status()?;
     anyhow::ensure!(
         status.success(),

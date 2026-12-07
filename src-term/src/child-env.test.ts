@@ -26,6 +26,39 @@ describe("childEnv", () => {
     expect(env.A).toBe("1")
     expect("B" in env).toBe(false)
   })
+  test("drops the launcher's listed names and the marker", () => {
+    const env = childEnv(undefined, {
+      ...launcher,
+      KOMA_CLIENT_ONLY_ENV: "BUN_JSC_useFTLJIT,BUN_JSC_useOMGJIT,BUN_JSC_notThere",
+      BUN_JSC_useFTLJIT: "0",
+      BUN_JSC_useOMGJIT: "0",
+    })
+    expect("BUN_JSC_useFTLJIT" in env).toBe(false)
+    expect("BUN_JSC_useOMGJIT" in env).toBe(false)
+    expect("KOMA_CLIENT_ONLY_ENV" in env).toBe(false)
+    expect(env.PATH).toBe("/bin")
+  })
+  test("an unlisted BUN_JSC_* the user set passes through", () => {
+    const env = childEnv(undefined, {
+      ...launcher,
+      KOMA_CLIENT_ONLY_ENV: "BUN_JSC_useOMGJIT",
+      BUN_JSC_useFTLJIT: "1",
+      BUN_JSC_useOMGJIT: "0",
+    })
+    expect(env.BUN_JSC_useFTLJIT).toBe("1")
+    expect("BUN_JSC_useOMGJIT" in env).toBe(false)
+  })
+  test("an empty or missing marker changes nothing", () => {
+    const base = { ...launcher, BUN_JSC_useFTLJIT: "1" }
+    const empty = childEnv(undefined, { ...base, KOMA_CLIENT_ONLY_ENV: "" })
+    expect("KOMA_CLIENT_ONLY_ENV" in empty).toBe(false)
+    expect(empty.BUN_JSC_useFTLJIT).toBe("1")
+    expect(childEnv(undefined, base).BUN_JSC_useFTLJIT).toBe("1")
+  })
+  test("extra wins over a listed name", () => {
+    const env = childEnv({ BUN_JSC_useFTLJIT: "1" }, { KOMA_CLIENT_ONLY_ENV: "BUN_JSC_useFTLJIT", BUN_JSC_useFTLJIT: "0" })
+    expect(env.BUN_JSC_useFTLJIT).toBe("1")
+  })
   test("does not mutate its input or process.env", () => {
     const input = { ...launcher }
     const before = JSON.stringify(process.env)

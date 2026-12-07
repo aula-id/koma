@@ -301,6 +301,14 @@ export const LOADED_BYTES = positiveInt(process.env.KOMA_TERM_LOADED_BYTES) ?? 3
  */
 export const ATTACH_TAIL_MESSAGES = 160
 export const ATTACH_TAIL_BYTES = 512 * 1024
+/**
+ * A loaded tool result is a preview: at most `TOOL_PREVIEW_LINES` lines and
+ * `TOOL_PREVIEW_CHARS` UTF-16 units, cut at ingest (`toolPreview` in `protocol.ts`).
+ * The card draws at most 14 lines of it, so the rest of a result (up to 200,000
+ * characters each) is never read by the client.
+ */
+export const TOOL_PREVIEW_LINES = 16
+export const TOOL_PREVIEW_CHARS = 4096
 /** One `GetHistory` page while scrolling and while streaming `/select`. */
 export const PAGE_MESSAGES = 200
 export const PAGE_BYTES = 512 * 1024
@@ -378,8 +386,10 @@ export function trimLoaded<R extends LoadedRange>(range: R, keepFrom: number, ke
 /**
  * The absolute range a mounted window [from, end) of `rows` must keep loaded: the
  * window plus a margin on each side of at most one page (`pageRows` units) and half of
- * `bytes` of content, tool results included. `loadedEnd` is the absolute end of the
- * loaded range.
+ * `bytes` of content, tool results included. Each margin holds at least one row when
+ * one is loaded, however heavy: with a zero margin a page that lands next to the
+ * window would be trimmed again before the window moves into it, and paging would
+ * never progress. `loadedEnd` is the absolute end of the loaded range.
  */
 export function keepRange(rows: readonly HistoryRow[], from: number, end: number, loadedEnd: number, pageRows = CHAT_PAGE_ROWS, bytes = CHAT_WINDOW_BYTES): { keepFrom: number; keepTo: number } {
   if (rows.length === 0) return { keepFrom: loadedEnd, keepTo: loadedEnd }
@@ -391,14 +401,14 @@ export function keepRange(rows: readonly HistoryRow[], from: number, end: number
     const row = rows[before - 1]!
     units += rowCost(row)
     size += row.size ?? weightOf(row)
-    if (units > pageRows || size > cap) break
+    if (before < first && (units > pageRows || size > cap)) break
   }
   let after = last
   for (let units = 0, size = 0; after < rows.length; after++) {
     const row = rows[after]!
     units += rowCost(row)
     size += row.size ?? weightOf(row)
-    if (units > pageRows || size > cap) break
+    if (after > last && (units > pageRows || size > cap)) break
   }
   return { keepFrom: rows[before]!.sourceIndex, keepTo: rows[after]?.sourceIndex ?? loadedEnd }
 }

@@ -24,6 +24,31 @@ const ATTACH_SYNC = {
 /** A `GetHistory` reply that has not come back. */
 const HISTORY_TIMEOUT_MS = 10_000
 
+/**
+ * The shortest gap between two snapshot updates caused by streaming deltas: about one
+ * renderer frame at 30 fps. The daemon sends a token every 8 ms while a reply streams; the
+ * reply text is painted at most every `STREAM_PAINT_MS` anyway, so rendering the whole chat
+ * per token only costs CPU.
+ */
+export const STREAM_FRAME_MS = 33
+
+/**
+ * A delta that only appends streamed text: reply tokens, reasoning tokens or a sub-agent's
+ * live text. Its snapshot update may wait for the next frame; every other event is delivered
+ * at once and delivers a waiting update first.
+ */
+export function isStreamDelta(event: unknown): boolean {
+  if (!event || typeof event !== "object" || !("Delta" in event)) return false
+  const delta = (event as { Delta: unknown }).Delta
+  if (!delta || typeof delta !== "object") return false
+  return "TokenAppended" in delta || "ReasoningAppended" in delta || "SubagentToken" in delta
+}
+
+export type DaemonLinkOptions = {
+  /** Coalescing interval for streaming deltas; 0 delivers every delta at once. */
+  streamFrameMs?: number
+}
+
 /** Where a history page starts: the range ending at `before`, or the one starting at `after`. */
 export type HistoryAt = { before: number } | { after: number }
 export type HistoryLimits = { maxMessages?: number; maxBytes?: number }
@@ -64,12 +89,20 @@ export class DaemonLink {
   menuVersion = 0
 
   snap: Snapshot | null = null
+  /** See `STREAM_FRAME_MS`. */
+  streamFrameMs: number
+  /** When `onUpdate` last ran (performance.now()). */
+  private notifiedAt = Number.NEGATIVE_INFINITY
+  /** A streaming update waiting for its frame; it delivers `this.snap` as it is then. */
+  private streamTimer: ReturnType<typeof setTimeout> | null = null
 
   constructor(
     private readonly onUpdate: (snap: Snapshot | null) => void,
     private readonly onControl: (control: Control) => void,
     private readonly transport?: DaemonTransport,
+    options: DaemonLinkOptions = {},
   ) {
+    this.streamFrameMs = options.streamFrameMs ?? STREAM_FRAME_MS
     this.events.on("MenuCapabilities", ({ version, usage_reader }) => { this.menuVersion = version; this.usageReader = !!usage_reader && (!this.transport?.remote || !!this.transport.usage); if (this.usageReader) this.send({ SetUsageReader: { enabled: true } }) })
     this.events.on("MenuResult", (result) => {
       const matched = this.operations.complete(result)
@@ -114,14 +147,15 @@ export class DaemonLink {
    * newer (`after` its end) or the tail (`before` its total, replacing the range). Resolves
    * the page once it is stored and `onUpdate` has run, or null when it could not be stored
    * (another epoch, not adjacent any more, nothing there, or a daemon without paging).
-   * One request per session and direction is in flight; a second call shares it.
+   * One request per session, direction and epoch is in flight; a second call shares it.
    * Rejects when the connection closes or the daemon does not answer in time.
    */
   fetchHistory(sessionId: string, at: HistoryAt, limits: HistoryLimits = {}): Promise<HistoryPage | null> {
     const session = this.snap?.sessions.find((row) => row.id === sessionId)
     if (!session || !this.historyWindow || session.epoch <= 0) return Promise.resolve(null)
     const kind: PageKind = "after" in at ? "newer" : at.before >= session.total ? "tail" : "older"
-    const key = `${sessionId}:${kind === "newer" ? "newer" : "older"}`
+    // Per epoch: after a rewind a new request must not share the replaced history's page.
+    const key = `${sessionId}:${kind === "newer" ? "newer" : "older"}:${session.epoch}`
     const running = this.historyInFlight.get(key)
     if (running) return running
     // The tail replaces the whole range, so it is as long as a snapshot's tail.
@@ -149,8 +183,41 @@ export class DaemonLink {
     const trimmed = this.trim(this.snap)
     if (trimmed !== this.snap) {
       this.snap = trimmed
-      this.onUpdate(trimmed)
+      this.notify()
     }
+  }
+
+  /** Deliver the held snapshot now, replacing a waiting streaming update. */
+  private notify(): void {
+    this.cancelStream()
+    this.notifiedAt = performance.now()
+    this.onUpdate(this.snap)
+  }
+
+  /** Deliver a waiting streaming update before anything that follows it. */
+  private flushStream(): void {
+    if (this.streamTimer) this.notify()
+  }
+
+  private cancelStream(): void {
+    if (!this.streamTimer) return
+    clearTimeout(this.streamTimer)
+    this.streamTimer = null
+  }
+
+  /** A streaming delta changed the snapshot: deliver it at most once per `streamFrameMs`. */
+  private notifyStream(): void {
+    if (this.streamTimer) return
+    const wait = this.streamFrameMs - (performance.now() - this.notifiedAt)
+    if (wait <= 0) {
+      this.notify()
+      return
+    }
+    this.streamTimer = setTimeout(() => {
+      this.streamTimer = null
+      if (this.closed || this.detached || this.restarting) return
+      this.notify()
+    }, wait)
   }
 
   private requestHistory(sessionId: string, at: HistoryAt, limits: HistoryLimits, kind: PageKind | null, key: string | null): Promise<HistoryPage | null> {
@@ -206,7 +273,7 @@ export class DaemonLink {
         : { keepFrom: view.keepFrom, keepTo: Math.max(view.keepTo, pageEnd) })
     }
     this.snap = this.trim(stored)
-    this.onUpdate(this.snap)
+    this.notify()
     request.resolve(outcome)
   }
 
@@ -245,7 +312,7 @@ export class DaemonLink {
     this.restarting = true
     this.dropSocket()
     this.snap = null
-    this.onUpdate(null)
+    this.notify()
     await killSession(sessionId)
     this.restarting = false
     if (this.closed) return
@@ -313,6 +380,7 @@ export class DaemonLink {
   }
 
   private dropSocket(): void {
+    this.cancelStream()
     this.helloResolve?.(null)
     this.dropHistory("The daemon connection closed.")
     const socket = this.socket
@@ -326,6 +394,7 @@ export class DaemonLink {
 
   detach(): void {
     if (this.detached) return
+    this.cancelStream()
     this.helloResolve?.(null)
     this.operations.close()
     this.dropHistory("The daemon connection closed.")
@@ -369,6 +438,14 @@ export class DaemonLink {
       this.seq = envelope.seq
     }
     const event = envelope.event
+    const stream = isStreamDelta(event)
+    const historyPage = !!event && typeof event === "object" && "HistoryPage" in event
+    // Anything else is delivered in order after the streamed text before it. An Ack changes
+    // nothing, and a stored history page delivers the held snapshot itself.
+    if (!stream && !historyPage && event !== "Ack") {
+      this.flushStream()
+      if (this.closed || this.detached) return
+    }
     this.events.dispatch(event)
     if (this.detached || this.closed) return
     if (event && typeof event === "object" && "Hello" in (event as object)) {
@@ -386,7 +463,7 @@ export class DaemonLink {
       return
     }
     if (event === "Ack") return
-    if (event && typeof event === "object" && "HistoryPage" in event) {
+    if (historyPage) {
       const page = normalizePage((event as { HistoryPage: unknown }).HistoryPage)
       if (page) this.settleHistory(page.request_id, page)
       return
@@ -408,7 +485,8 @@ export class DaemonLink {
     const next = this.trim(fold(this.snap, event), this.snap)
     if (next !== this.snap) {
       this.snap = next
-      this.onUpdate(next)
+      if (stream) this.notifyStream()
+      else this.notify()
     }
   }
 
@@ -420,6 +498,7 @@ export class DaemonLink {
   private fail(error: unknown): void {
     if (this.detached || this.restarting || this.closed) return
     const text = error instanceof Error ? error.message : String(error)
+    this.cancelStream()
     this.closed = true
     this.operations.close(text)
     this.onDisconnect?.()

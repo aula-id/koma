@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { act, createElement } from "react"
 import { testRender } from "@opentui/react/test-utils"
-import { CLEANUP_LABEL_FLOOR, CLEANUP_MIN_MS, cleaningNow, sweepFor, afterGc, CALM, CLEANUP_INTERVAL_MS, collectStep, GC_MISSES, GC_REARM_BYTES, GC_USEFUL_BYTES, LIVE_COLLECT_MS, LIVE_SWEEP, LIVE_SWEEP_FLOOR, LIVE_SWEEP_MAX_MS, LIVE_SWEEP_MS, LIVE_SWEEP_SHARE, liveSweepDue, liveSweepResult, TURN_END_SWEEP_MS, IDLE_COLLECT, IDLE_COLLECT_FLOOR, IDLE_COLLECT_MS, RECYCLE_GAP_MS, idleCollectDue, idleCollectResult, idleCollectStep, pressureLimits, pressureNotice, pressureTick, ramTone, recycleArmed, useLiveSweep, viewRecycleDue } from "./pressure.ts"
+import { CLEANUP_LABEL_FLOOR, CLEANUP_MIN_MS, cleaningNow, sweepFor, afterGc, CALM, CLEANUP_INTERVAL_MS, collectStep, GC_MISSES, GC_REARM_BYTES, GC_USEFUL_BYTES, LIVE_COLLECT_MS, LIVE_SWEEP, LIVE_SWEEP_FLOOR, LIVE_SWEEP_MAX_MS, LIVE_SWEEP_MS, LIVE_SWEEP_SHARE, liveSweepDue, liveSweepResult, TURN_END_SWEEP_MS, IDLE_COLLECT, IDLE_COLLECT_FLOOR, IDLE_COLLECT_MS, RECYCLE_GAP_MS, idleCollectDue, idleCollectResult, idleCollectStep, pressureLimits, pressureNotice, pressureTick, ramTone, recycleArmed, useLiveSweep, viewRecycleDue, SCROLL_CHECK_MS, SCROLL_COLLECT_MS, SCROLL_SWEEP, scrollSweepResult, scrollSweepStep } from "./pressure.ts"
 
 const MIB = 1024 * 1024
 const limits = { high: 160 * MIB, low: 120 * MIB, warn: 512 * MIB }
@@ -216,5 +216,58 @@ describe("sweep label floor", () => {
     expect(ran).toBe(1)
     await new Promise((r) => setTimeout(r, CLEANUP_MIN_MS + 50))
     expect(cleaningNow()).toBe(false)
+  })
+})
+
+describe("scrollSweepStep", () => {
+  const hot = () => LIVE_SWEEP_FLOOR
+  test("below the floor it never collects and reads again only after SCROLL_CHECK_MS", () => {
+    let reads = 0
+    const read = () => { reads++; return LIVE_SWEEP_FLOOR - 1 }
+    let state = SCROLL_SWEEP
+    for (let t = 1000; t < 1000 + SCROLL_CHECK_MS; t += 10) {
+      const step = scrollSweepStep(state, t, read)
+      expect(step.action).toBe("none")
+      state = step.state
+    }
+    expect(reads).toBe(1)
+    expect(scrollSweepStep(state, 1000 + SCROLL_CHECK_MS, read).action).toBe("none")
+    expect(reads).toBe(2)
+  })
+  test("above the floor it collects at most every SCROLL_COLLECT_MS", () => {
+    const t0 = 5000
+    const first = scrollSweepStep(SCROLL_SWEEP, t0, hot)
+    expect(first.action).toBe("sweep")
+    const done = scrollSweepResult(first.state, t0, 6, true)
+    expect(scrollSweepStep(done, t0 + SCROLL_COLLECT_MS - 1, hot).action).toBe("none")
+    expect(scrollSweepStep(done, t0 + SCROLL_COLLECT_MS, hot).action).toBe("collect")
+  })
+  test("a shrinking sweep runs at most every LIVE_SWEEP_MS", () => {
+    const t0 = 5000
+    let state = scrollSweepResult(SCROLL_SWEEP, t0, 6, true)
+    const actions: string[] = []
+    for (let t = t0 + SCROLL_COLLECT_MS; t <= t0 + LIVE_SWEEP_MS; t += SCROLL_COLLECT_MS) {
+      const step = scrollSweepStep(state, t, hot)
+      actions.push(step.action)
+      state = scrollSweepResult(step.state, t, 6, step.action === "sweep")
+    }
+    expect(actions).toEqual(["collect", "collect", "collect", "sweep"])
+  })
+  test("a slow collection stretches the gap within bounds", () => {
+    expect(scrollSweepResult(SCROLL_SWEEP, 0, 6, false).gap).toBe(SCROLL_COLLECT_MS)
+    expect(scrollSweepResult(SCROLL_SWEEP, 0, 100, false).gap).toBe(2000)
+    expect(scrollSweepResult(SCROLL_SWEEP, 0, 1e6, false).gap).toBe(LIVE_SWEEP_MAX_MS)
+    const slow = scrollSweepResult(SCROLL_SWEEP, 1000, 100, false)
+    expect(scrollSweepStep(slow, 1000 + 1999, hot).action).toBe("none")
+    expect(scrollSweepStep(slow, 1000 + 2000, hot).action).toBe("sweep")
+  })
+  test("the footprint is not read inside the gap", () => {
+    let reads = 0
+    const read = () => { reads++; return LIVE_SWEEP_FLOOR }
+    const state = scrollSweepResult(SCROLL_SWEEP, 1000, 6, true)
+    for (let t = 1001; t < 1000 + SCROLL_COLLECT_MS; t += 7) scrollSweepStep(state, t, read)
+    expect(reads).toBe(0)
+    expect(scrollSweepStep(state, 1000 + SCROLL_COLLECT_MS, read).action).toBe("collect")
+    expect(reads).toBe(1)
   })
 })

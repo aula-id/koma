@@ -126,14 +126,36 @@ fn update_and_reopen(_exe: Option<std::path::PathBuf>, _session: &str) -> Result
     super::run_update()
 }
 
+/// JavaScriptCore options the launcher sets for the client only. FTL and the
+/// wasm OMG tier leave tens of MB of transient allocations in Bun's allocator and
+/// burn CPU on compiler threads. The release self-test runs with the same list, so
+/// a runtime that renames an option fails the gate (Bun exits 1 on unknown names).
+pub(crate) const CLIENT_JSC_ENV: [(&str, &str); 5] = [
+    ("BUN_JSC_useFTLJIT", "0"),
+    ("BUN_JSC_useOMGJIT", "0"),
+    ("BUN_JSC_numberOfDFGCompilerThreads", "1"),
+    ("BUN_JSC_numberOfBaselineCompilerThreads", "1"),
+    ("BUN_JSC_numberOfWasmCompilerThreads", "1"),
+];
+
 /// Environment the launcher forces on the client. `KOMA_PARENT_NODE_ENV` is
-/// always set; empty means the parent had no NODE_ENV.
-fn client_env(parent_node_env: Option<String>) -> Vec<(&'static str, String)> {
-    vec![
-        ("BUN_JSC_numberOfWasmCompilerThreads", "1".to_string()),
-        ("NODE_ENV", "production".to_string()),
-        ("KOMA_PARENT_NODE_ENV", parent_node_env.unwrap_or_default()),
-    ]
+/// always set; empty means the parent had no NODE_ENV. A JSC option the user
+/// already set keeps the user's value. `KOMA_CLIENT_ONLY_ENV` lists the names the
+/// launcher added itself (empty when none), so the client strips only those from
+/// its children.
+fn client_env(parent: &dyn Fn(&str) -> Option<String>) -> Vec<(&'static str, String)> {
+    let mut env = Vec::new();
+    let mut added = Vec::new();
+    for (name, value) in CLIENT_JSC_ENV {
+        if parent(name).is_none() {
+            env.push((name, value.to_string()));
+            added.push(name);
+        }
+    }
+    env.push(("KOMA_CLIENT_ONLY_ENV", added.join(",")));
+    env.push(("NODE_ENV", "production".to_string()));
+    env.push(("KOMA_PARENT_NODE_ENV", parent("NODE_ENV").unwrap_or_default()));
+    env
 }
 
 /// Run the client until it exits. `None` means it was killed by a signal.
@@ -162,13 +184,15 @@ fn run_client(
     if let Ok(exe) = std::env::current_exe() {
         cmd.env("KOMA_BIN", exe);
     }
-    // Tree-sitter wasm keeps about 10 MB per compiler thread. One thread is enough.
+    // JSC options (see CLIENT_JSC_ENV): no FTL or wasm OMG, one compiler thread per
+    // tier. The client removes the ones set here from its children's environment
+    // (KOMA_CLIENT_ONLY_ENV), so the user's own bun commands never see them.
     // NODE_ENV=production: React's dev build retains a performance.measure entry
     // per re-render, natively and without bound. Setting it inside the app is too
     // late. The client restores the parent's value for every child it spawns
     // (src-term/src/child-env.ts). `bun test` and the packaging self-test keep
     // the dev build.
-    cmd.envs(client_env(std::env::var("NODE_ENV").ok()));
+    cmd.envs(client_env(&|k| std::env::var(k).ok()));
     // Hello.version is this fingerprint. The client restarts a session daemon
     // that was built from an older binary, which would reject ReplaceInput.
     cmd.env("KOMA_DATA_DIR", crate::model::store::base_dir()?);
@@ -379,21 +403,44 @@ fn blank_to_none(value: Option<String>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::client_env;
+    use super::{client_env, CLIENT_JSC_ENV};
+
+    fn none(_: &str) -> Option<String> {
+        None
+    }
 
     #[test]
     fn client_env_forces_production_and_records_missing_parent() {
-        let env = client_env(None);
+        let env = client_env(&none);
         assert!(env.contains(&("NODE_ENV", "production".to_string())));
         assert!(env.contains(&("KOMA_PARENT_NODE_ENV", String::new())));
-        assert!(env.contains(&("BUN_JSC_numberOfWasmCompilerThreads", "1".to_string())));
     }
 
     #[test]
     fn client_env_records_parent_value() {
-        let env = client_env(Some("test".into()));
+        let env = client_env(&|k| (k == "NODE_ENV").then(|| "test".to_string()));
         assert!(env.contains(&("KOMA_PARENT_NODE_ENV", "test".to_string())));
         assert!(env.contains(&("NODE_ENV", "production".to_string())));
+    }
+
+    #[test]
+    fn client_env_sets_and_lists_all_jsc_options() {
+        let env = client_env(&none);
+        let names: Vec<&str> = CLIENT_JSC_ENV.iter().map(|(n, _)| *n).collect();
+        assert_eq!(names.len(), 5);
+        for (name, value) in CLIENT_JSC_ENV {
+            assert!(env.contains(&(name, value.to_string())), "{name}");
+        }
+        assert!(env.contains(&("KOMA_CLIENT_ONLY_ENV", names.join(","))));
+    }
+
+    #[test]
+    fn client_env_keeps_a_user_jsc_option() {
+        let env = client_env(&|k| (k == "BUN_JSC_useFTLJIT").then(|| "1".to_string()));
+        assert!(!env.iter().any(|(n, _)| *n == "BUN_JSC_useFTLJIT"));
+        let (_, listed) = env.iter().find(|(n, _)| *n == "KOMA_CLIENT_ONLY_ENV").unwrap();
+        assert!(!listed.contains("useFTLJIT"));
+        assert!(listed.contains("BUN_JSC_useOMGJIT"));
     }
     use super::recycle_cooled;
 

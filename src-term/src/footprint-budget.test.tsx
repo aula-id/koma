@@ -89,15 +89,21 @@ function pageRange(msgs: ChatMessage[], before: number | undefined, after: numbe
 }
 
 const RESULT = "r".repeat(25 * 1024)
+/**
+ * Reply text that keeps the loaded range heavy. The client keeps only a 4 KiB preview of
+ * each 25 KiB result, so without it a turn would load about 17 KB and the 200 appended
+ * turns would barely reach `LOADED_BYTES`.
+ */
+const FILL = "Some content to wrap. ".repeat(190)
 const CODE = "```rust\n" + "fn main() { let x = vec![1, 2, 3]; }\n".repeat(6) + "```\n"
 
-/** One turn of about 100 KB: a prompt, four calls with their results, and a reply (every third with a code block). */
+/** One turn of about 104 KB on the daemon (about 21 KB loaded): a prompt, four calls with their results, and a reply (every third with a code block). */
 function turn(i: number): ChatMessage[] {
   const calls = [0, 1, 2, 3].flatMap((k): ChatMessage[] => [
     { role: "assistant", content: `Reading ${k} for ${i}.`, tool_calls: [{ id: `c${i}_${k}`, type: "function", function: { name: "read_file", arguments: `{"path":"f${i}_${k}.rs"}` } }] },
     { role: "tool", content: RESULT, tool_call_id: `c${i}_${k}` },
   ])
-  const reply = `Reply ${i}.\n\n` + "Some content to wrap. ".repeat(8) + (i % 3 === 0 ? `\n\n${CODE}` : "")
+  const reply = `Reply ${i}.\n\n` + FILL + (i % 3 === 0 ? `\n\n${CODE}` : "")
   return [{ role: "user", content: `Prompt ${i}.` }, ...calls, { role: "assistant", content: reply }]
 }
 
@@ -231,9 +237,13 @@ test.skipIf(CHILD)("30 MB session: loaded bytes and mounted rows stay in budget 
     expect(t.session().base).toBeGreaterThan(0)
     t.check()
 
+    const attachBase = t.session().base
     await appendTurns(daemon, t, 200, true)
     expect(t.session().total).toBe(500 * 10)
     expect(t.session().base + t.session().messages.length).toBe(t.session().total)
+    // The range filled up and its head was trimmed while following the tail.
+    expect(t.session().base).toBeGreaterThan(attachBase)
+    expect(loadedBytes(t.session())).toBeGreaterThan(LOADED_BYTES / 2)
     expect(daemon.pages).toBe(0)
 
     // Up to the first message, one wheel step at a time from the top of the mounted rows.
@@ -246,6 +256,8 @@ test.skipIf(CHILD)("30 MB session: loaded bytes and mounted rows stay in budget 
     expect(t.session().base).toBe(0)
     expect(rowIds(t.box)).toContain(0)
     expect(daemon.pages).toBeGreaterThan(10)
+    // Reading far back dropped the newest part: the view is detached.
+    expect(t.session().base + t.session().messages.length).toBeLessThan(t.session().total)
     t.check()
   } finally {
     await t.dispose()

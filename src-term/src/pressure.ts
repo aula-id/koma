@@ -304,6 +304,93 @@ export function useLiveSweep(
   }, [tickMs])
 }
 
+/**
+ * Shortest gap between collections while the reader scrolls or pages. A fast fling allocates
+ * faster than JavaScriptCore collects on its own (heapUsed 22 -> 68 MB in 6 s, then one
+ * collection back to 21 MB, footprint 160-171 MB); a 6 ms average, 15 ms worst collection every
+ * 500 ms keeps the fling at 94-109 MB (was 145) and the lifetime peak at 110-143 MB (was 164).
+ * The sweeps that also shrink keep the `LIVE_SWEEP_MS` gap.
+ */
+export const SCROLL_COLLECT_MS = 500
+/** While the footprint is below `LIVE_SWEEP_FLOOR`, how long to wait before reading it again. */
+export const SCROLL_CHECK_MS = 250
+/** A collection may take about 1/`SCROLL_SHARE` of the main thread (5%). */
+export const SCROLL_SHARE = 20
+
+/** Collection without the page hand-back: cheap enough to run twice a second while scrolling. */
+export function collectOnly(): void {
+  clearPerfEntries()
+  gcAndSweep()
+}
+
+export type ScrollSweep = {
+  /** Last collection (any kind). */
+  at: number
+  /** Last sweep that also shrank. */
+  sweptAt: number
+  /** Gap to the next collection; grows when one is slow. */
+  gap: number
+  /** The footprint is not read before this time (it was below the floor). */
+  checkAt: number
+}
+
+export const SCROLL_SWEEP: ScrollSweep = { at: -Infinity, sweptAt: -Infinity, gap: SCROLL_COLLECT_MS, checkAt: -Infinity }
+
+/**
+ * One scroll event. Nothing inside the current gap; the footprint is read only when a collection
+ * could run, and below `LIVE_SWEEP_FLOOR` it is read again after `SCROLL_CHECK_MS`. A sweep (with
+ * shrink) when `LIVE_SWEEP_MS` has passed since the last one, else a collection only. The caller
+ * runs the action and reports it with `scrollSweepResult`.
+ */
+export function scrollSweepStep(
+  state: ScrollSweep,
+  now: number,
+  readRss: () => number,
+): { state: ScrollSweep; action: "none" | "collect" | "sweep" } {
+  if (now - state.at < state.gap || now < state.checkAt) return { state, action: "none" }
+  if (readRss() < LIVE_SWEEP_FLOOR) return { state: { ...state, checkAt: now + SCROLL_CHECK_MS }, action: "none" }
+  return { state, action: now - state.sweptAt >= LIVE_SWEEP_MS ? "sweep" : "collect" }
+}
+
+/** The next collection waits `SCROLL_SHARE` times as long as this one took, within bounds. */
+export function scrollSweepResult(state: ScrollSweep, now: number, tookMs: number, swept: boolean): ScrollSweep {
+  const gap = Math.min(LIVE_SWEEP_MAX_MS, Math.max(SCROLL_COLLECT_MS, Math.round(tookMs * SCROLL_SHARE)))
+  return { at: now, sweptAt: swept ? now : state.sweptAt, gap, checkAt: -Infinity }
+}
+
+/**
+ * Returns a stable `note()` to call on every scroll event and page landing. It collects (and now
+ * and then sweeps) while the footprint is over `LIVE_SWEEP_FLOOR`, in idle sessions too, and shows
+ * no label. It does nothing while a labelled cleanup is pending and never throws.
+ */
+export function useScrollSweep(
+  readRss: () => number = () => memoryFootprint(),
+  collect: () => void = collectOnly,
+  sweep: () => void = liveSweep,
+): () => void {
+  const fns = useRef({ readRss, collect, sweep })
+  fns.current = { readRss, collect, sweep }
+  const state = useRef(SCROLL_SWEEP)
+  return useRef(() => {
+    if (cleaningNow()) return
+    try {
+      const now = Date.now()
+      const step = scrollSweepStep(state.current, now, fns.current.readRss)
+      state.current = step.state
+      if (step.action === "none") return
+      const started = performance.now()
+      try {
+        if (step.action === "sweep") fns.current.sweep()
+        else fns.current.collect()
+      } finally {
+        state.current = scrollSweepResult(state.current, now, performance.now() - started, step.action === "sweep")
+      }
+    } catch {
+      // A failed collection frees nothing; scrolling keeps going.
+    }
+  }).current
+}
+
 /** Run a blocking sweep with no label; a throw from `work` is dropped like in `sweepVisibly`. */
 export function sweepQuietly(work: () => void): void {
   try {

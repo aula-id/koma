@@ -37,7 +37,7 @@ import { BORDER_LEFT, BORDER_TOP, scrollbars, type Theme } from "./theme.ts"
 const ATTACHMENT_ROW = { flexDirection: "row", flexWrap: "wrap" } as const
 import { Toast, type LocalNotice } from "./toast.tsx"
 import { memlogEnabled, registerMemorySource } from "./memlog.ts"
-import { CALM, fullSweep, IDLE_COLLECT_MS, ramTone, useCleaning, useIdleCollect, useLiveSweep, usePressureValve, type Pressure } from "./pressure.ts"
+import { CALM, fullSweep, IDLE_COLLECT_MS, ramTone, useCleaning, useIdleCollect, useLiveSweep, usePressureValve, useScrollSweep, type Pressure } from "./pressure.ts"
 import { memoryFootprint } from "./footprint.ts"
 
 function useTerminalSize() {
@@ -215,7 +215,11 @@ export type HistoryAccess = {
   view: (sessionId: string, view: { keepFrom: number; keepTo: number } | null) => void
 }
 
-type PageKind = "older" | "newer" | "tail"
+/**
+ * `fill` is an older page fetched while following a tail that does not fill the viewport:
+ * it lands without moving the window off the bottom.
+ */
+type PageKind = "older" | "newer" | "tail" | "fill"
 
 export function HistoryPane({
   session,
@@ -249,6 +253,9 @@ export function HistoryPane({
   const pendingPage = useRef<PageKind | null>(null)
   const pageLanded = useRef(false)
   const [pageTick, setPageTick] = useState(0)
+  // The lowest base a fill asked for in this history: a fill never asks again at or above it,
+  // so a page that did not move the base (failed, empty, trimmed away) is not asked for twice.
+  const fillFloor = useRef<{ key: string; base: number } | null>(null)
   const rows = useMemo(() => historyRows(session.messages, base), [session.messages, base])
   // The turn each row belongs to, so a turn whose head is not mounted keeps its id and slot.
   const owners = useMemo(() => turnOwners(rows), [rows])
@@ -274,6 +281,8 @@ export function HistoryPane({
     const live = sessionRef.current
     return !live.awaiting_approval && Boolean(live.working || live.waiting || live.streaming || live.stream_reasoning)
   })
+  // A fling allocates faster than JavaScriptCore collects; sweep on scroll events and page landings.
+  const noteScroll = useScrollSweep()
   const reduced = pressure.reduced
   const budget = windowBudget(reduced)
   if (seen.rows !== rows || seen.historyKey !== historyKey) {
@@ -321,9 +330,10 @@ export function HistoryPane({
     const live = sessionRef.current
     if (!history || pendingPage.current) return
     const liveBase = live.base ?? 0
-    const at = kind === "older" ? { before: liveBase } : kind === "newer" ? { after: liveBase + live.messages.length } : { before: live.total }
+    const at = kind === "older" || kind === "fill" ? { before: liveBase } : kind === "newer" ? { after: liveBase + live.messages.length } : { before: live.total }
     pendingPage.current = kind
-    expandingRef.current = true
+    // A fill leaves scrolling alone: the reader may wheel or type while it is in flight.
+    if (kind !== "fill") expandingRef.current = true
     const key = historyKeyRef.current
     history.fetch(live.id, at).then((landed) => landed, () => false).then((landed) => {
       if (pendingPage.current !== kind || historyKeyRef.current !== key) return
@@ -334,14 +344,27 @@ export function HistoryPane({
 
   useEffect(() => {
     const kind = pendingPage.current
-    if (!kind || pageTick === 0) return
+    if (pageTick === 0) return
+    noteScroll()
+    if (!kind) return
     pendingPage.current = null
-    expandingRef.current = false
+    if (kind !== "fill") expandingRef.current = false
+    // A fill that failed or came back empty drops a wheel-up taken while it was in flight
+    // (`expand()` unstuck the pane, its `requestPage("older")` was a no-op): the reader wheels
+    // again, as after a failed older page.
     if (!pageLanded.current) return
     if (kind === "older") expand()
     else if (kind === "newer") newer()
-    else {
-      // The tail replaced the range: land on its newest row, then follow.
+    else if (kind === "fill") {
+      // Still following: the rows mounted above the old ones, stay on the newest row.
+      // A wheel-up while it was in flight left the tail: then it is the page that wheel asked for.
+      if (stickRef.current) landAtBottom()
+      // `expand()` already unstuck the pane for that wheel-up; run it again over the new rows.
+      else expand()
+    } else {
+      // The tail replaced the range: land on its newest row, then follow. It is the daemon's
+      // attach tail again, maybe short, with the same history key: the fill starts over.
+      fillFloor.current = null
       followTail()
       landAtBottom()
     }
@@ -366,6 +389,43 @@ export function HistoryPane({
     shownKey.current = historyKey
     landAtBottom()
   }, [historyKey])
+
+  /**
+   * The tail does not fill the viewport (the last turns carry heavy tool results, which the
+   * daemon counts whole in its attach tail): fetch the older page while following, until the
+   * transcript overflows, the tail budget stops mounting new rows, the history starts, or a
+   * fetch brings nothing. Reads completed layout, so it runs after a frame or `afterLayout`.
+   */
+  function fillShortTail() {
+    const box = scrollRef.current
+    const live = sessionRef.current
+    const liveBase = live.base ?? 0
+    if (!history || !box || from !== 0 || liveBase <= 0 || pendingPage.current) return
+    if (!stickRef.current || expandingRef.current || isDetached({ base: liveBase, total: live.total ?? liveBase + live.messages.length, messages: live.messages })) return
+    const key = historyKeyRef.current
+    const floor = fillFloor.current
+    if (floor && floor.key === key && liveBase >= floor.base) return
+    const view = box.viewport?.height ?? box.height
+    if (view <= 0 || box.scrollHeight > view) return
+    fillFloor.current = { key, base: liveBase }
+    requestPage("fill")
+  }
+  const fillRef = useRef(fillShortTail)
+  fillRef.current = fillShortTail
+  // A resize changes the viewport, not the rows: check after each completed frame.
+  // The cheap guards return at once unless every loaded row is mounted.
+  const renderer = useRenderer()
+  useEffect(() => {
+    const check = () => fillRef.current()
+    renderer.on("frame", check)
+    return () => { renderer.off("frame", check) }
+  }, [renderer])
+  // First mount, a page landing, new rows, a session switch or a replaced history.
+  useEffect(() => {
+    const box = scrollRef.current
+    if (!box || !history || from !== 0 || base <= 0 || !stickRef.current) return
+    box.afterLayout(() => fillRef.current())
+  }, [rows, from, historyKey, following, detached, pageTick])
 
   function expand() {
     if (expandingRef.current || pagedForward.current) return
@@ -475,12 +535,20 @@ export function HistoryPane({
     setSticky((current) => (current?.content === next?.content && current?.role === next?.role ? current : next))
   }
 
-  function syncScroll() {
+  function syncScroll(direction?: string) {
+    noteScroll()
     const box = scrollRef.current
     if (!box || expandingRef.current) return
     updateSticky()
     const view = box.viewport?.height ?? box.height
     const distance = box.scrollHeight - box.scrollTop - view
+    if (direction === "up" && distance < 2 && box.scrollTop < 2) {
+      // The content does not overflow: the top and the bottom are the same place, and a
+      // wheel-up asks for older rows. An offset of 0 here is not the end of a forward page.
+      pagedForward.current = false
+      expand()
+      return
+    }
     if (distance < 2) {
       if ((end < rows.length || isDetached(sessionRef.current)) && !stickRef.current) { newer(); return }
       followTail()
@@ -500,7 +568,11 @@ export function HistoryPane({
   // Stable handlers: a fresh closure per render is a prop change OpenTUI must apply.
   const syncRef = useRef(syncScroll)
   syncRef.current = syncScroll
-  const onScrollEvent = useRef(() => queueMicrotask(() => syncRef.current())).current
+  // A wheel step carries its direction; a scrollbar release does not.
+  const onScrollEvent = useRef((event?: { scroll?: { direction?: string } }) => {
+    const direction = event?.scroll?.direction
+    queueMicrotask(() => syncRef.current(direction))
+  }).current
 
   const start = rows[from]?.sourceIndex ?? rows[tailFrom(rows, budget.tailRows, budget.tailBytes)]?.sourceIndex ?? base
   const stop = rows[end]?.sourceIndex ?? base + session.messages.length
@@ -1761,6 +1833,20 @@ export function promptMark(input: string): string {
   return "[$]"
 }
 
+/**
+ * The tip types `TIP_STEP_CHARS` characters every `TIP_STEP_MS`: about 55 characters a
+ * second, in renders at the renderer's 30 fps instead of one per character.
+ */
+export const TIP_STEP_CHARS = 2
+export const TIP_STEP_MS = 36
+/** How long a fully typed tip stays before the next one starts. */
+export const TIP_PAUSE_MS = 3000
+
+/** The revealed count after one typing step; an odd-length tip ends exactly at its length. */
+export function nextTipCount(count: number, length: number): number {
+  return Math.min(length, count + TIP_STEP_CHARS)
+}
+
 /** Characters revealed so far, clipped to the row. */
 export function tipReveal(tip: string, count: number, width: number): string {
   const room = Math.max(0, width)
@@ -1781,13 +1867,13 @@ export function Tips({ theme, width, tips = COMPOSER_TIPS }: { theme: Theme; wid
     // Depend on count, not the typing flag. The flag stays true for the whole
     // line, so a timer keyed only to it reveals one character and then stops.
     if (count < length) {
-      const timer = setTimeout(() => setCount((value) => value + 1), 18)
+      const timer = setTimeout(() => setCount((value) => nextTipCount(value, length)), TIP_STEP_MS)
       return () => clearTimeout(timer)
     }
     const timer = setTimeout(() => {
       setIndex((value) => (value + 1) % tips.length)
       setCount(0)
-    }, 3000)
+    }, TIP_PAUSE_MS)
     return () => clearTimeout(timer)
   }, [count, length, index])
   return (

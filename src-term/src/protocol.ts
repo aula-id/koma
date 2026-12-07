@@ -1,4 +1,6 @@
 /** Length-prefixed JSON frames and the snapshot fold. Wire shapes match `ipc/proto`. */
+import { TOOL_PREVIEW_CHARS, TOOL_PREVIEW_LINES } from "./history.ts"
+
 export const MAX_FRAME_BYTES = 64 * 1024 * 1024
 
 export interface ToolCall {
@@ -413,8 +415,58 @@ export function normalizePage(raw: unknown): HistoryPage | null {
     from_index: numberOr(body.from_index, 0),
     total: numberOr(body.total, 0),
     history_epoch: numberOr(body.history_epoch, 0),
-    messages: Array.isArray(body.messages) ? (body.messages as ChatMessage[]) : [],
+    messages: Array.isArray(body.messages) ? previewTools(body.messages as ChatMessage[]) : [],
   }
+}
+
+/**
+ * The part of a tool result the client keeps: `content` itself when it has at most
+ * `TOOL_PREVIEW_LINES` lines and `TOOL_PREVIEW_CHARS` UTF-16 units; otherwise its first
+ * `TOOL_PREVIEW_LINES` lines, cut to `TOOL_PREVIEW_CHARS` units without splitting a
+ * surrogate pair, and a last line holding a single ellipsis. A result cut by lines keeps
+ * more than 15 lines, so the card still shows its `....` marker; the first line stays
+ * whole up to the cut, so `showImagePath` still reads it.
+ *
+ * The cut is copied into a new flat string. A JavaScriptCore substring (`slice`) points
+ * into its parent and would keep the whole result (up to 200,000 characters) alive.
+ */
+export function toolPreview(content: string): string {
+  let lineEnd = content.length
+  let at = 0
+  for (let n = 0; n < TOOL_PREVIEW_LINES; n++) {
+    const next = content.indexOf("\n", at)
+    if (next < 0 || next >= TOOL_PREVIEW_CHARS) {
+      at = -1
+      break
+    }
+    at = next + 1
+  }
+  // `at` is past the TOOL_PREVIEW_LINES-th newline: another line follows it.
+  if (at > 0) lineEnd = at - 1
+  if (lineEnd === content.length && content.length <= TOOL_PREVIEW_CHARS) return content
+  let cut = Math.min(lineEnd, TOOL_PREVIEW_CHARS)
+  const unit = content.charCodeAt(cut - 1)
+  if (cut > 0 && unit >= 0xd800 && unit <= 0xdbff) cut--
+  return flatCopy(`${content.slice(0, cut)}\n\u2026`)
+}
+
+/** A copy of `text` that shares no storage with it (UTF-8 round trip). */
+function flatCopy(text: string): string {
+  return Buffer.from(text, "utf8").toString("utf8")
+}
+
+/**
+ * Replace every tool result in a freshly parsed message list with its preview, in place.
+ * Other roles and fields are untouched; returns `list`.
+ */
+export function previewTools(list: ChatMessage[]): ChatMessage[] {
+  for (let i = 0; i < list.length; i++) {
+    const message = list[i]
+    if (!message || message.role !== "tool" || typeof message.content !== "string") continue
+    const content = toolPreview(message.content)
+    if (content !== message.content) list[i] = { ...message, content }
+  }
+  return list
 }
 
 function sameMessage(a: ChatMessage, b: ChatMessage): boolean {
@@ -510,7 +562,7 @@ function applyDelta(snap: Snapshot | null, delta: unknown): Snapshot | null {
     const body = asRecord(record.SessionProgress)
     const id = String(body.session_id ?? "")
     const from = numberOr(body.from_index, -1)
-    const tail = Array.isArray(body.messages) ? (body.messages as ChatMessage[]) : []
+    const tail = Array.isArray(body.messages) ? previewTools(body.messages as ChatMessage[]) : []
     return mapSession(snap, id, (session) => {
       if (from < 0 || from > session.total) return session
       const end = session.base + session.messages.length
@@ -756,7 +808,7 @@ function normalizeSession(raw: unknown): SessionSnap {
     id: String(body.id ?? ""),
     name: String(body.name ?? ""),
     cwd: String(body.cwd ?? ""),
-    messages: Array.isArray(body.messages) ? (body.messages as ChatMessage[]) : [],
+    messages: Array.isArray(body.messages) ? previewTools(body.messages as ChatMessage[]) : [],
     streaming: body.streaming == null ? null : String(body.streaming),
     stream_reasoning: String(body.stream_reasoning ?? ""),
     working: Boolean(body.working),

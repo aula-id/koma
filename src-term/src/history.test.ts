@@ -331,4 +331,19 @@ describe("loaded range", () => {
     expect(heavy.keepFrom).toBe(rows[28]!.sourceIndex)
     expect(heavy.keepTo).toBe(rows[42]!.sourceIndex)
   })
+
+  test("keepRange keeps one row on each side even when that row alone is heavier than the cap", () => {
+    // Rows of 300,000 units around a window of rows 10-14: each margin row is over the 192 KiB cap.
+    const rows = Array.from({ length: 30 }, (_, i): HistoryRow => ({ role: i % 2 === 0 ? "user" : "assistant", content: "", sourceIndex: 500 + i, weight: 300_000, size: 300_000 }))
+    const keep = keepRange(rows, 10, 15, 530)
+    expect(keep.keepFrom).toBe(rows[9]!.sourceIndex)
+    expect(keep.keepTo).toBe(rows[16]!.sourceIndex)
+    // Nothing loaded beyond the window: the margins stay empty.
+    const edge = keepRange(rows, 0, rows.length, 530)
+    expect([edge.keepFrom, edge.keepTo]).toEqual([500, 530])
+    // Only the first margin row is forced: a heavy row past a light one stays out.
+    const light = rows.map((row, i) => i === 9 ? { ...row, weight: 10, size: 10 } : row)
+    const grown = keepRange(light, 10, 15, 530)
+    expect(grown.keepFrom).toBe(light[9]!.sourceIndex)
+  })
 })
