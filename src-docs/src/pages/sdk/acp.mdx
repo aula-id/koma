@@ -1,0 +1,54 @@
+---
+title: ACP (Editors)
+description: Connect Koma to ACP-compatible editors like T3 Code and Zed.
+---
+
+# ACP (Editors)
+
+The [Agent Client Protocol (ACP)](https://agentclientprotocol.com) lets editors and coding hosts drive an installed Koma over stdio JSON-RPC 2.0. The community adapter [`@koma-community/koma-acp`](https://github.com/koma-community/koma-acp) bridges ACP v1 clients to `koma sdk serve` using [`@koma-community/sdk`](https://github.com/koma-community/sdk).
+
+## Prerequisites
+
+- **Node.js 22 or newer**
+- An installed, SDK-capable `koma` binary configured with at least one provider (`koma sdk --help` succeeds)
+
+## Install
+
+```sh
+npm install -g @koma-community/koma-acp
+koma-acp --version
+```
+
+## T3 Code
+
+1. Run `command -v koma-acp` on the T3 Code server machine to check the executable path.
+2. Open **Settings → Providers → Add provider → Show more → Local ACP command**.
+3. Set the name to **Koma**, enter `koma-acp` (or its absolute path), and leave arguments empty.
+4. Save and select **Koma** in a new thread.
+
+If the server cannot find `koma`, add `--koma` and the path from `command -v koma` as two separate arguments.
+
+## Zed
+
+Open **Agent Settings → External Agents → Add Agent → Add Custom Agent**, or add this block to `settings.json`:
+
+```json
+{
+  "agent_servers": {
+    "Koma": {
+      "type": "custom",
+      "command": "koma-acp",
+      "args": []
+    }
+  }
+}
+```
+
+If Zed cannot find `koma-acp` or `koma`, use their absolute paths (`"command"` for `koma-acp`, and `"args": ["--koma", "/absolute/path/to/koma"]`).
+
+## Modes and Options
+
+- **Approval modes** (`session/set_mode`): `ask` (default, prompts via `session/request_permission`), `auto` (approves tool gates in the session), and `reject` (denies approval-requiring gates).
+- **Config options** (`session/set_config_option`): `mode`, `model` (Main model from `config.get`), `thought_level` (reasoning effort from `config.effort.get`), plus per-role `model_config` selectors `planner_model`, `compactor_model`, `safeguard_model` (guardrails), and `awareness_model`.
+- **Lifecycle**: supports `session/new`, `session/load` (with transcript replay), `session/resume`, `session/list`, `session/close`, `session/delete`, and `session/cancel`.
+- **CLI flags**: `--koma <path>`, `--mode <ask|auto|reject>`, `--model <model-id>`, `--planner-model <model>`, `--compactor-model <model>`, `--safeguard-model <model>`, `--awareness-model <model>`, `--no-external-approvals`, `--timeout-ms <ms>`, and `--debug` (writes diagnostics to `stderr` only).
