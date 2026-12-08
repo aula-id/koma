@@ -18,6 +18,7 @@ mod model;
 pub(crate) mod preset;
 pub(crate) mod source;
 mod template;
+pub(crate) mod user_layer;
 mod watch;
 
 #[cfg(test)]
@@ -34,7 +35,7 @@ pub use source::read_overlay;
 // Public surface for the lane runners and the daemon, which land in later steps.
 #[allow(unused_imports)]
 pub use model::{
-    is_host_handler, Avatar, LaneKind, LaneModel, Registry, RenderError, Role, Skill, ToolDef,
+    is_host_handler, Avatar, LaneKind, Origin, LaneModel, Registry, RenderError, Role, Skill, ToolDef,
     HOST_HANDLERS, KNOWN_HANDLERS, SHELF_TOOLS, SINGLE_ROLES,
 };
 #[allow(unused_imports)]

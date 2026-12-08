@@ -120,8 +120,20 @@ impl RoomToolRouter {
         to_actor: UnboundedSender<ActorMsg>,
     ) -> Self {
         let role = registry.role_of(&lane.avatar);
-        let shelf_allow = role.map(|r| r.shelf_allow.clone()).unwrap_or_default();
-        let role_tools = role.map(|r| r.tools.clone()).unwrap_or_default();
+        // A user lane can only narrow its role: its allowlists intersect the role's, never add.
+        let avatar = registry.avatar(&lane.avatar);
+        let shelf_allow: Vec<String> = role
+            .map(|r| r.shelf_allow.clone())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|n| avatar.and_then(|a| a.shelf_allow.as_ref()).is_none_or(|set| set.contains(n)))
+            .collect();
+        let role_tools: Vec<_> = role
+            .map(|r| r.tools.clone())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|t| avatar.and_then(|a| a.tool_allow.as_ref()).is_none_or(|set| set.contains(&t.name)))
+            .collect();
         // Host tools are offered to any lane of a role whose allowlist grants
         // them, chat and work alike. The compiled spec (real schema) wins over
         // the toml stub, and only names this role's allowlist granted.
