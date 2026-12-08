@@ -21,6 +21,8 @@ pub const SHELF_TOOLS: &[&str] = &[
     "put_asset",
     "put_trajectory",
     "put_result",
+    "put_plan",
+    "put_review",
 ];
 
 /// Host tools a role may be granted for its lanes, chat and work alike. The

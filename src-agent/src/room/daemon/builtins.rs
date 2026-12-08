@@ -35,8 +35,10 @@ pub struct CtxBuiltins {
     skills: super::skill_book::SkillBook,
     /// Read for a role's `skills_allow`; bound when the room starts.
     registry: std::sync::OnceLock<Arc<crate::room::registry::RegistryHandle>>,
-    /// What the policy lets the lanes do with git. Only `None` exists today, so `NO_GIT` holds.
+    /// What the policy lets the lanes do with git. The models never get git in any mode, so `NO_GIT` holds.
     git: crate::room::policy::GitMode,
+    /// Where each lane's tools are rooted (ultracode worktrees); unset means the session workspace.
+    roots: std::sync::OnceLock<crate::room::ultra::LaneRootFn>,
 }
 
 impl CtxBuiltins {
@@ -52,6 +54,7 @@ impl CtxBuiltins {
             skills: Default::default(),
             registry: Default::default(),
             git: Default::default(),
+            roots: Default::default(),
             by_avatar: RwLock::new(by_avatar),
             factory: None,
             fallback,
@@ -76,6 +79,7 @@ impl CtxBuiltins {
             skills: Default::default(),
             registry: Default::default(),
             git: Default::default(),
+            roots: Default::default(),
             by_avatar: RwLock::new(BTreeMap::new()),
             factory: None,
             fallback: Arc::new(ctx),
@@ -168,6 +172,37 @@ impl CtxBuiltins {
 
     fn ctx(&self, avatar: &str) -> ToolCtx {
         (*self.ctx_for(avatar)).clone()
+    }
+
+    /// The avatar's tool context for one lane: rooted where the engine says (asked now, never
+    /// cached), then moved to the lane's own `cd` when that stays inside the root. A lane that
+    /// needs a worktree that is not there gets no workspace at all, so files and bash refuse.
+    fn scoped(&self, avatar: &str, kind: LaneKind, lane: &str) -> ToolCtx {
+        use crate::room::ultra::LaneRoot;
+        let mut ctx = self.ctx(avatar);
+        let root = self.roots.get().map_or(LaneRoot::Primary, |f| f(avatar, kind));
+        match &root {
+            LaneRoot::Primary => {}
+            LaneRoot::Worktree(path) => {
+                ctx.workspace = path.clone();
+                ctx.workspaces = vec![path.clone()];
+            }
+            LaneRoot::Denied => {
+                ctx.workspace = std::path::PathBuf::new();
+                ctx.workspaces = Vec::new();
+            }
+        }
+        if let Some(cwd) = self.state.cwd(lane) {
+            let inside = match &root {
+                LaneRoot::Primary => true,
+                LaneRoot::Worktree(path) => cwd.starts_with(path),
+                LaneRoot::Denied => false,
+            };
+            if inside {
+                ctx.workspace = cwd;
+            }
+        }
+        ctx
     }
 }
 
@@ -275,10 +310,7 @@ impl BuiltinHost for CtxBuiltins {
             .unwrap_or_else(|_| serde_json::json!({}));
         // The lane's own view of the session context: where it has `cd`'d to, and
         // its own archive for recalling history and keeping a checklist.
-        let mut ctx = self.ctx(avatar);
-        if let Some(cwd) = self.state.cwd(&lane) {
-            ctx.workspace = cwd;
-        }
+        let mut ctx = self.scoped(avatar, kind, &lane);
         let lane_dir = self.lanes_dir.as_ref().map(|root| crate::room::lane::lane_dir(root, avatar, kind));
         match name {
             "skill_find" | "skill_load" | "skill_unload" => return self.skill_call(avatar, kind, &lane, ctx, call),
@@ -323,6 +355,10 @@ impl BuiltinHost for CtxBuiltins {
 
     fn bind_registry(&self, registry: Arc<crate::room::registry::RegistryHandle>) {
         let _ = self.registry.set(registry);
+    }
+
+    fn bind_lane_roots(&self, roots: crate::room::ultra::LaneRootFn) {
+        let _ = self.roots.set(roots);
     }
 
     fn skills_note(&self, avatar: &str, kind: LaneKind) -> String {

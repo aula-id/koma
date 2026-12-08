@@ -1,0 +1,84 @@
+# The /ultra preset manifest for ultracode: a coder swarm. Plan, parallel
+# worktrees, independent review, test and merge queue. Parsed and validated by
+# registry/preset.rs; a mistake here is fatal because the file is embedded.
+#
+# ready = false: the engine is not complete until the test gate, merge queue and
+# land arrive (M12). The picker shows the preset as unavailable until then.
+
+schema = 1
+id = "ultracode"
+display = "Ultracode"
+summary = "A coder swarm: plan, parallel worktrees, review, test, merge queue."
+layout = "swarm"
+workflow = "ultracode"
+order = 2
+ready = false
+singles = ["chief", "clerk"]
+lineup = ["chief", "clerk", "coder-alice", "coder-bob", "coder-charlie", "code-tester", "code-reviewer"]
+commands = ["model", "minion", "preset", "status", "budget", "target", "checklist", "plan", "lane", "queue", "land", "leave"]
+
+# No count cap and no brief size cap: a user may add any number of coder lanes.
+[[extend]]
+kind = "coder"
+prefix = "coder-"
+role = "coder"
+
+# Code work waits for the target branch, and the plan freezes its base from it.
+[[checklist]]
+slot = "target_branch"
+hard = true
+
+[[checklist]]
+slot = "test_command"
+hard = false
+
+# The room daemon runs git itself (worktrees, commits, the merge queue). The models never get git.
+[host]
+git = "daemon"
+worktrees = true
+requires_git_repo = true
+
+[routing]
+code = ["coder"]
+# Read-only, in the primary workspace, no worktree.
+investigation = ["coder"]
+review = ["code-reviewer"]
+test = ["code-tester"]
+
+[messages]
+code = "Only a coder may take code"
+investigation = "Only a coder may take investigation"
+review = "Only a code reviewer may take review"
+test = "Only a code tester may take test"
+
+[limits]
+# Running work lanes at once: a queue, never a refusal.
+max_live_lanes = 5
+max_parallel_code = 3
+max_review_rounds = 2
+max_conflict_rounds = 3
+# No spend limits here: they live in budget.toml only.
+
+[phases]
+order = ["plan", "fan_out", "review", "test", "integrate"]
+
+# No plan-size cap: a plan may hold any number of tasks.
+[phases.plan]
+require_owned_paths = true
+disjoint = "warn"
+
+[phases.review]
+quorum = 1
+[[phases.review.voter]]
+role = "code-reviewer"
+veto = true
+
+[phases.test]
+command_source = "plan"
+timeout_s = 900
+tester_verdict = true
+
+[phases.integrate]
+strategy = "ff_then_merge"
+retest_on_move = true
+final_full_test = true

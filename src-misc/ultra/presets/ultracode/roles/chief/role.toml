@@ -1,0 +1,7 @@
+id = "chief"
+display = "Chief"
+# The chief reads the shelf and writes the plan. Reviews and test reports are written by the reviewer and the tester.
+shelf_allow = ["get", "list", "put_plan"]
+
+[chat]
+[work]

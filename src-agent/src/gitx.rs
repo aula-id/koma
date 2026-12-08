@@ -5,7 +5,9 @@
 //! daemon, which cannot call the coding daemon: the current branch, the local
 //! branches, a rev-parse and a repo check. They never write, never take a lock
 //! and never prompt. Room *models* keep no git at all; only the daemon calls
-//! these. Mutating operations arrive with the ultracode engine.
+//! these. The mutating operations (branches, worktrees, commits, compare-and-swap
+//! ref moves) are below them and are for the room *daemon* only: the ultracode
+//! engine calls them under the per-repo `koma-ultra.lock` (`room::git::lock`).
 
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -140,6 +142,183 @@ pub fn default_branch(dir: &Path) -> Option<String> {
     }
     let heads = list_heads(dir);
     ["main", "master"].iter().find(|n| heads.iter().any(|h| h == *n)).map(|n| n.to_string())
+}
+
+// ---- mutating API (ultracode daemon only) ----
+
+/// How long one mutating git command may take.
+pub const OP_TIMEOUT_MS: u64 = 60_000;
+
+/// The identity koma commits as. Never the user's.
+pub const IDENTITY: [&str; 6] = ["-c", "user.name=koma", "-c", "user.email=koma@localhost", "-c", "commit.gpgsign=false"];
+
+/// Run `git args` in `dir` and return stdout when it exits 0, else the error with stderr.
+pub fn run_ok(dir: &Path, args: &[&str]) -> Result<String, String> {
+    let out = exec(args, dir, OP_TIMEOUT_MS)?;
+    if out.ok() {
+        Ok(out.stdout)
+    } else {
+        let said = if out.stderr.trim().is_empty() { out.stdout.trim() } else { out.stderr.trim() };
+        Err(format!("git {} failed: {}", args.first().copied().unwrap_or(""), said))
+    }
+}
+
+/// Like [`run_ok`] with koma's commit identity in front.
+pub fn run_as_koma(dir: &Path, args: &[&str]) -> Result<String, String> {
+    let mut all: Vec<&str> = IDENTITY.to_vec();
+    all.extend_from_slice(args);
+    run_ok(dir, &all)
+}
+
+/// `git rev-parse --git-common-dir` as an absolute path: the directory shared by every worktree.
+pub fn common_dir(dir: &Path) -> Option<std::path::PathBuf> {
+    let text = query(dir, &["rev-parse", "--git-common-dir"])?;
+    let path = Path::new(&text);
+    let abs = if path.is_absolute() { path.to_path_buf() } else { dir.join(path) };
+    Some(abs.canonicalize().unwrap_or(abs))
+}
+
+/// Create a branch at `at`. Fails when it exists.
+pub fn create_branch(dir: &Path, name: &str, at: &str) -> Result<(), String> {
+    run_ok(dir, &["branch", "--no-track", name, at]).map(|_| ())
+}
+
+/// Delete a branch (force: koma only ever deletes its own `ultra/` branches).
+pub fn delete_branch(dir: &Path, name: &str) -> Result<(), String> {
+    run_ok(dir, &["branch", "-D", name]).map(|_| ())
+}
+
+/// Move `refname` to `new` only if it still holds `old` (compare-and-swap).
+#[allow(dead_code)] // the merge queue and the wipe (M12) use it
+pub fn update_ref_cas(dir: &Path, refname: &str, new: &str, old: &str) -> Result<(), String> {
+    run_ok(dir, &["update-ref", refname, new, old]).map(|_| ())
+}
+
+/// One entry of `git worktree list --porcelain`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Worktree {
+    pub path: std::path::PathBuf,
+    pub head: String,
+    /// `refs/heads/...` when a branch is checked out; `None` when detached.
+    pub branch: Option<String>,
+}
+
+pub fn worktree_list(dir: &Path) -> Vec<Worktree> {
+    let Some(text) = query(dir, &["worktree", "list", "--porcelain"]) else { return Vec::new() };
+    let mut out = Vec::new();
+    let mut cur: Option<Worktree> = None;
+    for line in text.lines() {
+        if let Some(p) = line.strip_prefix("worktree ") {
+            if let Some(done) = cur.take() {
+                out.push(done);
+            }
+            cur = Some(Worktree { path: std::path::PathBuf::from(p), head: String::new(), branch: None });
+        } else if let Some(w) = cur.as_mut() {
+            if let Some(h) = line.strip_prefix("HEAD ") {
+                w.head = h.to_string();
+            } else if let Some(b) = line.strip_prefix("branch ") {
+                w.branch = Some(b.to_string());
+            }
+        }
+    }
+    out.extend(cur);
+    out
+}
+
+/// Whether `path` is a registered worktree of the repo at `dir`.
+pub fn is_worktree(dir: &Path, path: &Path) -> bool {
+    let want = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    worktree_list(dir).iter().any(|w| w.path.canonicalize().unwrap_or_else(|_| w.path.clone()) == want)
+}
+
+/// `git worktree add -b <branch> <path> <at>`.
+pub fn worktree_add_new(dir: &Path, path: &Path, branch: &str, at: &str) -> Result<(), String> {
+    run_ok(dir, &["worktree", "add", "-q", "-b", branch, &path.to_string_lossy(), at]).map(|_| ())
+}
+
+/// `git worktree add <path> <existing branch>`.
+pub fn worktree_add_existing(dir: &Path, path: &Path, branch: &str) -> Result<(), String> {
+    run_ok(dir, &["worktree", "add", "-q", &path.to_string_lossy(), branch]).map(|_| ())
+}
+
+/// `git worktree add --detach <path> <at>`.
+pub fn worktree_add_detached(dir: &Path, path: &Path, at: &str) -> Result<(), String> {
+    run_ok(dir, &["worktree", "add", "-q", "--detach", &path.to_string_lossy(), at]).map(|_| ())
+}
+
+pub fn worktree_remove(dir: &Path, path: &Path) -> Result<(), String> {
+    run_ok(dir, &["worktree", "remove", "--force", &path.to_string_lossy()]).map(|_| ())
+}
+
+pub fn worktree_prune(dir: &Path) -> Result<(), String> {
+    run_ok(dir, &["worktree", "prune"]).map(|_| ())
+}
+
+/// `git status --porcelain` lines; empty when clean.
+pub fn status_porcelain(dir: &Path) -> Result<Vec<String>, String> {
+    Ok(run_ok(dir, &["status", "--porcelain"])?.lines().map(str::to_string).collect())
+}
+
+/// Discard every change in the worktree and untracked files (not ignored ones).
+pub fn reset_clean(dir: &Path) -> Result<(), String> {
+    run_ok(dir, &["reset", "--hard", "-q"])?;
+    run_ok(dir, &["clean", "-fdq"]).map(|_| ())
+}
+
+/// `git add -A`, then commit as koma when something is staged.
+/// `Ok(None)` when there was nothing to commit. User hooks run.
+pub fn commit_all(dir: &Path, message: &str) -> Result<Option<String>, String> {
+    run_ok(dir, &["add", "-A"])?;
+    if exec(&["diff", "--cached", "--quiet"], dir, OP_TIMEOUT_MS)?.ok() {
+        return Ok(None);
+    }
+    run_as_koma(dir, &["commit", "-q", "-m", message])?;
+    Ok(rev_parse(dir, "HEAD"))
+}
+
+/// The body of the commit `rev` names.
+pub fn commit_message(dir: &Path, rev: &str) -> Option<String> {
+    query(dir, &["log", "-1", "--format=%B", rev])
+}
+
+/// Added and deleted lines and the files changed in `from..to`. Binary files count as 0/0.
+pub fn numstat(dir: &Path, from: &str, to: &str) -> Result<(i64, i64, Vec<String>), String> {
+    let text = run_ok(dir, &["diff", "--numstat", "--no-renames", &format!("{from}..{to}")])?;
+    let (mut adds, mut dels, mut files) = (0i64, 0i64, Vec::new());
+    for line in text.lines() {
+        let mut parts = line.splitn(3, '\t');
+        let (a, d, f) = (parts.next().unwrap_or("-"), parts.next().unwrap_or("-"), parts.next().unwrap_or(""));
+        adds += a.parse::<i64>().unwrap_or(0);
+        dels += d.parse::<i64>().unwrap_or(0);
+        if !f.is_empty() {
+            files.push(f.to_string());
+        }
+    }
+    Ok((adds, dels, files))
+}
+
+/// The unified diff of `from..to`.
+pub fn diff(dir: &Path, from: &str, to: &str) -> Result<String, String> {
+    run_ok(dir, &["diff", "--no-renames", &format!("{from}..{to}")])
+}
+
+/// Whether `ancestor` is an ancestor of (or equal to) `descendant`.
+#[allow(dead_code)] // the merge queue and the wipe (M12) use it
+pub fn is_ancestor(dir: &Path, ancestor: &str, descendant: &str) -> bool {
+    exec(&["merge-base", "--is-ancestor", ancestor, descendant], dir, READ_TIMEOUT_MS).is_ok_and(|o| o.ok())
+}
+
+/// The full ref `name` points at, or `None`.
+pub fn ref_exists(dir: &Path, refname: &str) -> bool {
+    exec(&["show-ref", "--verify", "--quiet", refname], dir, READ_TIMEOUT_MS).is_ok_and(|o| o.ok())
+}
+
+/// The branches (full refs) under `prefix`, for the wipe and the tests.
+#[allow(dead_code)] // the merge queue and the wipe (M12) use it
+pub fn refs_under(dir: &Path, prefix: &str) -> Vec<String> {
+    query(dir, &["for-each-ref", "--format=%(refname)", prefix])
+        .map(|t| t.lines().map(str::to_string).collect())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

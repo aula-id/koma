@@ -38,6 +38,8 @@ pub trait BuiltinHost: Send + Sync {
     fn specs(&self, kind: LaneKind) -> Vec<ToolSpec>;
     /// Hands the host the room's registry, so it can read a role's skill scope. Called once at start.
     fn bind_registry(&self, _registry: std::sync::Arc<crate::room::registry::RegistryHandle>) {}
+    /// Hands the host the function that says where each lane's tools are rooted (ultracode worktrees).
+    fn bind_lane_roots(&self, _roots: crate::room::ultra::LaneRootFn) {}
     /// What a lane's system prompt says about skills: that they are found with `skill_find`, the
     /// pinned ones, and the bodies of those the lane has loaded. Empty when there are none.
     fn skills_note(&self, _avatar: &str, _kind: LaneKind) -> String {
@@ -206,7 +208,26 @@ impl RoomToolRouter {
         }
     }
 
+    /// The chief's plan. It is checked, recorded and turned into the swarm's first ops in one step.
+    fn run_put_plan(&self, args: &Value) -> ToolRun {
+        if !self.lane.is_chief || !self.shelf_allow.iter().any(|a| a == "put_plan") {
+            return ToolRun { result: "error: put_plan is not available to this lane".to_string(), ..Default::default() };
+        }
+        let outcome = self.coordinator.put_plan(args);
+        if !outcome.effects.is_empty() {
+            self.tell_actor(ActorMsg::Effects(outcome.effects.clone()));
+        }
+        ToolRun { result: outcome.value.to_string(), ..Default::default() }
+    }
+
     fn run_shelf(&self, name: &str, args: &Value) -> ToolRun {
+        if name.starts_with("put_") {
+            if let Some(id) = &self.lane.assignment_id {
+                if let Some(refusal) = self.coordinator.pre_publish(&self.lane.avatar, id, name, args) {
+                    return ToolRun { result: format!("error: {refusal}"), ..Default::default() };
+                }
+            }
+        }
         match self.shelf.call_as(&self.shelf_allow, name, args) {
             Ok(value) => {
                 let mut events = Vec::new();
@@ -351,7 +372,8 @@ impl ToolRouter for RoomToolRouter {
         // What the lane's own assignment is (read-only, owned paths) is asked first, on every call too.
         if !self.lane.is_chief && WRITE_TOOLS.contains(&name) {
             let own = self.lane.assignment_id.as_deref().and_then(|id| self.coordinator.lane_write_refusal(id, name, &args));
-            if let Some(refusal) = own.or_else(|| self.coordinator.chat_write_refusal()) {
+            let chat = || (self.lane.kind == LaneKind::Chat).then(|| self.coordinator.chat_lane_refusal()).flatten();
+            if let Some(refusal) = own.or_else(|| self.coordinator.chat_write_refusal()).or_else(chat) {
                 return ToolRun { result: refusal, events: Vec::new(), ..Default::default() };
             }
         }
@@ -365,6 +387,8 @@ impl ToolRouter for RoomToolRouter {
             self.run_room_stop(&args)
         } else if name == "clerk_flag" {
             self.run_clerk_flag(&args)
+        } else if name == "put_plan" {
+            self.run_put_plan(&args)
         } else if is_shelf_tool(name) {
             self.run_shelf(name, &args)
         } else {

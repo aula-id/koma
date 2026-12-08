@@ -1,0 +1,269 @@
+//! Running one [`GitOp`], and settling one after a crash.
+//!
+//! [`execute`] takes the per-repo lock around each mutating step, so a hold is
+//! one git command or one short sequence, never a test run. Every branch is
+//! under `ultra/<room8>/`, every worktree is `ultra-<room8>-*` inside the
+//! worktrees folder; anything else is refused before git is called.
+//!
+//! [`resolve`] reads the repository and says whether an `intent` op already
+//! happened (the journal row was written, the process died before it was
+//! settled). Re-running an op is also safe, because each one checks first.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::{json, Value};
+
+use super::{lock, GitEnv, GitKind, GitOp};
+use crate::gitx;
+use crate::room::policy::paths;
+
+/// The trailer every koma commit carries, so a replay can tell its own commit.
+pub const TRAILER: &str = "Koma-Op: ";
+/// The most diff text one result carries.
+pub const DIFF_CAP: usize = 1024 * 1024;
+/// The largest diff note kept whole on the shelf.
+pub const NOTE_CAP: usize = 128 * 1024;
+
+type R<T> = Result<T, String>;
+
+fn locked<T>(env: &GitEnv, f: impl FnOnce() -> R<T>) -> R<T> {
+    let repo = lock::for_dir(&env.repo).ok_or_else(|| "this folder is not a git repository".to_string())?;
+    let _held = repo.acquire(lock::ROOM_WAIT).map_err(|e| e.to_string())?;
+    f()
+}
+
+fn own_branch(env: &GitEnv, name: &str) -> R<()> {
+    if !name.starts_with(&env.branch_prefix()) || name.contains("..") || name.ends_with('/') || name.ends_with(".lock") {
+        return Err(format!("refusing a branch outside {}: '{name}'", env.branch_prefix()));
+    }
+    Ok(())
+}
+
+fn own_worktree(env: &GitEnv, name: &str) -> R<PathBuf> {
+    if !name.starts_with(&env.worktree_prefix()) {
+        return Err(format!("refusing a worktree outside {}*: '{name}'", env.worktree_prefix()));
+    }
+    env.worktree_path(name)
+}
+
+/// Perform `op`. Idempotent: running it again after it took effect gives the same result.
+pub fn execute(env: &GitEnv, op: &GitOp) -> R<Value> {
+    match op.kind {
+        GitKind::CreateBranch => locked(env, || create_branch(env, op)),
+        GitKind::PrepareLane => locked(env, || prepare_lane(env, op)),
+        GitKind::CommitLane => commit_lane(env, op),
+        GitKind::SyncIntWorktree => locked(env, || sync_int(env, op)),
+        GitKind::RemoveWorktree => locked(env, || {
+            let path = own_worktree(env, op.arg("name"))?;
+            if gitx::is_worktree(&env.repo, &path) {
+                gitx::worktree_remove(&env.repo, &path)?;
+            }
+            let _ = gitx::worktree_prune(&env.repo);
+            Ok(json!({ "removed": op.arg("name") }))
+        }),
+        GitKind::DeleteBranch => locked(env, || {
+            let name = op.arg("name");
+            own_branch(env, name)?;
+            if gitx::ref_exists(&env.repo, &format!("refs/heads/{name}")) {
+                gitx::delete_branch(&env.repo, name)?;
+            }
+            Ok(json!({ "deleted": name }))
+        }),
+    }
+}
+
+fn create_branch(env: &GitEnv, op: &GitOp) -> R<Value> {
+    let name = op.arg("name");
+    own_branch(env, name)?;
+    let at = op.arg("at");
+    let sha = gitx::rev_parse(&env.repo, at).ok_or_else(|| format!("'{at}' is not a commit"))?;
+    if gitx::ref_exists(&env.repo, &format!("refs/heads/{name}")) {
+        return Ok(json!({ "branch": name, "head": gitx::rev_parse(&env.repo, name), "existing": true }));
+    }
+    gitx::create_branch(&env.repo, name, &sha)?;
+    Ok(json!({ "branch": name, "head": sha }))
+}
+
+fn prepare_lane(env: &GitEnv, op: &GitOp) -> R<Value> {
+    let task = op.arg("task");
+    let branch = env.task_branch(task);
+    own_branch(env, &branch)?;
+    let path = own_worktree(env, op.arg("worktree"))?;
+    let integration = env.integration_branch();
+    let base = gitx::rev_parse(&env.repo, &format!("refs/heads/{integration}"))
+        .ok_or_else(|| format!("the integration branch {integration} does not exist"))?;
+    let branch_ref = format!("refs/heads/{branch}");
+    std::fs::create_dir_all(&env.worktrees_dir).map_err(|e| format!("cannot create the worktrees folder: {e}"))?;
+    if !gitx::is_worktree(&env.repo, &path) {
+        let _ = gitx::worktree_prune(&env.repo);
+        if path.exists() {
+            return Err(format!("{} exists but is not a worktree of this repository", path.display()));
+        }
+        if gitx::ref_exists(&env.repo, &branch_ref) {
+            gitx::worktree_add_existing(&env.repo, &path, &branch)?;
+        } else {
+            gitx::worktree_add_new(&env.repo, &path, &branch, &base)?;
+        }
+    } else if worktree_branch(env, &path).as_deref() != Some(branch_ref.as_str()) {
+        // Reused for a new task: switch its branch. A dirty tree here would be lost work, but the lane
+        // is idle (its last task was merged or dropped), so the leftovers are discarded.
+        gitx::reset_clean(&path)?;
+        if gitx::ref_exists(&env.repo, &branch_ref) {
+            gitx::run_ok(&path, &["checkout", "-q", &branch])?;
+        } else {
+            gitx::run_ok(&path, &["checkout", "-q", "-b", &branch, &base])?;
+        }
+    }
+    Ok(prepare_result(env, &path, &branch))
+}
+
+fn prepare_result(env: &GitEnv, path: &Path, branch: &str) -> Value {
+    let head = gitx::rev_parse(path, "HEAD").unwrap_or_default();
+    json!({
+        "worktree": path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+        "path": path.to_string_lossy(),
+        "branch": branch,
+        "base": gitx::rev_parse(&env.repo, &format!("refs/heads/{branch}")).unwrap_or(head.clone()),
+        "head": head,
+    })
+}
+
+fn worktree_branch(env: &GitEnv, path: &Path) -> Option<String> {
+    let want = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    gitx::worktree_list(&env.repo)
+        .into_iter()
+        .find(|w| w.path.canonicalize().unwrap_or_else(|_| w.path.clone()) == want)
+        .and_then(|w| w.branch)
+}
+
+fn commit_lane(env: &GitEnv, op: &GitOp) -> R<Value> {
+    let task = op.arg("task");
+    let path = own_worktree(env, op.arg("worktree"))?;
+    let message = format!("ultra({task}): {}\n\n{TRAILER}{}", op.arg("title").lines().next().unwrap_or(""), op.op_id);
+    // The lock covers `add` and `commit` only. User hooks run inside it and are bounded by the 60 s op timeout.
+    locked(env, || {
+        if committed_by(&path, &op.op_id) {
+            return Ok(());
+        }
+        match gitx::commit_all(&path, &message)? {
+            Some(_) => Ok(()),
+            None => Err("nothing changed: the worktree has no edits to commit".to_string()),
+        }
+    })?;
+    Ok(commit_result(&path, op.arg("base"), &owned_of(op)))
+}
+
+fn committed_by(path: &Path, op_id: &str) -> bool {
+    gitx::commit_message(path, "HEAD").is_some_and(|m| m.contains(&format!("{TRAILER}{op_id}")))
+}
+
+fn owned_of(op: &GitOp) -> Vec<String> {
+    op.args.get("owned_paths").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default()
+}
+
+/// What a commit looks like to the engine: its head, the line counts, and the edits outside the
+/// task's owned paths. The daemon computes this; a model does not decide it.
+pub fn commit_result(path: &Path, base: &str, owned: &[String]) -> Value {
+    let head = gitx::rev_parse(path, "HEAD").unwrap_or_default();
+    let (adds, dels, files) = gitx::numstat(path, base, &head).unwrap_or((0, 0, Vec::new()));
+    let outside: Vec<&String> = if owned.is_empty() { Vec::new() } else { files.iter().filter(|f| !owned.iter().any(|o| paths::contains(o, f))).collect() };
+    let mut diff = gitx::diff(path, base, &head).unwrap_or_default();
+    if diff.len() > DIFF_CAP {
+        let mut cut = DIFF_CAP;
+        while !diff.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        diff.truncate(cut);
+    }
+    json!({ "head": head, "base": base, "adds": adds, "dels": dels, "files": files.len(), "changed": files, "outside": outside, "diff": diff })
+}
+
+fn sync_int(env: &GitEnv, op: &GitOp) -> R<Value> {
+    let path = own_worktree(env, op.arg("name"))?;
+    let to = gitx::rev_parse(&env.repo, op.arg("to")).ok_or_else(|| format!("'{}' is not a commit", op.arg("to")))?;
+    if !gitx::is_worktree(&env.repo, &path) {
+        let _ = gitx::worktree_prune(&env.repo);
+        std::fs::create_dir_all(&env.worktrees_dir).map_err(|e| e.to_string())?;
+        gitx::worktree_add_detached(&env.repo, &path, &to)?;
+    } else {
+        gitx::run_ok(&path, &["checkout", "-q", "--detach", &to])?;
+    }
+    Ok(json!({ "worktree": op.arg("name"), "head": to }))
+}
+
+/// Put a lane's worktree back from its branch (after a crash or a manual removal).
+pub fn ensure_worktree(env: &GitEnv, name: &str, branch: &str) -> R<()> {
+    own_branch(env, branch)?;
+    let path = own_worktree(env, name)?;
+    locked(env, || {
+        if gitx::is_worktree(&env.repo, &path) {
+            return Ok(());
+        }
+        let _ = gitx::worktree_prune(&env.repo);
+        std::fs::create_dir_all(&env.worktrees_dir).map_err(|e| e.to_string())?;
+        gitx::worktree_add_existing(&env.repo, &path, branch)
+    })
+}
+
+/// After a crash: did this `intent` op already take effect? `Some(result)` settles it as done;
+/// `None` means it did not and must run again.
+pub fn resolve(env: &GitEnv, op: &GitOp) -> Option<Value> {
+    match op.kind {
+        GitKind::CreateBranch => {
+            let name = op.arg("name");
+            gitx::ref_exists(&env.repo, &format!("refs/heads/{name}")).then(|| json!({ "branch": name, "existing": true }))
+        }
+        GitKind::PrepareLane => {
+            let branch = env.task_branch(op.arg("task"));
+            let path = own_worktree(env, op.arg("worktree")).ok()?;
+            let branch_ref = format!("refs/heads/{branch}");
+            (gitx::is_worktree(&env.repo, &path) && worktree_branch(env, &path).as_deref() == Some(branch_ref.as_str()))
+                .then(|| prepare_result(env, &path, &branch))
+        }
+        GitKind::CommitLane => {
+            let path = own_worktree(env, op.arg("worktree")).ok()?;
+            (path.is_dir() && committed_by(&path, &op.op_id)).then(|| commit_result(&path, op.arg("base"), &owned_of(op)))
+        }
+        GitKind::SyncIntWorktree => {
+            let path = own_worktree(env, op.arg("name")).ok()?;
+            let to = gitx::rev_parse(&env.repo, op.arg("to"))?;
+            (path.is_dir() && gitx::rev_parse(&path, "HEAD").as_deref() == Some(to.as_str())).then(|| json!({ "head": to }))
+        }
+        GitKind::RemoveWorktree => {
+            let path = own_worktree(env, op.arg("name")).ok()?;
+            (!gitx::is_worktree(&env.repo, &path) && !path.exists()).then(|| json!({ "removed": op.arg("name") }))
+        }
+        GitKind::DeleteBranch => {
+            let name = op.arg("name");
+            (!gitx::ref_exists(&env.repo, &format!("refs/heads/{name}"))).then(|| json!({ "deleted": name }))
+        }
+    }
+}
+
+/// The diff note the reviewer reads. Whole up to [`NOTE_CAP`]; above it, the file list plus the
+/// hunks of the files inside `owned`.
+pub fn diff_note(diff: &str, owned: &[String]) -> String {
+    if diff.len() <= NOTE_CAP {
+        return diff.to_string();
+    }
+    let sections: Vec<&str> = diff.split("\ndiff --git ").collect();
+    let name_of = |s: &str| -> String {
+        let head = s.strip_prefix("diff --git ").unwrap_or(s).lines().next().unwrap_or("");
+        head.rsplit(" b/").next().unwrap_or("").to_string()
+    };
+    let names: Vec<String> = sections.iter().map(|s| name_of(s)).collect();
+    let mut out = format!("diff too large ({} bytes). Files changed:\n{}\n\nHunks inside the owned paths:\n", diff.len(), names.join("\n"));
+    for (section, name) in sections.iter().zip(&names) {
+        if !owned.is_empty() && !owned.iter().any(|o| paths::contains(o, name)) {
+            continue;
+        }
+        let piece = if section.starts_with("diff --git ") { section.to_string() } else { format!("diff --git {section}") };
+        if out.len() + piece.len() > NOTE_CAP {
+            out.push_str("\n... (more hunks not shown)\n");
+            break;
+        }
+        out.push_str(&piece);
+        out.push('\n');
+    }
+    out
+}

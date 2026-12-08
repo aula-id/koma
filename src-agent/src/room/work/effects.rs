@@ -27,4 +27,9 @@ pub enum Effect {
     /// A message every chat view should show. `nonce` makes posting idempotent,
     /// and `work_id` ties it to its work so it goes when that work ends.
     Visible { author: String, text: String, nonce: String, work_id: String, audience: Audience },
+    /// Run a daemon git op off the transaction. Its journal row is already `intent`; the result
+    /// comes back as `GitDone`. Dropped (and the row marked failed) while a hard checklist slot is empty.
+    Git(crate::room::git::GitOp),
+    /// Tell the Chief something needs it, as a clerk-style flag in its next input.
+    Flag { avatar: String, severity: String, note: String },
 }

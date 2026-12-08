@@ -58,6 +58,8 @@ pub enum ActorMsg {
     AskTarget { reason: String, by_chief: bool },
     /// Send the checklist now.
     GetChecklist,
+    /// A daemon git op finished off the actor's thread: settle its journal row and move its task on.
+    GitDone { op_id: String, result: Result<serde_json::Value, String> },
     /// Stop the room.
     Shutdown,
 }

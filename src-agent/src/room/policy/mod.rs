@@ -15,6 +15,7 @@ pub mod checklist;
 pub mod paths;
 pub mod security;
 pub mod target;
+pub mod ultracode;
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -65,6 +66,8 @@ pub enum GitMode {
     /// No git tools (the security room).
     #[default]
     None,
+    /// The room daemon runs git itself (ultracode). The models still get none.
+    Daemon,
 }
 
 /// What a `delegate` call does after the queue checks: carry on, or answer now
@@ -122,6 +125,18 @@ pub struct DispatchCtx<'a> {
     pub registry: &'a Registry,
     pub work: &'a Work,
     pub lane_idle: &'a dyn Fn(&str) -> bool,
+}
+
+/// A `put_plan` call: the arguments, and what the plan is checked against.
+pub struct PlanCtx<'a> {
+    pub conn: &'a Connection,
+    pub shelf: &'a Shelf,
+    pub registry: &'a Registry,
+    pub workspace: Option<&'a std::path::Path>,
+    pub args: &'a Value,
+    /// A check that writes nothing and returns the shelf record to put. The coordinator puts it
+    /// outside the transaction, then calls again with `dry: false` to record the rest.
+    pub dry: bool,
 }
 
 pub trait PresetPolicy: Send + Sync {
@@ -187,6 +202,40 @@ pub trait PresetPolicy: Send + Sync {
     /// which then never creates the checklist table.
     fn checklist(&self) -> &[SlotDecl];
 
+    // ---- the swarm seams (defaults: a policy with no git or plan opts in) ----
+    /// Create the policy's own tables. Called once when the coordinator takes the policy.
+    fn migrate(&self, _conn: &Connection) -> R<()> {
+        Ok(())
+    }
+    /// The chief's plan, checked and recorded. Refused by every policy that takes none.
+    fn put_plan(&self, _c: &PlanCtx<'_>) -> R<(Value, Vec<Effect>)> {
+        Err("This room takes no plan.".to_string())
+    }
+    /// Checked before a lane's shelf write lands. `Err` is the refusal the lane reads.
+    fn pre_publish(&self, _conn: &Connection, _work: &Work, _avatar: &str, _assignment_id: &str, _tool: &str, _args: &Value) -> R<()> {
+        Ok(())
+    }
+    /// A daemon git op finished: settle its journal row and advance its task.
+    fn git_done(&self, _conn: &Connection, _shelf: &Shelf, _registry: &Registry, _op_id: &str, _result: &Result<Value, String>) -> R<Vec<Effect>> {
+        Ok(Vec::new())
+    }
+    /// Settle the write-ahead journal after a crash, before the first reconcile.
+    fn recover(&self, _conn: &Connection, _shelf: &Shelf, _registry: &Registry) -> R<Vec<Effect>> {
+        Ok(Vec::new())
+    }
+    /// Where a lane's tools are rooted now (a coder's own worktree). Asked on every tool call.
+    fn lane_root(&self, _conn: &Connection, _registry: &Registry, _avatar: &str) -> crate::room::ultra::LaneRoot {
+        crate::room::ultra::LaneRoot::Primary
+    }
+    /// Whether a running lane of `kind` counts against `parallel_code`.
+    fn counts_as_code(&self, kind: AssignmentKind) -> bool {
+        self.writes_code(kind)
+    }
+    /// Whether a chat lane may never write (ultracode: nothing touches the user's branch).
+    fn chat_lanes_read_only(&self) -> bool {
+        false
+    }
+
     // ---- per-call lane rules (defaults: none, so a policy opts in) ----
     /// Whether a work lane running `kind` may not change files or run commands,
     /// whatever the checklist says. Asked on every tool call.
@@ -210,11 +259,12 @@ type PolicyFactory = fn() -> Arc<dyn PresetPolicy>;
 const POLICIES: &[(&str, PolicyFactory)] = &[
     ("security", || Arc::new(security::SecurityPolicy)),
     ("casual", || Arc::new(casual::CasualPolicy)),
+    ("ultracode", || Arc::new(ultracode::UltracodePolicy)),
 ];
 
 /// The workflow ids a manifest may name. The manifest check and [`resolve`]
 /// read the same table, so they cannot disagree.
-pub const WORKFLOW_IDS: &[&str] = &["security", "casual"];
+pub const WORKFLOW_IDS: &[&str] = &["security", "casual", "ultracode"];
 
 /// The policy for a manifest's `workflow`. An unknown id is a hard error.
 pub fn resolve(workflow: &str) -> R<Arc<dyn PresetPolicy>> {

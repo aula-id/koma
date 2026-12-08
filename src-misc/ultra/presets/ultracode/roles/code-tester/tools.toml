@@ -1,0 +1,108 @@
+[[tool]]
+name = "group_task_complete"
+handler = "group_task_complete"
+description = "Submit the result of your assignment once, citing the exact shelf keys and revisions you produced."
+[tool.schema]
+type = "object"
+required = ["result", "outcome", "references"]
+additionalProperties = false
+[tool.schema.properties]
+assignment_id = { type = "string" }
+result = { type = "string", minLength = 1, maxLength = 20000 }
+outcome = { type = "string", enum = ["passed", "failed", "uncertain"] }
+references = { type = "array", maxItems = 32, items = { type = "object", required = ["key", "revision"], properties = { key = { type = "string", minLength = 1, maxLength = 128 }, revision = { type = "integer", minimum = 1 } } } }
+
+# Host computer. The work lane runs these on this machine. Chat lanes do not
+# see them. Schemas advertised to the model come from the compiled tools.
+# The coder gets the host set and the web, without the browser.
+
+[[tool]]
+name = "read"
+handler = "read"
+description = "Read a file on this host."
+[tool.schema]
+type = "object"
+
+[[tool]]
+name = "write"
+handler = "write"
+description = "Create or overwrite a file on this host."
+[tool.schema]
+type = "object"
+
+[[tool]]
+name = "edit"
+handler = "edit"
+description = "Edit a file on this host."
+[tool.schema]
+type = "object"
+
+[[tool]]
+name = "delete"
+handler = "delete"
+description = "Delete a file on this host."
+[tool.schema]
+type = "object"
+
+[[tool]]
+name = "dir_list"
+handler = "dir_list"
+description = "List a directory on this host."
+[tool.schema]
+type = "object"
+
+[[tool]]
+name = "grep"
+handler = "grep"
+description = "Search file contents on this host."
+[tool.schema]
+type = "object"
+
+[[tool]]
+name = "glob"
+handler = "glob"
+description = "Find files by name on this host."
+[tool.schema]
+type = "object"
+
+[[tool]]
+name = "bash"
+handler = "bash"
+description = "Run a foreground shell command on this host."
+[tool.schema]
+type = "object"
+
+[[tool]]
+name = "message_find"
+handler = "message_find"
+description = "Search this lane's own earlier messages, or read one by reference."
+[tool.schema]
+type = "object"
+
+[[tool]]
+name = "message_load"
+handler = "message_load"
+description = "Read an exact earlier message from this lane's history."
+[tool.schema]
+type = "object"
+
+[[tool]]
+name = "bash_output"
+handler = "bash_output"
+description = "Poll a background bash job."
+[tool.schema]
+type = "object"
+
+[[tool]]
+name = "bash_kill"
+handler = "bash_kill"
+description = "Stop a background bash job."
+[tool.schema]
+type = "object"
+
+[[tool]]
+name = "cd"
+handler = "cd"
+description = "Change this lane's working directory."
+[tool.schema]
+type = "object"

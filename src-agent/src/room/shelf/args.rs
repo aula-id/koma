@@ -13,7 +13,8 @@ pub fn fail<T>(message: impl Into<String>) -> Result<T, ShelfError> {
     Err(ShelfError(message.into()))
 }
 
-/// Shelf keys: 1..128 chars of letters, digits and `. _ : / -`, starting with a letter or digit.
+/// Shelf keys: 1..128 chars of letters, digits and `. _ : / - @`, starting with a letter or digit.
+/// (`@` joins a task and its head in `reviews/<task>@<head>`.)
 pub fn valid_key(key: &str) -> bool {
     let bytes = key.as_bytes();
     !bytes.is_empty()
@@ -21,13 +22,13 @@ pub fn valid_key(key: &str) -> bool {
         && bytes[0].is_ascii_alphanumeric()
         && bytes
             .iter()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'/' | b'-'))
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'/' | b'-' | b'@'))
 }
 
 pub fn require_key(value: Option<&Value>) -> Result<String, ShelfError> {
     match value {
         Some(Value::String(key)) if valid_key(key) => Ok(key.clone()),
-        _ => fail("Key must be 1..128 letters, digits or . _ : / -"),
+        _ => fail("Key must be 1..128 letters, digits or . _ : / - @"),
     }
 }
 

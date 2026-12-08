@@ -12,6 +12,8 @@ use super::ShelfError;
 
 pub const SEVERITIES: &[&str] = &["critical", "high", "medium", "low", "info"];
 pub const VERDICTS: &[&str] = &["confirmed", "returned", "dismissed", "discarded"];
+/// A code reviewer's verdicts.
+pub const REVIEW_VERDICTS: &[&str] = &["approve", "reject"];
 
 /// Key prefix each typed tool writes under.
 pub fn typed_prefix(kind: &str) -> Option<&'static str> {
@@ -25,6 +27,8 @@ pub fn typed_prefix(kind: &str) -> Option<&'static str> {
         "asset" => "assets/",
         "trajectory" => "trajectory/",
         "result" => "results/",
+        "plan" => "plan/",
+        "review" => "reviews/",
         _ => return None,
     })
 }
@@ -222,6 +226,33 @@ pub fn build_record(kind: &str, args: &Args) -> Result<Map<String, Value>, Shelf
             "body": text(args, "body", true, 20000)?,
             "updated": updated,
         }),
+        "plan" => {
+            let Some(Value::Array(tasks)) = args.get("tasks") else { return fail("tasks must be an array") };
+            json!({
+                "kind": kind,
+                "goal": text(args, "goal", false, 20000)?,
+                "test_command": text(args, "test_command", false, 2000)?,
+                "tasks": tasks,
+                "updated": updated,
+            })
+        }
+        "review" => {
+            let verdict = text_req(args, "verdict", 16)?.to_lowercase();
+            if !REVIEW_VERDICTS.contains(&verdict.as_str()) {
+                return fail("verdict must be approve|reject");
+            }
+            let must_fix = string_list(args, "must_fix", 64)?;
+            if verdict == "reject" && must_fix.is_empty() {
+                return fail("a reject must list what to fix in must_fix");
+            }
+            json!({
+                "kind": kind,
+                "verdict": verdict,
+                "must_fix": must_fix,
+                "notes": text(args, "notes", false, 20000)?,
+                "updated": updated,
+            })
+        }
         _ => return fail("Unknown kind"),
     };
     match value {
