@@ -77,8 +77,6 @@ jobs:
             os: ubuntu-24.04-arm
           - name: macos-arm64 (darwin)
             os: macos-latest
-          - name: macos-x64 (intel)
-            os: macos-26-intel
           - name: windows-x64
             os: windows-latest
     steps:
@@ -220,8 +218,6 @@ jobs:
             os: ubuntu-24.04-arm
           - name: macos-arm64 (darwin)
             os: macos-latest
-          - name: macos-x64 (intel)
-            os: macos-26-intel
           - name: windows-x64
             os: windows-latest
     steps:

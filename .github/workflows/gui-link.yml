@@ -1,6 +1,7 @@
 name: gui-link
 
-# Links the real macOS GUI release executable for Apple Silicon and Intel.
+# Links the real macOS GUI release executable for Apple Silicon (macOS Intel is
+# not supported).
 # cargo check and the headless test matrix cannot see missing GUI FFI archives
 # or frameworks, so this catches Darwin link breaks before a release tag does.
 # It is slow (two cold release builds), so it stays off the pull request path.
@@ -27,11 +28,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Apple Silicon is the primary Darwin build; retain native Intel coverage.
           - os: macos-latest
             target: aarch64-apple-darwin
-          - os: macos-26-intel
-            target: x86_64-apple-darwin
     steps:
       - uses: actions/checkout@v4
 
@@ -63,12 +61,4 @@ jobs:
       # cargo check and the headless test matrix cannot detect missing GUI FFI
       # archives/frameworks. Link the real executable without opening a desktop.
       - name: Link GUI release executable
-        if: matrix.target != 'x86_64-apple-darwin'
-        run: cargo build --locked --release -p agent --bin koma --target ${{ matrix.target }}
-
-      # Only the failing Intel release compiler needs the stack workaround.
-      - name: Link Intel macOS GUI release executable
-        if: matrix.target == 'x86_64-apple-darwin'
-        env:
-          RUST_MIN_STACK: "33554432"
         run: cargo build --locked --release -p agent --bin koma --target ${{ matrix.target }}

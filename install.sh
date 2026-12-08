@@ -255,6 +255,11 @@ case "$_arch" in
         exit 1
         ;;
 esac
+# A shell under Rosetta on Apple Silicon reports x86_64; the Mac is still arm64.
+if [ "$os" = "darwin" ] && [ "$arch" = "x86_64" ] \
+    && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null)" = "1" ]; then
+    arch="arm64"
+fi
 
 # ---------------------------------------------------------------------------
 # Build asset URL
@@ -264,15 +269,18 @@ esac
 #   linux   x86_64 -> koma-linux-x64
 #   linux   arm64  -> koma-linux-arm64
 #   darwin  arm64  -> koma-darwin-arm64   (Apple Silicon)
-#   darwin  x86_64 -> koma-darwin-x64     (Intel Mac)
+# Intel Macs are not supported.
 case "${os}/${arch}" in
     linux/x86_64)   asset="koma-linux-x64"       ;;
     linux/arm64)    asset="koma-linux-arm64"     ;;
     darwin/arm64)   asset="koma-darwin-arm64"    ;;
-    darwin/x86_64)  asset="koma-darwin-x64"      ;;
+    darwin/x86_64)
+        echo "ERROR: koma no longer supports Intel Macs; it needs Apple Silicon (arm64)." >&2
+        exit 1
+        ;;
     *)
         echo "ERROR: no prebuilt koma binary for ${os}/${arch}." >&2
-        echo "Supported: linux x86_64, linux arm64, macOS arm64, macOS x86_64." >&2
+        echo "Supported: linux x86_64, linux arm64, macOS arm64 (Apple Silicon)." >&2
         exit 1
         ;;
 esac
