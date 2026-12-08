@@ -88,6 +88,7 @@ pub fn session_snapshot(
         .unwrap_or_default();
 
     let (awaiting_approval, approval_reason, pending_tool_calls, tool_idx) = rt.approval_view();
+    let (ultra, main_is_plan) = super::ultra::session_fields(rt, config);
 
     SessionSnapshot {
         id: rt.id.clone(),
@@ -111,6 +112,8 @@ pub fn session_snapshot(
         tokens_cached: rt.tokens_cached,
         context_usage: rt.context_usage,
         plan_limits: rt.plan_limits.clone(),
+        ultra,
+        main_is_plan,
         waiting: rt.waiting,
         awaiting_approval,
         approval_reason,
@@ -371,6 +374,7 @@ pub fn global_snapshot_with_mode(state: &AppState, mode: ModeSnapshot) -> Global
             .unwrap_or_default(),
         mcp_servers: state.rest.config.mcp_servers.clone(),
         mcp_project: state.rest.mcp_project.as_ref().map(|l| l.snapshot()),
+        ultra_presets: super::ultra::preset_cards(state),
         oauth_conn_uuids: state
             .rest
             .config

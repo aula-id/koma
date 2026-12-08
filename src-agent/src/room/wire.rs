@@ -65,8 +65,21 @@ pub enum RoomClient {
     /// A host sends `yes: true` only after an explicit confirmation whose default is No.
     Decide { id: String, yes: bool, base_revision: String },
     GetChecklist,
+    /// `room.checklist` of the SDK: like `GetChecklist`, but a room with no checklist (security) answers
+    /// with an empty one instead of staying silent, so the adapter never waits for nothing.
+    SdkChecklist,
     /// `/target`: open the target card.
     AskTarget,
+    /// `/preset` picked another preset: ask what a wipe would delete. Answered by
+    /// [`RoomServer::WipeSummary`]; nothing is touched.
+    WipePreview {
+        /// The preset the user picked: recorded in the parent's marker when the wipe runs.
+        #[serde(default)]
+        next: Option<String>,
+    },
+    /// The user's yes to the wipe confirm (No is the default), echoing the token of the summary.
+    /// Answered by [`RoomServer::WipeDone`], after which the room daemon exits.
+    Wipe { token: String },
 }
 
 /// One attachment of an [`RoomClient::SdkUser`] message.
@@ -226,6 +239,23 @@ pub enum RoomServer {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detached: Option<String>,
     },
+    /// What a wipe would delete, and the 60 s single-use token that confirms it.
+    WipeSummary {
+        token: String,
+        lanes_running: usize,
+        tasks_unmerged: usize,
+        files_changed: i64,
+        integration_ahead: i64,
+        shelf_items: usize,
+        lanes: usize,
+        #[serde(default)]
+        worktrees: Vec<crate::room::lifecycle::LostWorktree>,
+        /// Nothing in the room: the confirm says nothing is lost.
+        empty: bool,
+    },
+    /// The room has stopped its lanes and its git work and is exiting. The client now sends
+    /// `RetireUltra` to the coding daemon, which deletes the room.
+    WipeDone { token: String },
     Closed,
 }
 

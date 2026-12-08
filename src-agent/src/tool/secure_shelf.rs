@@ -20,18 +20,20 @@ const MAX_TEXT: usize = 12_000;
 
 pub struct SecureShelf;
 
-struct Found {
-    uuid: String,
-    name: String,
-    dir: PathBuf,
+pub(super) struct Found {
+    pub(super) uuid: String,
+    pub(super) name: String,
+    pub(super) dir: PathBuf,
+    /// The `/ultra` preset the room recorded (`ultra_meta`); `None` for a legacy secure room.
+    pub(super) preset: Option<String>,
 }
 
-fn bucket_of(session_dir: &Path) -> Option<String> {
+pub(super) fn bucket_of(session_dir: &Path) -> Option<String> {
     session_dir.parent().and_then(|p| p.file_name()).map(|s| s.to_string_lossy().into_owned()).filter(|s| !s.is_empty())
 }
 
 /// Sessions of this project that have a room database, newest first.
-fn rooms(session_dir: &Path) -> Result<Vec<Found>> {
+pub(super) fn rooms(session_dir: &Path) -> Result<Vec<Found>> {
     let Some(hash) = bucket_of(session_dir) else {
         bail!("cannot tell which project this session belongs to");
     };
@@ -39,13 +41,14 @@ fn rooms(session_dir: &Path) -> Result<Vec<Found>> {
     for row in crate::model::session_registry::list_by_pwd(&hash)? {
         let Ok(dir) = crate::model::store::session_dir(&hash, &row.uuid) else { continue };
         if crate::room::room_db_path(&dir).is_file() {
-            out.push(Found { uuid: row.uuid, name: row.name, dir });
+            let preset = crate::room::ultra::entry::read_room_meta(&crate::room::room_db_path(&dir)).map(|(preset, _)| preset);
+            out.push(Found { uuid: row.uuid, name: row.name, dir, preset });
         }
     }
     Ok(out)
 }
 
-fn pick(found: Vec<Found>, wanted: Option<&str>) -> Result<Found> {
+pub(super) fn pick(found: Vec<Found>, wanted: Option<&str>) -> Result<Found> {
     if found.is_empty() {
         bail!("this project has no secure room session yet (start one with /security)");
     }
@@ -72,7 +75,7 @@ fn clip(text: &str, max: usize) -> String {
     format!("{head}\n… cut at {max} characters; read a narrower key or use `prefix`")
 }
 
-fn text_arg<'a>(args: &'a Value, name: &str) -> Option<&'a str> {
+pub(super) fn text_arg<'a>(args: &'a Value, name: &str) -> Option<&'a str> {
     args.get(name).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
 }
 
@@ -122,7 +125,7 @@ impl Tool for SecureShelf {
     }
 }
 
-fn render(shelf: &Shelf, action: &str, args: &Value) -> Result<String> {
+pub(super) fn render(shelf: &Shelf, action: &str, args: &Value) -> Result<String> {
     {
         let body = match action {
             "list" => {
@@ -191,7 +194,7 @@ mod tests {
 
     #[test]
     fn a_session_is_picked_by_id_prefix_or_name() {
-        let f = |u: &str, n: &str| Found { uuid: u.into(), name: n.into(), dir: PathBuf::new() };
+        let f = |u: &str, n: &str| Found { uuid: u.into(), name: n.into(), dir: PathBuf::new(), preset: None };
         let set = || vec![f("aaaa1111", "api review"), f("bbbb2222", "web review")];
         assert_eq!(pick(set(), None).unwrap().uuid, "aaaa1111");
         assert_eq!(pick(set(), Some("bbbb")).unwrap().uuid, "bbbb2222");

@@ -225,6 +225,8 @@ pub enum Want {
     Models,
     Ack(String),
     Closed,
+    /// The checklist frame, or the notice that refuses a target (`room.checklist`, `room.target.set`).
+    Checklist,
 }
 
 pub struct Pending {
@@ -497,7 +499,12 @@ impl Core {
                 self.answer(Want::Ack(id), body);
             }
             Wire::Closed => self.answer(Want::Closed, Value::Null),
-            Wire::Notice(text) => self.notice("room", text),
+            Wire::Checklist(body) => self.answer(Want::Checklist, json!({"slots": body.get("slots").cloned().unwrap_or_else(|| json!([]))})),
+            Wire::Notice(text) => {
+                // A refused target comes back as a notice: it answers the pending target request.
+                self.answer(Want::Checklist, json!({"refused": text.clone()}));
+                self.notice("room", text)
+            }
             Wire::Ignored => {}
         }
     }

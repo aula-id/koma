@@ -15,7 +15,11 @@ import { classify } from "./room-suggest.ts"
 import { paletteWindowRows } from "./palette.ts"
 import { ModelPicker } from "./room-model.tsx"
 import { BrowseScreen, type BrowseData, type OpenItem } from "./room-browse.tsx"
-import { openRoom, stopRoom } from "./paths.ts"
+import { openRoom, openUltraRoom, retireUltraRoom, roomRunning, stopRoom, stopUltraRoom } from "./paths.ts"
+import type { UltraCard } from "./protocol.ts"
+import { FALLBACK_CARDS, LEGACY_SPLASH, wipeFailure, wipeSplash } from "./ultra-pick.ts"
+import { LegacyStop, PresetPicker, WipeConfirm } from "./ultra-pick.tsx"
+import type { WipeInfo } from "./room-link.ts"
 import { ChatBody, ChecklistCard, ChecklistRows, TargetCard, helperItems, useSpinner } from "./room-chat.tsx"
 import { headerTarget, targetStrip } from "./room-checklist.ts"
 import { vocabFor } from "./room-vocab.ts"
@@ -37,12 +41,18 @@ export function RoomScreen({
   syntaxStyle,
   onLeave,
   ctrlC,
+  entry,
+  onPreset,
 }: {
   id: string
   theme: Theme
   syntaxStyle?: SyntaxStyle
   onLeave: () => void
   ctrlC?: { current: () => void }
+  /** Set by /ultra: the remembered preset (null shows the picker), whether to migrate a legacy room, and the picker's rows. Absent for /security. */
+  entry?: { preset: string | null; legacy: boolean; cards: UltraCard[] }
+  /** The preset the room runs, once chosen (the chat's mark). */
+  onPreset?: (preset: string | null) => void
 }) {
   const [lines, setLines] = useState<Line[]>([])
   const [lanes, setLanes] = useState("")
@@ -72,6 +82,23 @@ export function RoomScreen({
   const [ready, setReady] = useState(false)
   const [failed, setFailed] = useState(false)
   const [going, setGoing] = useState(false)
+  // /ultra: which preset runs, the legacy gate and the /preset switch. All hooks stay above the early returns.
+  const ultraEntry = entry !== undefined
+  const cards = entry?.cards.length ? entry.cards : FALLBACK_CARDS
+  const [chosen, setChosen] = useState<string | null>(entry?.preset ?? null)
+  const [legacy, setLegacy] = useState<"probe" | "ask" | "go">(entry?.legacy ? "probe" : "go")
+  type Switch = { stage: "pick" } | { stage: "ask"; next: string } | { stage: "confirm"; next: string; info: WipeInfo } | { stage: "wiping"; next: string }
+  const [sw, setSw] = useState<Switch | null>(null)
+  const swRef = useRef<Switch | null>(null)
+  swRef.current = sw
+  const picking = ultraEntry && (chosen === null || sw?.stage === "pick")
+  useEffect(() => { if (ultraEntry) onPreset?.(chosen) }, [ultraEntry, chosen])
+  useEffect(() => {
+    if (legacy !== "probe") return
+    let dead = false
+    void roomRunning(id).then((up) => { if (!dead) setLegacy(up ? "ask" : "go") }).catch(() => { if (!dead) setLegacy("go") })
+    return () => { dead = true }
+  }, [legacy, id])
   useEffect(() => {
     if (!flash) return
     const timer = setTimeout(() => setFlash(""), 5000)
@@ -86,6 +113,9 @@ export function RoomScreen({
       (frame) => {
         if (dead) return
         if (frame.type === "hello") setUltra(frame.kind === "ultra")
+        if (frame.type === "wipe_summary") { setSw((current) => current?.stage === "ask" ? { stage: "confirm", next: current.next, info: frame.summary } : current); return }
+        if (frame.type === "wipe_done") { wipeDone.current(); return }
+        if (frame.type === "notice" && /^Could not wipe/.test(frame.text) && swRef.current) { setSw(null); setFlash(frame.text); return }
         if (frame.type === "proposal") { setProposal(frame); return }
         if (frame.type === "proposal_closed") { setProposal(null); setNotice(closedNotice(frame.outcome)); return }
         if (frame.type === "hello" && frame.layout) {
@@ -102,7 +132,8 @@ export function RoomScreen({
       (text) => { if (!dead && !leaving.current) setPhase(text) },
     )
     link.current = room
-    void openRoom(id)
+    if (ultraEntry && (!chosen || legacy !== "go")) return () => { dead = true; room.close() }
+    void (ultraEntry ? openUltraRoom(id, chosen!) : openRoom(id))
       .then((roomId) => room.start(roomId))
       .then(() => { if (!dead) setReady(true) })
       .catch((error: unknown) => { if (!dead) { setFailed(true); setPhase(error instanceof Error ? error.message : String(error)) } })
@@ -110,14 +141,35 @@ export function RoomScreen({
       dead = true
       room.close()
     }
-  }, [id])
+  }, [id, chosen, legacy])
+
+  // `WipeDone`: the room has exited. The retire driver deletes it, then the chosen preset opens.
+  const wipeDone = useRef(() => {})
+  wipeDone.current = () => {
+    const now = swRef.current
+    if (!now || now.stage !== "wiping" || !chosen) return
+    const from = chosen
+    link.current?.close()
+    void retireUltraRoom(id, now.next).then((error) => {
+      if (error) {
+        leaving.current = true
+        setSw(null)
+        setFailed(true)
+        setPhase(wipeFailure(cards, from, error))
+        return
+      }
+      setLines([]); setHello(null); setChecklist([]); setAsk(null); setProposal(null); setReady(false)
+      setSw(null)
+      setChosen(now.next)
+    })
+  }
 
   // Leaving only detaches: the room daemon keeps working. `stop` ends it too.
   const leave = (stop = false) => {
     leaving.current = true
     setGoing(true)
     link.current?.close()
-    void (stop ? stopRoom(id) : Promise.resolve()).then(onLeave).catch((error: unknown) => {
+    void (stop ? (ultraEntry && chosen ? stopUltraRoom(id, chosen) : stopRoom(id)) : Promise.resolve()).then(onLeave).catch((error: unknown) => {
       leaving.current = false
       setGoing(false)
       setFailed(true)
@@ -129,7 +181,7 @@ export function RoomScreen({
   leaveRef.current = leave
   // On the loading screen there is no prompt to answer: Ctrl+C or Esc leaves at once.
   const waitingRef = useRef(false)
-  waitingRef.current = !ready && !failed && !going
+  waitingRef.current = !ready && !failed && !going && !picking && legacy === "go" && !sw
   const interruptRef = useRef<() => void>(() => {})
   interruptRef.current = () => link.current?.interrupt()
   useKeyboard((key) => { if (waitingRef.current && key.name === "escape") leaveRef.current() })
@@ -145,6 +197,10 @@ export function RoomScreen({
     const text = (override ?? draft).trim()
     setDraft("")
     if (!text) return
+    if (ultraEntry && /^\/preset$/i.test(text)) {
+      setSw({ stage: "pick" })
+      return
+    }
     if (/^\/(security|leave)\s+stop$/i.test(text)) {
       leave(true)
       return
@@ -157,6 +213,40 @@ export function RoomScreen({
     link.current?.sendUser(text)
   }
 
+  if (ultraEntry && legacy === "ask") {
+    return <LegacyStop theme={theme} onAnswer={(yes) => {
+      if (!yes) { onLeave(); return }
+      setLegacy("probe")
+      void stopRoom(id).then(() => setLegacy("go")).catch((error: unknown) => { setFailed(true); setPhase(error instanceof Error ? error.message : String(error)) })
+    }} />
+  }
+  if (ultraEntry && legacy === "probe") return <LegacySplash theme={theme} />
+  if (picking) {
+    const switching = sw?.stage === "pick"
+    return <PresetPicker
+      theme={theme}
+      cards={cards}
+      current={switching ? chosen : entry?.preset ?? null}
+      title={switching ? "Switch preset" : "Ultra · pick a preset"}
+      onCancel={() => { if (switching) setSw(null); else leaveRef.current() }}
+      onPick={(next) => {
+        if (!switching) { setChosen(next); return }
+        if (next === chosen) { setSw(null); setFlash(`Already on ${cards.find((c) => c.id === next)?.display ?? next}.`); return }
+        setSw({ stage: "ask", next })
+        link.current?.wipePreview(next)
+      }}
+    />
+  }
+  if (sw?.stage === "ask") return <OpeningSplash theme={theme} />
+  if (sw?.stage === "confirm" && chosen) {
+    const { next, info } = sw
+    return <WipeConfirm theme={theme} cards={cards} current={chosen} next={next} info={info} onAnswer={(yes) => {
+      if (!yes) { setSw(null); return }
+      setSw({ stage: "wiping", next })
+      link.current?.wipe(info.token)
+    }} />
+  }
+  if (sw?.stage === "wiping" && chosen) return <LegacySplash theme={theme} lines={[wipeSplash(cards, chosen, sw.next)]} />
   if (going || (!ready && !failed)) return <OpeningSplash theme={theme} escBack={!going} />
 
   return (
@@ -200,6 +290,7 @@ export function RoomScreen({
       proposal={proposal}
       onPropose={(avatar, lane, choice) => { setNotice(""); link.current?.proposeModel(avatar, lane, choice) }}
       onDecide={(yes) => { if (proposal) link.current?.decide(proposal.id, yes, proposal.base_revision) }}
+      onPreset={ultraEntry ? () => setSw({ stage: "pick" }) : undefined}
     />
   )
 }
@@ -212,7 +303,7 @@ export type Roster = { table: LaneInfo[]; events: EventInfo[]; nowMs: number }
 export type Panes = { lanes: string; swim: string; shelf: string; map: string } & Partial<Roster>
 
 /** The room, drawn from plain data. The screen above owns the link; this owns the layout. */
-export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScreen = () => {}, panes, counts, phase, draft, onDraft, onSend, models = { choices: [], lanes: [] }, notice = "", flash = "", inserted = null, onPaste = () => {}, onPasteImage = () => {}, onInterrupt = () => {}, onStop = () => {}, browse = null, item = null, onBrowse = () => {}, onOpenItem = () => {}, onOpenModels = () => {}, onSetModel = () => {}, hello = null, checklist = [], ask = null, onAskTarget = () => {}, onGetChecklist = () => {}, onTarget = () => {}, ultra = false, proposal = null, onPropose = () => {}, onDecide = () => {} }: {
+export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScreen = () => {}, panes, counts, phase, draft, onDraft, onSend, models = { choices: [], lanes: [] }, notice = "", flash = "", inserted = null, onPaste = () => {}, onPasteImage = () => {}, onInterrupt = () => {}, onStop = () => {}, browse = null, item = null, onBrowse = () => {}, onOpenItem = () => {}, onOpenModels = () => {}, onSetModel = () => {}, hello = null, checklist = [], ask = null, onAskTarget = () => {}, onGetChecklist = () => {}, onTarget = () => {}, ultra = false, proposal = null, onPropose = () => {}, onDecide = () => {}, onPreset }: {
   theme: Theme
   syntaxStyle?: SyntaxStyle
   lines: Line[]
@@ -259,6 +350,8 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   proposal?: Proposal | null
   onPropose?: (avatar: string, lane: string, choice: string) => void
   onDecide?: (yes: boolean) => void
+  /** `/preset` (an /ultra room only): open the picker to switch, with a wipe. */
+  onPreset?: () => void
 }) {
   const vocab = useMemo(() => vocabFor(hello), [hello])
   const chat = vocab.layout === "chat"
@@ -347,6 +440,11 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
     return () => clearTimeout(timer)
   }, [hint])
   const run = (text: string) => {
+    if (onPreset && text.trim().toLowerCase() === "/preset") {
+      onPreset()
+      onDraft("")
+      return
+    }
     const typed = classify(text, vocab.roster)
     if (typed.kind === "stop") {
       onStop(typed.who)
@@ -869,4 +967,13 @@ function applyFrame(
       setPhase("the room closed")
       break
   }
+}
+
+/** A splash with its own text: the legacy move and the wipe. */
+function LegacySplash({ theme, lines = LEGACY_SPLASH }: { theme: Theme; lines?: string[] }) {
+  return (
+    <box flexDirection="column" flexGrow={1} backgroundColor={theme.bg} paddingTop={1} paddingLeft={2} gap={1}>
+      {lines.map((line, at) => <text key={at} fg={at === 0 ? theme.accent : theme.dim} wrapMode="word">{line}</text>)}
+    </box>
+  )
 }

@@ -109,13 +109,16 @@ class RoomInfo:
     bound: bool
     created_at: int | None
     updated_at: int | None
+    preset: str | None = None
+    """The `/ultra` preset the room runs. Present only when the adapter has the `presets` feature (unreleased)."""
     @classmethod
     def from_wire(cls, value: Any) -> RoomInfo:
         d = _object(value, "room")
         return cls(_text(d, "session_id", nonempty=True), _optional_text(d, "parent_session_id"),
                    _optional_text(d, "parent_name"), _optional_text(d, "name"), _optional_text(d, "workdir"),
                    _flag(d, "live"), _flag(d, "locked"), _flag(d, "bound"),
-                   _optional_count(d, "created_at"), _optional_count(d, "updated_at"))
+                   _optional_count(d, "created_at"), _optional_count(d, "updated_at"),
+                   _optional_text(d, "preset") if "preset" in d else None)
 
 @dataclass(frozen=True)
 class RoomPage:
@@ -330,6 +333,30 @@ class SentResult:
         if _object(value, "result")["sent"] is not True:
             raise ValueError("send not acknowledged")
         return cls(True)
+
+@dataclass(frozen=True)
+class ChecklistResult:
+    """`room.checklist`: the room's checklist slots, each as sent (`slot`, `hard`, `value`, `set_by`, `locked_by`)."""
+    slots: tuple[dict[str, Any], ...]
+    @classmethod
+    def from_wire(cls, value: Any) -> ChecklistResult:
+        d = _object(value, "result")
+        return cls(tuple(_object(s, "slot") for s in _items(d["slots"], "slots", 64)))
+
+@dataclass(frozen=True)
+class RetireResult:
+    """`room.retire`: the room that was deleted, and the preset the chat now points at."""
+    retired: bool
+    room_session_id: str
+    preset: str
+    next_preset: str | None
+    @classmethod
+    def from_wire(cls, value: Any) -> RetireResult:
+        d = _object(value, "result")
+        if d["retired"] is not True:
+            raise ValueError("retire not acknowledged")
+        return cls(True, _text(d, "room_session_id", nonempty=True), _text(d, "preset", nonempty=True),
+                   _optional_text(d, "next_preset"))
 
 @dataclass(frozen=True)
 class CloseResult:

@@ -108,16 +108,25 @@ pub fn palette_active(input: &str) -> bool {
 /// Commands whose name starts with the typed prefix (case-insensitive).
 /// Empty when the palette isn't active.
 pub fn palette_matches(input: &str) -> Vec<(&'static str, &'static str)> {
+    palette_matches_with(input, crate::room::ultra::entry::dev_gate())
+}
+
+/// [`palette_matches`] with the `/ultra` dev gate given. `/ultra` is listed only under the gate.
+pub fn palette_matches_with(input: &str, gate: bool) -> Vec<(&'static str, &'static str)> {
     if !palette_active(input) {
         return Vec::new();
     }
     let prefix = input.to_lowercase();
     COMMANDS
         .iter()
+        .chain(gate.then_some(&ULTRA_ENTRY))
         .filter(|(name, _)| name.starts_with(&prefix))
         .copied()
         .collect()
 }
+
+/// The palette row for `/ultra`, shown only under the dev gate.
+const ULTRA_ENTRY: (&str, &str) = ("/ultra", "Open an ultra room: pick a team for this chat");
 
 /// Disposition of the CURRENT foreground session when `/new` spawns the next one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -180,6 +189,8 @@ pub enum Command {
     Store,
     /// Open the `/security` daemon control panel.
     Security,
+    /// `/ultra` (dev gate only): open the preset picker or the remembered room.
+    Ultra,
     /// Open the `/remote` host manager. Arguments are retained only so dispatch
     /// can reject the deprecated slash ad-hoc connection form with clear usage.
     Remote(String),
@@ -234,6 +245,11 @@ pub enum Command {
 /// optional literal word `"session"` is stripped from the remainder before
 /// the name is extracted.
 pub fn parse(line: &str) -> Command {
+    parse_with(line, crate::room::ultra::entry::dev_gate())
+}
+
+/// [`parse`] with the `/ultra` dev gate given, so both states can be tested.
+pub fn parse_with(line: &str, gate: bool) -> Command {
     let trimmed = line.trim();
     let without = trimmed.strip_prefix('/').unwrap_or(trimmed);
 
@@ -287,6 +303,9 @@ pub fn parse(line: &str) -> Command {
         "extension" | "extensions" => Command::Extensions(rest.to_string()),
         "store" => Command::Store,
         "security" => Command::Security,
+        // Hidden until the release flip: without the dev gate `/ultra` is an ordinary unknown
+        // command (no hint).
+        "ultra" if gate => Command::Ultra,
         "remote" => Command::Remote(rest.to_string()),
         "task" => Command::Task(rest.to_string()),
         "model" => Command::Model(rest.to_string()),

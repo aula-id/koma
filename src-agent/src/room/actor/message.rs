@@ -58,6 +58,8 @@ pub enum ActorMsg {
     AskTarget { reason: String, by_chief: bool },
     /// Send the checklist now.
     GetChecklist,
+    /// Always answered with a `Checklist` event, empty when the preset has no checklist.
+    GetChecklistAlways,
     /// A daemon git op finished off the actor's thread: settle its journal row and move its task on.
     GitDone { op_id: String, result: Result<serde_json::Value, String> },
     /// Stop the room.

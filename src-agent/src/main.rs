@@ -397,7 +397,7 @@ fn main() -> anyhow::Result<()> {
     // real daemon_loop hub) over a real socket: a client attaches, submits, sees
     // the resulting delta, then quits the daemon. Never returns (OK/FAIL exit).
     if let Some(kind) = opts.kind.as_deref() {
-        if kind != "secure" {
+        if kind != "secure" && kind != "ultra" {
             eprintln!("error: unknown daemon kind '{kind}'");
             std::process::exit(1);
         }
@@ -406,6 +406,9 @@ fn main() -> anyhow::Result<()> {
     if opts.daemon_selftest {
         if opts.kind.as_deref() == Some("secure") {
             return room::daemon::run_secure_daemon(opts);
+        }
+        if opts.kind.as_deref() == Some("ultra") {
+            return room::daemon::run_ultra_daemon(opts);
         }
         app::run_daemon_selftest();
     }
@@ -487,10 +490,13 @@ fn main() -> anyhow::Result<()> {
         if opts.kind.as_deref() == Some("secure") {
             return room::daemon::run_secure_daemon(opts);
         }
+        if opts.kind.as_deref() == Some("ultra") {
+            return room::daemon::run_ultra_daemon(opts);
+        }
         return app::run_daemon(opts);
     }
-    if opts.kind.as_deref() == Some("secure") {
-        eprintln!("error: --kind secure requires --daemon");
+    if let Some(kind @ ("secure" | "ultra")) = opts.kind.as_deref() {
+        eprintln!("error: --kind {kind} requires --daemon");
         std::process::exit(1);
     }
 

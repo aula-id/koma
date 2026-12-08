@@ -100,6 +100,8 @@ pub use client::client_run;
 // a detached daemon and wait until it accepts" primitive (the thin client then attaches).
 #[cfg(feature = "linker")]
 pub use manage::ensure_linker_daemon_running;
+pub mod ultra_entry;
+pub use manage::{daemon_alive, stop_daemon_quiet};
 pub use manage::{
     any_daemon_alive, ensure_daemon_running, migrate_legacy_daemon, print_daemon_usage,
     run_daemon_subcommand, run_doctor, run_mcp_cli,

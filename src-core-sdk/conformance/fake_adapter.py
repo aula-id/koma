@@ -28,10 +28,15 @@ ROOM_SOCKET_WRITES = ['room.send', 'room.interrupt', 'room.control']
 ROOM_OTHERS = ['room.close', 'room.status', 'room.history', 'room.shelf.list', 'room.item', 'room.trajectory',
                'room.reports', 'room.spend']
 TEAM_METHODS = ['room.team.get', 'room.models.set', 'room.avatars.upsert', 'room.avatars.remove']
+# The unreleased /ultra methods exist only when the peer runs with KOMA_FAKE_ULTRA=1, like the daemon's dev gate:
+# otherwise they are unknown methods, `room.open` refuses `preset`, and rows carry no `preset`.
+ULTRA = os.environ.get('KOMA_FAKE_ULTRA') == '1'
+ULTRA_METHODS = ['room.retire', 'room.checklist', 'room.target.set'] if ULTRA else []
+PRESETS = ['casual', 'ultracode', 'security']
 METHODS = (V1_METHODS + CONFIG_METHODS + SESSION_METHODS + ['usage.query'] + SKILL_METHODS + ['room.list']
-           + ROOM_BINDERS + ['room.close'] + ROOM_SOCKET_WRITES + ROOM_OTHERS[1:] + TEAM_METHODS)
+           + ROOM_BINDERS + ['room.close'] + ROOM_SOCKET_WRITES + ROOM_OTHERS[1:] + TEAM_METHODS + ULTRA_METHODS)
 FEATURES = ['bindings.room', 'errors.reason', 'state.session_info', 'create.name', 'config.lock', 'events.room',
-            'room.template']
+            'room.template'] + (['presets', 'checklist'] if ULTRA else [])
 EVENTS = ['state', 'output_append', 'turn', 'room.line', 'room.delta', 'room.status', 'room.notice', 'room.closed',
           'room.gap']
 LIMITS = dict(frame_bytes=MAX_LINE, request_ids=65536, text_bytes=2097152,
@@ -46,7 +51,7 @@ LIMITS = dict(frame_bytes=MAX_LINE, request_ids=65536, text_bytes=2097152,
               config=dict(lock_wait_ms=3000),
               time=dict(ipc_ms=15000, room_start_ms=30000, usage_query_ms=2000, session_stop_ms=8000))
 NEW_CALLS = (SESSION_METHODS[1:] + ['usage.query'] + SKILL_METHODS + ['room.list'] + ROOM_BINDERS + ROOM_SOCKET_WRITES
-             + ROOM_OTHERS + TEAM_METHODS)
+             + ROOM_OTHERS + TEAM_METHODS + ULTRA_METHODS)
 WORLD_SCENARIOS = ('sessions', 'usage', 'room', 'room_gap', 'room_takeover')
 LEGACY_SESSION = ['state', 'submit', 'enqueue', 'interrupt', 'interrupt_and_submit', 'approve']
 CODING_ONLY = ['config.effort.get', 'config.effort.set', 'config.limits.get', 'config.limits.set', 'sessions.info']
@@ -292,7 +297,7 @@ def allowed_for(method, params):
     if method in TEAM_METHODS:
         target = params.get('target', 'room' if method == 'room.team.get' and binding in ROOM_BINDINGS else None)
         return list(ROOM_BINDINGS) if target == 'room' else list(ANY_BINDING)
-    if method in ROOM_SOCKET_WRITES:
+    if method in ROOM_SOCKET_WRITES or method in ('room.checklist', 'room.target.set'):
         return ['room_live']
     if method in ROOM_OTHERS:
         return list(ROOM_BINDINGS)
@@ -670,7 +675,9 @@ KNOWN_WORKDIRS = ('/fake/workspace', '/fake/other', '/fake/empty')
 WITH_WORLD = a.scenario in WORLD_SCENARIOS or a.binding == 'room_closed'
 WITH_LEDGER = WITH_WORLD
 
-def room_session_id(parent):
+def room_session_id(parent, preset=None):
+    if preset is not None:
+        return uuid.uuid5(uuid.NAMESPACE_OID, 'ultra:%s:%s' % (preset, parent)).hex
     return uuid.uuid5(uuid.NAMESPACE_OID, 'secure-room:' + parent).hex
 
 def registry_row(sid, name, workdir, kind='coding', age=0, live=False, working=False, locked=False, parent=None,
@@ -714,18 +721,24 @@ def is_bound(sid):
 
 def session_row(r):
     coding = r['kind'] == 'coding'
-    rid = room_session_id(r['id']) if coding else None
+    rid = room_session_id(r['id'], r.get('ultra') if ULTRA else None) if coding else None
     room_row = find_row(rid) if coding else None
-    return dict(session_id=r['id'], name=r['name'], workdir=r['workdir'], kind=r['kind'], created_at=r['created'],
-                updated_at=r['updated'], live=r['live'], working=r['working'] if coding else None,
-                locked=r['locked'], bound=is_bound(r['id']), parent_session_id=None if coding else r['parent'],
-                room_session_id=rid, room_live=bool(room_row and room_row['kind'] == 'room' and room_row['live']))
+    row = dict(session_id=r['id'], name=r['name'], workdir=r['workdir'], kind=r['kind'], created_at=r['created'],
+               updated_at=r['updated'], live=r['live'], working=r['working'] if coding else None,
+               locked=r['locked'], bound=is_bound(r['id']), parent_session_id=None if coding else r['parent'],
+               room_session_id=rid, room_live=bool(room_row and room_row['kind'] == 'room' and room_row['live']))
+    if ULTRA and not coding:
+        row['preset'] = r.get('preset')
+    return row
 
 def room_info(r):
     parent = find_row(r['parent']) if r['parent'] else None
-    return dict(session_id=r['id'], parent_session_id=r['parent'], parent_name=parent['name'] if parent else None,
+    info = dict(session_id=r['id'], parent_session_id=r['parent'], parent_name=parent['name'] if parent else None,
                 name=r['name'], workdir=r['workdir'], live=r['live'], locked=r['locked'], bound=is_bound(r['id']),
                 created_at=r['created'], updated_at=r['updated'])
+    if ULTRA:
+        info['preset'] = r.get('preset')
+    return info
 
 def register_session(sid, name, workdir):
     row = find_row(sid)
@@ -1751,7 +1764,17 @@ def room_open(rid, params):
         return failure(rid, 'not_found', 'not_found', 'no session ' + parent)
     if prow['kind'] == 'room':
         return invalid(rid, 'parent_is_room', 'the parent session is itself a room')
-    room_id = room_session_id(parent)
+    preset = None
+    if 'preset' in params:
+        if not ULTRA:
+            return invalid(rid, 'out_of_range', 'unknown parameter preset')
+        if params['preset'] not in PRESETS:
+            return invalid(rid, 'out_of_range', 'preset must be casual, ultracode or security')
+    if ULTRA:
+        preset = params.get('preset') or prow.get('ultra') or 'casual'
+        if prow.get('ultra') and prow['ultra'] != preset and find_row(room_session_id(parent, prow['ultra'])) is not None:
+            return failure(rid, 'invalid_state', 'exists', 'this chat already has a %s room; room.retire it first' % prow['ultra'])
+    room_id = room_session_id(parent, preset)
     row = find_row(room_id)
     if row is not None and row['kind'] == 'coding':
         return failure(rid, 'invalid_state', 'room_id_in_use', 'the room id belongs to a coding session')
@@ -1768,6 +1791,9 @@ def room_open(rid, params):
             row['created'] = NOW
             registry.append(row)
         started = True
+    if ULTRA:
+        row['preset'] = preset
+        prow['ultra'] = preset
     row['updated'] = NOW
     result, follow = attach_room(row, started, tail, wait)
     return rebind_response(rid, result, follow)
@@ -2186,11 +2212,41 @@ def team_get(rid, params):
     target, error = team_target(rid, 'room.team.get', params, False)
     return error or response(rid, team_view(target))
 
+def room_retire(rid, params):
+    parent = params.get('parent_session_id')
+    if not is_id(parent):
+        return invalid(rid, 'out_of_range', 'parent_session_id must be a string of 1 to 64 characters')
+    nxt = params.get('next_preset')
+    if nxt is not None and nxt not in PRESETS:
+        return invalid(rid, 'out_of_range', 'next_preset must be casual, ultracode or security')
+    prow = find_row(parent)
+    preset = prow.get('ultra') if prow else None
+    room_id = room_session_id(parent, preset) if preset else None
+    if room_id is None or find_row(room_id) is None:
+        return failure(rid, 'not_found', 'not_found', 'this chat has no ultra room')
+    registry[:] = [r for r in registry if r['id'] != room_id]
+    prow['ultra'] = nxt
+    return response(rid, dict(retired=True, room_session_id=room_id, preset=preset, next_preset=nxt))
+
+def room_checklist(rid, params):
+    return response(rid, dict(slots=copy.deepcopy(bound_room.setdefault('checklist', []))))
+
+def room_target_set(rid, params):
+    target = params.get('target')
+    if not isinstance(target, dict) or target.get('kind') not in ('branch', 'new', 'workspace'):
+        return invalid(rid, 'out_of_range', 'target.kind must be branch, new or workspace')
+    if target['kind'] == 'branch' and target.get('name') in ('main', 'master') and params.get('confirm_default_branch') is not True:
+        return failure(rid, 'invalid_request', 'target_refused', 'Landing on main needs a confirmation.')
+    slot = dict(slot='target_branch', hard=True, value=copy.deepcopy(target), set_by='user')
+    bound_room['checklist'] = [slot]
+    return response(rid, dict(slots=[copy.deepcopy(slot)]))
+
 ROOM_HANDLERS = {'room.list': room_list, 'room.open': room_open, 'room.attach': room_attach,
                  'room.close': room_close, 'room.send': room_send, 'room.interrupt': room_interrupt,
                  'room.control': room_control, 'room.status': room_status, 'room.history': room_history,
                  'room.shelf.list': room_shelf_list, 'room.item': room_item, 'room.trajectory': room_trajectory,
-                 'room.reports': room_reports, 'room.spend': room_spend}
+                 'room.reports': room_reports, 'room.spend': room_spend, 'room.retire': room_retire,
+                 'room.checklist': room_checklist, 'room.target.set': room_target_set}
 TEAM_HANDLERS = {'room.team.get': team_get, 'room.models.set': models_set, 'room.avatars.upsert': avatars_upsert,
                  'room.avatars.remove': avatars_remove}
 

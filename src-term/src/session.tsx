@@ -19,7 +19,7 @@ import { foregroundSession, fullyLoaded, modeName, type RemoteHandoff, type Snap
 import { QuitScreen, quitState } from "./quit.tsx"
 import { rewindOf } from "./screens.tsx"
 import { RoomScreen } from "./room.tsx"
-import { roomRunning } from "./paths.ts"
+import { roomRunning, ultraRunning } from "./paths.ts"
 import { DaemonLink } from "./socket.ts"
 import { SuspendedScreen } from "./suspended.tsx"
 import { themeFor, type Theme } from "./theme.ts"
@@ -60,16 +60,22 @@ export function SessionScreen({
 }) {
   const [attempt, setAttempt] = useState(0)
   const [room, setRoom] = useState(false)
+  // /ultra: how the room is entered (the picker's rows ride in the snapshot), and the preset it runs.
+  const [ultraEntry, setUltraEntry] = useState<{ preset: string | null; legacy: boolean } | null>(null)
+  const [ultraPreset, setUltraPreset] = useState<string | null>(null)
   // The room keeps running after /leave, so the chat shows whether it is still up.
-  const [roomOn, setRoomOn] = useState(false)
+  const [roomOn, setRoomOn] = useState<boolean | string>(false)
   useEffect(() => {
     if (transport?.remote) return
     let dead = false
-    const check = () => { void roomRunning(id).then((up) => { if (!dead) setRoomOn(up) }).catch(() => {}) }
+    const check = () => {
+      const probe = ultraPreset ? ultraRunning(ultraPreset, id).then((up) => up ? ultraPreset : false) : roomRunning(id)
+      void probe.then((up) => { if (!dead) setRoomOn(up) }).catch(() => {})
+    }
     check()
     const timer = setInterval(check, 4000)
     return () => { dead = true; clearInterval(timer) }
-  }, [id, room, transport?.remote])
+  }, [id, room, transport?.remote, ultraPreset])
   const usageReaderRef = useRef<UsageReader | null>(null)
   const [usageReader, setUsageReader] = useState<UsageReader | null>(null)
   useEffect(() => {
@@ -229,6 +235,18 @@ export function SessionScreen({
             return
           }
           link.detach()
+          setUltraEntry(null)
+          setUltraPreset(null)
+          setRoom(true)
+          return
+        }
+        if (control.kind === "ultra") {
+          if (transport?.remote) {
+            report("/ultra stays on this machine. Open the session locally to enter the room.")
+            return
+          }
+          link.detach()
+          setUltraEntry({ preset: control.preset, legacy: control.legacy })
           setRoom(true)
           return
         }
@@ -513,7 +531,8 @@ export function SessionScreen({
   // Every hook above runs on every render. Returning earlier changes the hook count
   // and React throws "Rendered fewer hooks than expected" the moment `room` turns on.
   if (room) {
-    return <RoomScreen id={id} theme={theme} syntaxStyle={syntaxStyle} ctrlC={ctrlC} onLeave={() => { setRoom(false); setAttempt((n) => n + 1) }} />
+    const entry = ultraEntry ? { ...ultraEntry, cards: snapRef.current?.global.ultra_presets ?? [] } : undefined
+    return <RoomScreen id={id} theme={theme} syntaxStyle={syntaxStyle} ctrlC={ctrlC} entry={entry} onPreset={(p) => { if (p) setUltraPreset(p) }} onLeave={() => { setRoom(false); setAttempt((n) => n + 1) }} />
   }
   if (phase === "connecting") {
     return <OpeningSplash theme={theme} escBack />

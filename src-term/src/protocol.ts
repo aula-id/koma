@@ -115,7 +115,21 @@ export interface PlanLimits {
   overage: boolean
 }
 
+/** One row of the /ultra picker (`global.ultra_presets`). Present only when the daemon has the dev gate. */
+export interface UltraCard {
+  id: string
+  display: string
+  summary: string
+  lineup_short: string
+  user_added: number
+  requires_git: boolean
+  default: boolean
+  available: boolean
+  blocked_reason?: string
+}
+
 export interface GlobalSnap {
+  ultra_presets?: UltraCard[]
   input: string
   cursor: number
   status: string
@@ -165,6 +179,7 @@ export type Control =
   | { kind: "remote"; remote: RemoteHandoff }
   | { kind: "update" }
   | { kind: "secure" }
+  | { kind: "ultra"; preset: string | null; legacy: boolean }
   | { kind: "error"; text: string }
 
 export function modeName(mode: unknown): string {
@@ -193,6 +208,10 @@ export function controlOf(event: unknown): Control {
   if (event === "RunUpdate") return { kind: "update" }
   if (!event || typeof event !== "object" || Array.isArray(event)) return { kind: "frame" }
   const record = event as Record<string, unknown>
+  if ("EnterUltra" in record) {
+    const body = (record.EnterUltra && typeof record.EnterUltra === "object" ? record.EnterUltra : {}) as { preset?: unknown; legacy?: unknown }
+    return { kind: "ultra", preset: typeof body.preset === "string" ? body.preset : null, legacy: body.legacy === true }
+  }
   if ("Error" in record) return { kind: "error", text: String(record.Error ?? "") }
   if ("NewSession" in record) {
     const body = record.NewSession
@@ -817,8 +836,20 @@ function normalizeSnapshot(raw: unknown): Snapshot {
       subagents_open: Boolean(global.subagents_open),
       subagent_sel: numberOr(global.subagent_sel, 0),
       agent_viewer: normalizeViewer(global.agent_viewer),
+      ...(Array.isArray(global.ultra_presets) && global.ultra_presets.length ? { ultra_presets: normalizeCards(global.ultra_presets) } : {}),
     },
   }
+}
+
+function normalizeCards(rows: unknown[]): UltraCard[] {
+  return rows.map((row) => {
+    const c = asRecord(row)
+    return {
+      id: String(c.id ?? ""), display: String(c.display ?? ""), summary: String(c.summary ?? ""), lineup_short: String(c.lineup_short ?? ""),
+      user_added: numberOr(c.user_added, 0), requires_git: Boolean(c.requires_git), default: Boolean(c.default), available: c.available !== false,
+      ...(typeof c.blocked_reason === "string" ? { blocked_reason: c.blocked_reason } : {}),
+    }
+  }).filter((c) => c.id)
 }
 
 function normalizeSession(raw: unknown): SessionSnap {

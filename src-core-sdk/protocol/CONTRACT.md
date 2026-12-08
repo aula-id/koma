@@ -484,7 +484,7 @@ method families; treat an unknown reason by its `code` and `delivery`):
 | `bound_self` | `invalid_state` | not_sent | `sessions.delete`, `sessions.stop` | the target is the session this adapter is bound to |
 | `live` | `invalid_state` | not_sent | `sessions.delete`, `sessions.rename` | the session's daemon is running (for `sessions.rename`: another live coding session) |
 | `session_locked` | `invalid_state` | not_sent | `sessions.delete` | the process that holds the session lock is alive |
-| `exists` | `invalid_state` | not_sent | `skills.create`, `skills.install` | a skill of that name exists |
+| `exists` | `invalid_state` | not_sent | `skills.create`, `skills.install`, `room.open` | a skill of that name exists; with `preset`, the chat already has a room of another preset |
 | `read_only` | `invalid_state` | not_sent | skill writes | the tier is not editable |
 | `unsafe_yaml` | `invalid_state` | not_sent | `skills.update` | the skill's frontmatter cannot be rewritten safely |
 | `lock_timeout` | `unavailable` | not_sent | config writes | the SDK config lock was not acquired in time |
@@ -510,6 +510,7 @@ Reasons used by the room methods:
 | `missing_params` | `invalid_request` | not_sent | `room.models.set` | neither `model` nor `effort` was given |
 | `conflicting_params` | `invalid_request` | not_sent | `room.send`, `room.control`, `room.history` | params that exclude each other were combined |
 | `target_required` | `invalid_request` | not_sent | team writes | `target` is missing |
+| `target_refused` | `invalid_request` | not_sent | `room.target.set` | the room refused the target (unreleased, see Unreleased: presets) |
 | `note_required` | `invalid_request` | not_sent | `room.control` | `redirect` without `note` |
 | `parent_is_room` | `invalid_request` | not_sent | `room.open` | the parent is itself a room |
 | `clerk_not_addressable` | `invalid_request` | not_sent | `room.send` | `to:"clerk"` |
@@ -1527,6 +1528,76 @@ SpendEntry = {calls: int, prompt_tokens: int, completion_tokens: int, cost: num}
   under `chief` and each lane under its avatar id.
 * Errors: `query_timeout`, `room_unreadable`, `io_error`.
 * Idempotency: read.
+
+## Unreleased: presets and the checklist
+
+Everything in this section is **unreleased**. It exists only on an adapter whose
+coding daemon runs with the `/ultra` developer gate, and it is not part of
+protocol v1 until a release flips the gate and bumps the minor version once.
+Without the gate the adapter behaves exactly as described elsewhere in this
+document: `hello.methods` and `hello.features` list none of it, the methods
+below answer like any unknown method, rows carry no `preset`, and `room.open`
+refuses a `preset` param (`out_of_range`, "unknown parameter preset") instead of
+ignoring it, because ignoring it would open a different room than the one asked
+for. A client checks `hello.features` for `presets` and `checklist` before it
+relies on any of this. The method names keep the `room.` prefix.
+
+A coding session has one room at a time, and the room has a preset: `casual`,
+`ultracode` or `security`. The room's session id is
+`uuid5(OID, "ultra:<preset>:" + parent_session_id)` as simple hex, so the
+preset is part of the id. The chat remembers its preset until the room is
+retired.
+
+### `room.open` with `preset`
+
+* Params: as `room.open`, plus `preset?: "casual"|"ultracode"|"security"`.
+  Needs the `presets` feature.
+* Without `preset`, the chat's remembered preset opens, or `casual` for a chat
+  that has none. A `preset` that differs from the remembered one is `exists`
+  (`invalid_state`, `not_sent`) while that room is there: one room per chat, so
+  `room.retire` it first.
+* `RoomInfo.preset` and `SessionRow.preset` (rooms only) name the preset. They
+  are `null` for a room that has none and are absent without the gate.
+* Errors: those of `room.open`, plus `out_of_range` for a preset that is not one
+  of the three.
+
+### `room.retire`
+
+* Binding: any. Needs the `presets` feature.
+* Params: `{parent_session_id: string, next_preset?: "casual"|"ultracode"|"security"}`.
+* Deletes the chat's room for good: its shelf, lane conversations, plan,
+  worktrees and unmerged changes, with no recovery copy. **This cannot be
+  undone.** A host MUST ask its user first, with No as the default. The chat
+  itself, its branch and the user's saved minions and models are kept.
+  `next_preset` points the chat at that preset, so the next `room.open` without
+  a `preset` opens it.
+* Result: `{retired: true, room_session_id: string, preset: string, next_preset: string|null}`.
+* Errors: `not_found` (the chat has no room), `out_of_range`, `io_error`
+  (`unknown`: part of the room may remain; call again, it resumes).
+* Idempotency: a repeat after success is `not_found`; after a partial failure it
+  finishes the delete.
+
+### `room.checklist`
+
+* Binding: ROOM(live). Needs the `checklist` feature.
+* Params: `{}`.
+* Result: `{slots: [{slot: string, hard: bool, value?: {kind: string, name?: string, from?: string}, set_by?: string, locked_by?: string}]}`,
+  at most 64 slots; empty for a preset with no checklist.
+* Idempotency: read.
+
+### `room.target.set`
+
+* Binding: ROOM(live). Needs the `checklist` feature.
+* Params: `{target: {kind: "branch"|"new"|"workspace", name?: string, from?: string}, confirm_default_branch?: bool = false}`.
+* Fills the target-branch slot that code work needs. The room refuses code work
+  while the slot is empty. A host MUST call this only for an explicit choice by
+  its user, with No as the default; a model must never fill it. Landing on a
+  repository's default branch needs `confirm_default_branch: true`, which the
+  host sends only after the user confirmed that.
+* Result: the same shape as `room.checklist`, after the change.
+* Errors: `target_refused` (the room's own refusal text is the message),
+  `out_of_range`, `stream_error` (`unknown`).
+* Idempotency: setting the same target again changes nothing.
 
 ## Team setup
 

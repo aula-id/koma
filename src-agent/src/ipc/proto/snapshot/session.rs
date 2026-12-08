@@ -54,6 +54,13 @@ pub struct SessionSnapshot {
     /// provider and on older daemons.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan_limits: Option<crate::service::claude_sub::PlanLimits>,
+    /// The ultra room this chat remembers (`<chat>/ultra.toml`). Filled only under the `/ultra`
+    /// dev gate; absent from the wire otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ultra: Option<crate::room::ultra::entry::UltraMark>,
+    /// The chat's Main route is ClaudeAI (Plan), which `/ultra` cannot use. Dev gate only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub main_is_plan: bool,
     pub waiting: bool,
     pub awaiting_approval: bool,
     pub approval_reason: Option<String>,

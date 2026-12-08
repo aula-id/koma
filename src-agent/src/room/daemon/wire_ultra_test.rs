@@ -134,3 +134,112 @@ fn the_new_frames_have_their_wire_shape_and_a_secure_choice_is_unchanged() {
     assert_eq!(serde_json::to_value(&usable).unwrap(), serde_json::json!({"id": "m1", "name": "Fast", "model_id": "f", "provider": "acme"}));
     assert_eq!(serde_json::from_value::<crate::room::wire::ModelChoice>(serde_json::json!({"id": "m1", "name": "Fast", "model_id": "f", "provider": "acme"})).unwrap(), usable);
 }
+
+// ---- the wipe on the wire (design §8.12) ----
+
+#[tokio::test]
+async fn the_wipe_frames_have_their_wire_shape() {
+    assert_eq!(
+        serde_json::to_value(RoomClient::WipePreview { next: Some("casual".into()) }).unwrap(),
+        serde_json::json!({"wipe_preview": {"next": "casual"}})
+    );
+    assert_eq!(serde_json::to_value(RoomClient::Wipe { token: "t".into() }).unwrap(), serde_json::json!({"wipe": {"token": "t"}}));
+    assert_eq!(serde_json::to_value(RoomClient::SdkChecklist).unwrap(), serde_json::json!("sdk_checklist"));
+    let done = RoomServer::WipeDone { token: "t".into() };
+    assert_eq!(serde_json::from_value::<RoomServer>(serde_json::to_value(&done).unwrap()).unwrap(), done);
+    assert!(!done.is_history());
+}
+
+/// A serve loop for an ultra room that has a wiper, over `dir` as the room's session directory.
+fn wipe_bench(dir: PathBuf, parent_dir: Option<PathBuf>, preset: &str) -> (Bench, Arc<AtomicBool>) {
+    let sock = sock_path();
+    let listener = crate::ipc::server::bind(&sock).expect("bind");
+    let (events, events_rx) = unbounded_channel();
+    let (to_actor, from_clients) = unbounded_channel();
+    let status = SessionStatus { session_id: "s".into(), name: "ultra".into(), pwd: String::new(), working: false };
+    let down = Arc::new(AtomicBool::new(false));
+    let tmp = Tmp::new("wipe-book");
+    let book = Arc::new(super::super::models::ModelBook::ultra(&config(), &crate::model::settings::Settings::default(), registry(&tmp, preset, false)).expect("book"));
+    std::mem::forget(tmp);
+    let wiper = Arc::new(super::super::wipe::Wiper::new(dir.clone(), preset, "room-1", parent_dir, to_actor.clone()));
+    let serve = tokio::spawn(super::super::serve::run_ultra(listener, to_actor, events_rx, status, Arc::clone(&down), book, Arc::new(super::super::stage::Staging::new(&dir)), wiper));
+    (Bench { sock, dir, events, from_clients, serve }, down)
+}
+
+#[tokio::test]
+async fn a_wipe_needs_a_fresh_token_then_stops_the_room_removes_the_git_work_and_marks_the_parent() {
+    use crate::room::git::{ops, GitEnv, GitKind, GitOp};
+    use crate::room::ultra::tests::{git, repo};
+    let tmp = Tmp::new("wipe-wire");
+    let parent_dir = tmp.path().join("parent");
+    let room_dir = tmp.path().join("room");
+    std::fs::create_dir_all(&parent_dir).unwrap();
+    std::fs::create_dir_all(&room_dir).unwrap();
+    // a room with a shelf item and a lane worktree holding uncommitted work
+    let db = crate::room::room_db_path(&room_dir);
+    crate::room::shelf::Shelf::open(&db).unwrap().call("put", &serde_json::json!({"key": "notes/a", "content": "x", "expected_revision": 0})).unwrap();
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    crate::room::ultra::store::migrate(&conn).unwrap();
+    let repo_dir = repo("wipe-wire");
+    let env = GitEnv { repo: repo_dir.clone(), room8: "room-1".chars().take(8).collect(), worktrees_dir: tmp.path().join("wt") };
+    crate::room::ultra::write_env(&conn, &env).unwrap();
+    drop(conn);
+    let op = |kind: GitKind, args: serde_json::Value, id: &str| GitOp { op_id: id.into(), kind, args };
+    ops::execute(&env, &op(GitKind::CreateBranch, serde_json::json!({"name": env.integration_branch(), "at": "main"}), "o1")).unwrap();
+    ops::execute(&env, &op(GitKind::PrepareLane, serde_json::json!({"task": "t1", "worktree": env.lane_worktree_name("alice")}), "o2")).unwrap();
+    let wt = env.worktree_path(&env.lane_worktree_name("alice")).unwrap();
+    std::fs::write(wt.join("x.txt"), "unmerged\n").unwrap();
+    crate::room::ultra::entry::write_mark(&parent_dir, "ultracode", "room-1").unwrap();
+
+    let (mut bench, down) = wipe_bench(room_dir.clone(), Some(parent_dir.clone()), "ultracode");
+    let (mut r, mut w, mut reader, _) = bench.attach().await;
+
+    write(&mut w, &RoomClient::WipePreview { next: Some("casual".into()) }).await;
+    let RoomServer::WipeSummary { token, shelf_items, empty, .. } = next_matching(&mut r, &mut reader, |f| matches!(f, RoomServer::WipeSummary { .. })).await else { unreachable!() };
+    assert!(!token.is_empty() && shelf_items == 1 && !empty);
+
+    // a wrong token wipes nothing and marks nothing
+    write(&mut w, &RoomClient::Wipe { token: "bogus".into() }).await;
+    let note = next_matching(&mut r, &mut reader, |f| matches!(f, RoomServer::Notice { .. })).await;
+    assert!(matches!(&note, RoomServer::Notice { text } if text.starts_with("Could not wipe:") && text.ends_with("Nothing was switched.")), "{note:?}");
+    assert!(wt.is_dir() && crate::room::ultra::entry::read_mark(&parent_dir).unwrap().wiping.is_none());
+    assert!(!down.load(std::sync::atomic::Ordering::Relaxed));
+
+    // the right token: the actor is told to shut down (the test plays the actor and goes away)
+    write(&mut w, &RoomClient::Wipe { token: token.clone() }).await;
+    let shutdown = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(ActorMsg::Shutdown) = bench.from_clients.recv().await {
+                return;
+            }
+        }
+    })
+    .await;
+    assert!(shutdown.is_ok(), "the actor was told to shut down");
+    drop(std::mem::replace(&mut bench.from_clients, unbounded_channel().1));
+    let done = next_matching(&mut r, &mut reader, |f| matches!(f, RoomServer::WipeDone { .. })).await;
+    assert_eq!(done, RoomServer::WipeDone { token: token.clone() });
+    assert!(down.load(std::sync::atomic::Ordering::Relaxed), "the room daemon exits after WipeDone");
+
+    let mark = crate::room::ultra::entry::read_mark(&parent_dir).unwrap();
+    assert_eq!((mark.wiping.as_deref(), mark.next.as_deref()), (Some("room-1"), Some("casual")));
+    assert!(!wt.exists(), "the worktree is gone");
+    assert!(!git(&repo_dir, &["for-each-ref", "--format=%(refname)"]).contains("ultra/"), "no ultra ref remains");
+
+    // the token cannot be replayed
+    let (mut r2, mut w2, mut reader2, _) = bench.attach().await;
+    write(&mut w2, &RoomClient::Wipe { token }).await;
+    let note = next_matching(&mut r2, &mut reader2, |f| matches!(f, RoomServer::Notice { .. })).await;
+    assert!(matches!(&note, RoomServer::Notice { text } if text.contains("expired")));
+    bench.stop();
+}
+
+#[tokio::test]
+async fn a_secure_room_cannot_be_wiped() {
+    let bench = bench();
+    let (mut r, mut w, mut reader, _) = bench.attach().await;
+    write(&mut w, &RoomClient::WipePreview { next: None }).await;
+    let note = next_matching(&mut r, &mut reader, |f| matches!(f, RoomServer::Notice { .. })).await;
+    assert_eq!(note, RoomServer::Notice { text: "This room cannot be wiped.".into() });
+    bench.stop();
+}

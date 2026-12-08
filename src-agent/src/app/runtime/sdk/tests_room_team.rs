@@ -381,6 +381,7 @@ fn rig() -> Rig {
         sessions: Arc::new(|| Ok(vec![row(&room_id()), row(PARENT_ID)])),
         session_dir: Arc::new(move |hash, id| Ok(root.join(hash).join(id))),
         ensure_running: Arc::new(|_, _, _, _| Ok(false)),
+        ensure_ultra: Arc::new(|_, _, _, _, _| Ok(false)),
         start_log: Arc::new(|_| anyhow::bail!("no start log")),
         stop: Arc::new(|_| true),
         template_dir: Arc::new(move || Some(template.clone())),
