@@ -2,7 +2,7 @@
 //!
 //! Design notes: `/Users/agungnd/Projects/retas/koma-orpheus/*.md` and the approved plan.
 //! This module is isolated from the coding chat: nothing under `app/` or `tool/`
-//! imports it, and it only reads the registry files under `src-misc/room`.
+//! imports it, and it only reads the registry files under `src-misc/ultra/presets`.
 //!
 //! The pieces land in stages, so items stay unused in the binary until the
 //! secure daemon is wired in.

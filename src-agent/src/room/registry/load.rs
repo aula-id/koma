@@ -15,6 +15,7 @@ use super::model::{
     is_host_handler, Avatar, LaneModel, Registry, Role, Skill, ToolDef, KNOWN_HANDLERS,
     SHELF_TOOLS, SINGLE_ROLES,
 };
+use super::preset;
 use super::source::Tree;
 use super::template;
 
@@ -93,6 +94,8 @@ pub struct Parsed {
     avatars: Option<Vec<Avatar>>,
     prompts: BTreeMap<String, String>,
     skills: BTreeMap<String, Skill>,
+    /// Raw `preset.toml`, if the tree has one.
+    preset: Option<String>,
 }
 
 fn valid_ident(s: &str, allow_dash: bool) -> bool {
@@ -129,6 +132,7 @@ pub fn parse(tree: &Tree, warnings: &mut Vec<String>) -> Parsed {
                         Some(text.trim().to_string());
                 }
             }
+            ["preset.toml"] => out.preset = Some(text.clone()),
             ["avatars.toml"] => match parse_avatars(text) {
                 Ok(avatars) => out.avatars = Some(avatars),
                 Err(e) => warnings.push(format!("{path}: {e}")),
@@ -322,7 +326,7 @@ fn parse_skill(dir_name: &str, text: &str) -> Result<Skill, String> {
 /// Build the base registry from the embedded files. Strict: any warning or
 /// missing part is an error, because the embedded copy is the fallback that
 /// must always be valid.
-pub fn build_base(tree: &Tree) -> Result<Registry, String> {
+pub fn build_base(preset_id: &str, tree: &Tree) -> Result<Registry, String> {
     let mut warnings = Vec::new();
     let parsed = parse(tree, &mut warnings);
     if !warnings.is_empty() {
@@ -331,6 +335,10 @@ pub fn build_base(tree: &Tree) -> Result<Registry, String> {
             warnings.join("; ")
         ));
     }
+    let Some(preset_text) = &parsed.preset else {
+        return Err(format!("embedded preset '{preset_id}' has no preset.toml"));
+    };
+    let meta = preset::parse(preset_id, preset_text)?;
     let mut registry = Registry {
         version: 1,
         prompts: parsed.prompts,
@@ -373,6 +381,11 @@ pub fn build_base(tree: &Tree) -> Result<Registry, String> {
             })
             .collect()
     });
+    let listed: Vec<(String, String, Option<String>)> = avatars
+        .iter()
+        .map(|a| (a.id.clone(), a.role.clone(), a.alias.clone()))
+        .collect();
+    preset::validate(&meta, &registry.roles.keys().cloned().collect(), &listed)?;
     for a in avatars {
         if !registry.roles.contains_key(&a.role) {
             return Err(format!(
@@ -387,11 +400,16 @@ pub fn build_base(tree: &Tree) -> Result<Registry, String> {
             return Err(format!("embedded avatars must include '{single}'"));
         }
     }
+    registry.order = meta.lineup.clone();
+    registry.preset = meta;
     Ok(registry)
 }
 
 /// Layer an overlay on `registry`, enforcing the narrowing rule.
 pub fn apply_overlay(registry: &mut Registry, overlay: Parsed, warnings: &mut Vec<String>) {
+    if overlay.preset.is_some() {
+        warnings.push("preset.toml: not a registry file; ignored".to_string());
+    }
     for (id, parts) in overlay.roles {
         let Some(base) = registry.roles.get_mut(&id) else {
             warnings.push(format!("roles/{id}: the overlay cannot add roles; ignored"));

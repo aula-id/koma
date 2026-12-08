@@ -11,7 +11,7 @@ catalog, the Docker egress boundary and `app/sec`), which no longer exists.
 ## Separation from the coding chat
 
 `src-agent/src/room/` is its own module and reads its registry from
-`src-misc/room`. The coding chat does not drive it. The only code outside
+`src-misc/ultra/presets/security`. The coding chat does not drive it. The only code outside
 `room/` that touches it is the `koma room` CLI (`room/cli.rs`), daemon startup in
 `main.rs`, the SDK room methods (`app/runtime/sdk/room`), and the read-only
 `secure_shelf` tool. The room runs as
@@ -27,8 +27,8 @@ test pins the two to the same values. The room's database is
 
 ## Avatars, roles and lanes
 
-`src-misc/room/avatars.toml` lists who is in the room; each avatar points at a
-role under `src-misc/room/roles/<role>/` (`role.toml`, `prompt.md`,
+`src-misc/ultra/presets/security/avatars.toml` lists who is in the room; each avatar points at a
+role under `src-misc/ultra/presets/security/roles/<role>/` (`role.toml`, `prompt.md`,
 `tools.toml`). Roles: chief, clerk, red, re, reviewer, reporter, researcher,
 builder, blue. The chief and the clerk are single; specialist roles may have
 several avatars (`red-web`, `red-api`).
@@ -48,7 +48,7 @@ the Chief in short turns, and a work lane that runs one assignment. The actor
 channel.
 
 The registry (`room/registry`) has three layers, lowest first: files embedded
-from `src-misc/room` (always valid), a template directory
+from `src-misc/ultra/presets/security` (always valid), a template directory
 `<koma data dir>/room/`, and a per-session overlay `<session dir>/room/`. A
 broken overlay file is skipped with a warning and the embedded version stays in
 force. A turn keeps the snapshot it started with, so a reload never changes a

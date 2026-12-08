@@ -4,7 +4,7 @@ fn main() {
     embed_git_sha();
     embed_build_epoch();
     println!("cargo:rerun-if-changed=../src-misc/help");
-    println!("cargo:rerun-if-changed=../src-misc/room");
+    println!("cargo:rerun-if-changed=../src-misc/ultra");
     prepare_terminal();
     embed_windows_resource();
 

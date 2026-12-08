@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
+use super::preset::PresetMeta;
 use super::template::TemplateError;
 
 /// Shelf tools a role may be granted. A role file can only list names from here.
@@ -209,6 +210,11 @@ pub struct Registry {
     pub avatars: BTreeMap<String, Avatar>,
     pub prompts: BTreeMap<String, String>,
     pub skills: BTreeMap<String, Skill>,
+    /// The preset manifest this registry was built from.
+    pub preset: PresetMeta,
+    /// Avatar ids in display order: the manifest lineup first. Not yet used by
+    /// the iteration helpers below, which still go by id (see M3).
+    pub order: Vec<String>,
 }
 
 impl Registry {

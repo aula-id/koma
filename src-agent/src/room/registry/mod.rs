@@ -1,7 +1,7 @@
 //! Hot-reloadable registry of the room's prompts, tool definitions, role files
 //! and skills.
 //!
-//! Three layers, lowest first: the files embedded from `src-misc/room` (always
+//! Three layers, lowest first: the files embedded from `src-misc/ultra/presets/<preset>` (always
 //! valid, the fallback), an optional template directory (`<koma data dir>/room/`)
 //! read once when the handle is built, and an optional per-session overlay
 //! directory (`<session dir>/room/`). Template and overlay use the same file
@@ -15,6 +15,7 @@
 
 mod load;
 mod model;
+mod preset;
 mod source;
 mod template;
 mod watch;
@@ -79,7 +80,7 @@ pub fn layer_revision(tree: &Tree) -> String {
 /// Template warnings start with [`TEMPLATE_WARNING_PREFIX`]. Nothing is read
 /// from disk and no handle is touched.
 pub(crate) fn validate_layers(template: &Tree, session: Option<&Tree>) -> (Registry, Vec<String>) {
-    let base = match load::build_base(&source::embedded_tree()) {
+    let base = match load::build_base(source::SECURITY_PRESET, &source::embedded_tree(source::SECURITY_PRESET)) {
         Ok(base) => base,
         Err(e) => return (Registry::default(), vec![e]),
     };
@@ -150,7 +151,7 @@ impl RegistryHandle {
     /// A registry made of the embedded files only. Fails only if the embedded
     /// files are invalid, which the unit tests rule out.
     pub fn embedded() -> Result<Self, String> {
-        let base = load::build_base(&source::embedded_tree())?;
+        let base = load::build_base(source::SECURITY_PRESET, &source::embedded_tree(source::SECURITY_PRESET))?;
         Ok(Self {
             current: RwLock::new(Arc::new(base.clone())),
             base,
