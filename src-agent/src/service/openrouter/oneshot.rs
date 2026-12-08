@@ -118,6 +118,13 @@ impl OpenRouterClient {
         provider: &str,
         messages: Vec<ChatMessage>,
     ) -> Result<String> {
+        // "ClaudeAI (Plan)": a one-shot claude CLI child (compaction and other
+        // explicit callers; background roles skip Plan before reaching here).
+        if conn.api_type == ApiType::ClaudeSub {
+            return crate::service::claude_sub::oneshot::complete(model, "", &messages, false)
+                .await
+                .map_err(|e| anyhow!(e));
+        }
         let (bearer, acct) =
             crate::service::oauth::manager::fresh_key(conn.oauth_uuid, conn.api_key).await;
         let effective_account = if !acct.is_empty() {
@@ -248,6 +255,12 @@ impl OpenRouterClient {
         messages: Vec<ChatMessage>,
         json_mode: bool,
     ) -> Result<String> {
+        // "ClaudeAI (Plan)": a one-shot claude CLI child.
+        if conn.api_type == ApiType::ClaudeSub {
+            return crate::service::claude_sub::oneshot::complete(model, "", &messages, json_mode)
+                .await
+                .map_err(|e| anyhow!(e));
+        }
         let (bearer, acct) =
             crate::service::oauth::manager::fresh_key(conn.oauth_uuid, conn.api_key).await;
         let effective_account = if !acct.is_empty() {
@@ -381,6 +394,15 @@ impl OpenRouterClient {
         messages: Vec<ChatMessage>,
         max_tokens: u32,
     ) -> Result<ClassifierReply> {
+        // "ClaudeAI (Plan)": the Safeguard/TAC classifier may use a one-shot claude
+        // CLI child with the verdict JSON schema (structured output). The advisory
+        // prompt classifier skips Plan before reaching here (review #14).
+        if conn.api_type == ApiType::ClaudeSub {
+            return crate::service::claude_sub::oneshot::classify(model, &messages)
+                .await
+                .map(ClassifierReply::text)
+                .map_err(|e| anyhow!(e));
+        }
         let (bearer, acct) =
             crate::service::oauth::manager::fresh_key(conn.oauth_uuid, conn.api_key).await;
         let effective_account = if !acct.is_empty() {

@@ -108,7 +108,13 @@ pub fn draw(
                     Span::styled("█", Style::default().fg(palette.accent)),
                 ]),
             );
-            let ids = candidate_model_ids(state.provider, &state.query, cache, cache_endpoint);
+            let ids = candidate_model_ids(
+                state.provider,
+                state.plan,
+                &state.query,
+                cache,
+                cache_endpoint,
+            );
             if catalogue_failed {
                 put_line(
                     frame,
@@ -140,6 +146,18 @@ fn draw_login(frame: &mut Frame, flow: &OAuthFlowState, palette: &Palette, area:
         // No idle "connections list" in the wizard — Idle falls back to the picker.
         OAuthFlowState::Idle => draw_picker(frame, 0, palette, area),
         OAuthFlowState::Pick(cursor) => draw_picker(frame, *cursor, palette, area),
+        OAuthFlowState::Detecting => draw_message(
+            frame,
+            palette,
+            area,
+            &format!(
+                "{} {} · checking the claude CLI…",
+                SPINNER[0],
+                crate::service::claude_sub::PROVIDER_NAME
+            ),
+            None,
+            false,
+        ),
         OAuthFlowState::Starting { provider } => draw_message(
             frame,
             palette,

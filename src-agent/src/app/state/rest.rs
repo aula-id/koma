@@ -237,6 +237,11 @@ pub struct AppStateRest {
     /// `models_cache` + `models_cache_endpoint`). Drained in `run_loop` independently
     /// of streaming, mirroring `endpoints_rx`. `None` when nothing is in flight.
     pub warm_rx: Option<tokio::sync::mpsc::UnboundedReceiver<WarmEvent>>,
+    /// "ClaudeAI (Plan)" usage readout watch, subscribed once the Plan registry
+    /// exists. Folds limits that arrive between rounds (a `rate_limit_event`
+    /// after a tool round detached) into every Plan session's `plan_limits`.
+    pub plan_limits_rx:
+        Option<tokio::sync::watch::Receiver<Option<crate::service::claude_sub::PlanLimits>>>,
     /// Lifetime OA-detail lane: never replaced by catalogue/awareness warming.
     pub oa_detail_tx: tokio::sync::mpsc::UnboundedSender<WarmEvent>,
     pub oa_detail_rx: Option<tokio::sync::mpsc::UnboundedReceiver<WarmEvent>>,
@@ -592,6 +597,7 @@ impl AppStateRest {
             launch_dir: std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")),
             endpoints_rx: None,
             warm_rx: None,
+            plan_limits_rx: None,
             oa_detail_tx,
             oa_detail_rx: Some(oa_detail_rx),
             oa_detail_pending: Vec::new(),

@@ -110,6 +110,7 @@ pub fn session_snapshot(
         cost: rt.cost,
         tokens_cached: rt.tokens_cached,
         context_usage: rt.context_usage,
+        plan_limits: rt.plan_limits.clone(),
         waiting: rt.waiting,
         awaiting_approval,
         approval_reason,

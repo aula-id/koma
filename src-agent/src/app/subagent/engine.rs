@@ -377,6 +377,22 @@ pub async fn run_agent_loop(
     // merely because the parent later approves its plan. A fresh task is needed.
     let mut plan_only = started_in_plan;
     let mut step: usize = 0;
+    // "ClaudeAI (Plan)": this run gets its own claude child (scope `sub:<id>`, no
+    // session persistence). The guard holds one of the daemon's sub-agent slots
+    // for the whole run and closes the child on EVERY exit (done, error, step
+    // cap, abort/kill drops this future).
+    let plan_run = if crate::service::claude_sub::is_plan(resolved.api_type) {
+        let permit = crate::service::claude_sub::subagent_permit().await;
+        Some(PlanRun {
+            scope: crate::service::claude_sub::subagent_scope(&format!(
+                "{agent_id}-{}",
+                crate::model::app_config::new_uuid()
+            )),
+            _permit: permit,
+        })
+    } else {
+        None
+    };
     loop {
         // Injection drain (turn-boundary steering): fold any messages pushed onto
         // this sub-agent's injection channel since the last turn into the isolated
@@ -414,9 +430,17 @@ pub async fn run_agent_loop(
             .filter(|definition| advertised_tools.contains(&definition.function.name))
             .cloned()
             .collect();
+        let plan_ctx = plan_run.as_ref().map(|run| crate::service::claude_sub::PlanCtx {
+            scope: run.scope.clone(),
+            chain: convo.plan_chain(),
+            cwd: Some(ctx.workspace.clone()),
+            session_dir: None,
+            ..Default::default()
+        });
         let outcome = stream_step(
             &client,
             &resolved,
+            plan_ctx,
             delegated_history(&convo, plan_only),
             &advertised_tools,
             &advertised_mcp,
@@ -705,6 +729,19 @@ struct StreamLimits {
     context_window: Option<u64>,
 }
 
+/// A sub-agent run on "ClaudeAI (Plan)": its child scope plus a sub-agent slot.
+/// Dropping it (any exit of the loop, or the task being aborted) closes the child.
+struct PlanRun {
+    scope: String,
+    _permit: Option<tokio::sync::OwnedSemaphorePermit>,
+}
+
+impl Drop for PlanRun {
+    fn drop(&mut self) {
+        crate::service::claude_sub::close(&self.scope);
+    }
+}
+
 /// Stream a single model reply and drain its events into a [`StreamOutcome`].
 ///
 /// Opens a fresh inner [`StreamEvent`] channel, dispatches
@@ -713,9 +750,11 @@ struct StreamLimits {
 /// [`AgentEvent::Token`]), `ToolCalls` are collected, `Error` is captured, and
 /// `Reasoning` deltas accumulate into a parallel buffer committed onto the
 /// assistant message (so the viewer renders the thinking). `Usage` is accounting.
+#[allow(clippy::too_many_arguments)]
 async fn stream_step(
     client: &Arc<OpenRouterClient>,
     resolved: &Resolved,
+    plan: Option<crate::service::claude_sub::PlanCtx>,
     history: Vec<crate::dto::chat::ChatMessage>,
     tools: &[String],
     mcp_tools: &[crate::dto::openrouter::ToolDef],
@@ -765,6 +804,17 @@ async fn stream_step(
             oauth_uuid: &oauth_uuid,
             install_id: &install_id,
         };
+        // "ClaudeAI (Plan)": the run's own claude child; the next step delivers
+        // this step's tool results to its parked MCP calls.
+        if let Some(plan) = plan {
+            let _ = c
+                .stream_complete_plan(
+                    conn, plan, &model_id, &effort, history, &advertise, &mcp_tools, None,
+                    inner_tx,
+                )
+                .await;
+            return;
+        }
         // Sub-agents advertise their own allow-list PLUS any connected MCP tools,
         // inherited automatically from the shared manager (see `spawn_subagent`) —
         // exactly like the main agent's advertise fold (run.rs:447-456).
@@ -831,7 +881,9 @@ async fn stream_step(
             | StreamEvent::HarnessVerdict { .. }
             | StreamEvent::EndpointsLoaded { .. }
             | StreamEvent::EndpointsError { .. }
-            | StreamEvent::Retrying { .. } => {}
+            | StreamEvent::Retrying { .. }
+            // Plan usage windows are session telemetry; a sub-agent does not show them.
+            | StreamEvent::PlanLimits(_) => {}
         }
     }
     // The sender task has nothing left to emit; await it so it's fully joined

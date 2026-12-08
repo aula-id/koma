@@ -33,13 +33,29 @@ impl SessionRuntime {
     }
 
     /// Terminal transition, idempotent; synthetic work has no active record.
+    ///
+    /// Every turn-ending path goes through here (final answer, stream error,
+    /// deny-all, step limit, an intercept that stops the turn, interrupt, close),
+    /// so this is also where a "ClaudeAI (Plan)" child still parked on tool calls
+    /// koma will never answer is released (review #15). A no-op for every other
+    /// provider (no child for the scope).
     pub fn complete_turn(&mut self, state: crate::ipc::proto::turn::TurnState, error: Option<String>) {
         debug_assert!(state != crate::ipc::proto::turn::TurnState::Running);
         if let Some(mut turn) = self.active_turn.take() {
             turn.state = state;
             turn.error = error;
             self.last_turn = Some(turn);
+            if let Some(scope) = self.plan_scope() {
+                crate::service::claude_sub::end_turn(&scope);
+            }
         }
+    }
+
+    /// The "ClaudeAI (Plan)" child registry scope of this session (`sess:<id>`).
+    pub fn plan_scope(&self) -> Option<String> {
+        self.session
+            .as_ref()
+            .map(|s| crate::service::claude_sub::session_scope(&s.id))
     }
 
     /// The next risky call a running sub-agent has parked on this session's
@@ -236,6 +252,11 @@ impl SessionRuntime {
             return;
         }
         self.complete_turn(crate::ipc::proto::turn::TurnState::Interrupted, None);
+        // "ClaudeAI (Plan)": kill this session's claude child and forget its scope
+        // (the on-disk cursor stays, so reopening the session resumes).
+        if let Some(scope) = self.plan_scope() {
+            crate::service::claude_sub::close(&scope);
+        }
         // In-flight stream task: abort + drop the receiver so late events vanish.
         if let Some(h) = self.current_task.take() {
             h.abort();
@@ -292,6 +313,22 @@ impl SessionRuntime {
     /// and only THIS session's counters are touched. The rest-GLOBAL compaction
     /// cleanup + status line stay with the caller (`actions::chat::handle_interrupt`).
     pub fn interrupt(&mut self) {
+        // "ClaudeAI (Plan)": a turn in flight (streaming, or parked on a tool
+        // round where no stream future is alive) kills the claude child; parked
+        // tool calls fail and the next turn resumes with a "cancelled" note. An
+        // idle session keeps its warm child.
+        let in_flight = self.waiting
+            || self.current_task.is_some()
+            || self.active_turn.is_some()
+            || self.awaiting_approval
+            || self.awaiting_classify
+            || self.awaiting_tool_tasks
+            || !self.pending_tool_calls.is_empty();
+        if in_flight {
+            if let Some(scope) = self.plan_scope() {
+                crate::service::claude_sub::interrupt(&scope);
+            }
+        }
         self.complete_turn(crate::ipc::proto::turn::TurnState::Interrupted, None);
         // Sharing stays on. The generation bump cancels the in-flight click
         // on the GUI worker; the square stop control is what turns sharing off.

@@ -22,6 +22,7 @@ import { FolderGuide } from "./dirs.tsx"
 import { PALETTE_VISIBLE, commandSuggestions, fitRow, labelColumn, padLabel, paletteRows, paletteTarget, paletteWindowRows, paletteWindow, type PaletteMove } from "./palette.ts"
 import { forwardKey } from "./keys.ts"
 import {
+  planReadout,
   showImagePath,
   type Attachment,
   type ChatMessage,
@@ -2233,10 +2234,11 @@ export function fitHeader(version: string, latest: string | null | undefined, mo
  * the token counts, then the cost; the context share goes last.
  */
 export function fitReadout(parts: { context: string; input: string; cache: string; output: string; cost: string }, room: number): string {
+  const cost = parts.cost ? ` ${parts.cost}` : ""
   const tries = [
-    `${parts.context} ${parts.input}${parts.cache} ${parts.output} ${parts.cost}`,
-    `${parts.context} ${parts.input} ${parts.output} ${parts.cost}`,
-    `${parts.context} ${parts.cost}`,
+    `${parts.context} ${parts.input}${parts.cache} ${parts.output}${cost}`,
+    `${parts.context} ${parts.input} ${parts.output}${cost}`,
+    `${parts.context}${cost}`,
     parts.context,
   ]
   return tries.find((text) => cellWidth(text) <= room) ?? ""
@@ -3538,17 +3540,24 @@ function useWorkElapsed(anchor: number | null, running: boolean): number | null 
   return base.current + (Date.now() - started.current)
 }
 
-function usageParts(session: SessionSnap): { context: string; input: string; cache: string; output: string; cost: string } | null {
+/**
+ * The usage readout parts. A ClaudeAI (Plan) session carries `plan_limits`: its cost slot
+ * shows the plan windows (`5h 12% · week 62%`) instead of dollars, and is empty while no
+ * window is known. Every other session shows `$cost` as before.
+ */
+export function usageParts(session: SessionSnap, nowSec: number = Date.now() / 1000): { context: string; input: string; cache: string; output: string; cost: string } | null {
   const usage: ContextUsage | null = session.context_usage
   const input = usage ? usage.prompt_tokens : session.tokens_in
-  if (!usage && input === 0 && session.tokens_out === 0 && session.cost === 0) return null
+  const plan = session.plan_limits ? planReadout(session.plan_limits, nowSec) : null
+  if (!usage && input === 0 && session.tokens_out === 0 && session.cost === 0 && !plan) return null
   const context =
     usage && usage.effective_window > 0
       ? `${usage.estimated ? "~" : ""}${Math.round((usage.prompt_tokens / usage.effective_window) * 100)}%`
       : "—%"
   const cached = usage?.cached_tokens ?? session.tokens_cached
   const cache = cached > 0 || usage?.cached_tokens != null ? `[${fmtCount(cached)}]` : ""
-  return { context, input: `↑${fmtCount(input)}`, cache, output: `↓${fmtCount(session.tokens_out)}`, cost: `$${session.cost.toFixed(4)}` }
+  const cost = plan == null ? `$${session.cost.toFixed(4)}` : plan
+  return { context, input: `↑${fmtCount(input)}`, cache, output: `↓${fmtCount(session.tokens_out)}`, cost }
 }
 
 /**

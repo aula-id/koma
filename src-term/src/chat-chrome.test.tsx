@@ -3,7 +3,7 @@ import { act, useMemo, useState } from "react"
 import { SyntaxStyle } from "@opentui/core"
 import { useRenderer } from "@opentui/react"
 import { testRender } from "@opentui/react/test-utils"
-import { Chat, chipLayout, fitHeader, fitReadout, fitTip, shortModel, steerHeader, steerLine, steerRows, STEER_ROWS, tipReveal, TRANSCRIPT_MIN } from "./chat.tsx"
+import { Chat, chipLayout, fitHeader, fitReadout, fitTip, shortModel, steerHeader, steerLine, steerRows, STEER_ROWS, tipReveal, TRANSCRIPT_MIN, usageParts } from "./chat.tsx"
 import { fold, type ChatMessage, type Snapshot } from "./protocol.ts"
 import { themeFor } from "./theme.ts"
 
@@ -264,6 +264,49 @@ test("fitReadout drops cache, then tokens, then cost", () => {
   expect(fitReadout(parts, 15)).toBe("~62% $1.2345")
   expect(fitReadout(parts, 6)).toBe("~62%")
   expect(fitReadout(parts, 3)).toBe("")
+})
+
+test("fitReadout with an empty cost slot leaves no trailing space", () => {
+  const parts = { context: "62%", input: "↑1K", cache: "", output: "↓2K", cost: "" }
+  expect(fitReadout(parts, 100)).toBe("62% ↑1K ↓2K")
+  expect(fitReadout(parts, 4)).toBe("62%")
+})
+
+const FUTURE = 4_000_000_000
+const planWindows = (kinds: [string, number][]) => ({ windows: kinds.map(([kind, pct]) => ({ kind, pct, resets_at: FUTURE, status: "allowed" })), overage: false })
+
+test("a Plan session shows its limit windows in the cost slot; others keep dollars", () => {
+  const base = snapOf({ ...wide, working: false, waiting: false }).sessions[0]!
+  expect(usageParts(base)!.cost).toBe("$1.2345")
+  const both = { ...base, plan_limits: planWindows([["seven_day", 62], ["five_hour", 12]]) }
+  expect(usageParts(both)!.cost).toBe("5h 12% · week 62%")
+  const week = { ...base, plan_limits: planWindows([["seven_day", 62]]) }
+  expect(usageParts(week)!.cost).toBe("week 62%")
+  // An expired window drops; nothing known shows no cost at all.
+  const expired = { ...base, plan_limits: { windows: [{ kind: "five_hour", pct: 99, resets_at: 10, status: "allowed" }], overage: false } }
+  expect(usageParts(expired)!.cost).toBe("")
+  // A fresh Plan session with no usage yet still shows the readout.
+  const fresh = snapOf({ plan_limits: planWindows([["seven_day", 5]]) }).sessions[0]!
+  expect(usageParts(fresh)!.cost).toBe("week 5%")
+  expect(usageParts(snapOf().sessions[0]!)).toBeNull()
+})
+
+for (const [kinds, text] of [[[["five_hour", 12], ["seven_day", 62]], "5h 12% · week 62%"], [[["seven_day", 62]], "week 62%"]] as [[string, number][], string][]) test(`the status row shows the plan readout: ${text}`, async () => {
+  const m = await mount(snapOf({ ...wide, working: false, waiting: false, plan_limits: planWindows(kinds) }), 100, 24)
+  try {
+    const rows = m.rows()
+    expect(rows.some((row) => row.includes(text))).toBe(true)
+    expect(rows.some((row) => row.includes("$1.2345"))).toBe(false)
+  } finally { await m.done() }
+})
+
+test("a non-Plan session shows no plan readout", async () => {
+  const m = await mount(snapOf({ ...wide, working: false, waiting: false }), 100, 24)
+  try {
+    const rows = m.rows()
+    expect(rows.some((row) => row.includes("$1.2345"))).toBe(true)
+    expect(rows.some((row) => /week \d+%|5h \d+%/.test(row))).toBe(false)
+  } finally { await m.done() }
 })
 
 const LONG_NAME = "Refactor the authentication middleware and add integration tests for refresh tokens"

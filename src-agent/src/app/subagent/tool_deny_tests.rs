@@ -85,7 +85,7 @@ fn final_reply() -> String {
     ])
 }
 
-fn tool_ctx() -> crate::tool::ToolCtx {
+pub(super) fn tool_ctx() -> crate::tool::ToolCtx {
     crate::tool::ToolCtx {
         plan_read_only: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         workspace: std::env::temp_dir(),

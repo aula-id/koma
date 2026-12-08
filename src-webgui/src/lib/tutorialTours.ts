@@ -293,7 +293,8 @@ function stepComplete(completion: WorkflowStep['completion']): boolean {
   if (completion === 'manual') return true
   if (completion === 'model-added') return st.config.models.length > initialCounts.models
   if (completion === 'provider-added') return st.config.providers.length > initialCounts.providers
-  if (completion === 'account-connected') return st.oauth.conns.length > initialCounts.accounts
+  // ClaudeAI (Plan) connects by adding a keyless provider, not an OAuth account.
+  if (completion === 'account-connected') return st.oauth.conns.length > initialCounts.accounts || st.config.providers.length > initialCounts.providers
   if (completion === 'file-opened') return st.ui.tabs.some(t => t.id === st.ui.activeTabId && t.kind === 'codingFile')
   if (completion === 'file-saved') return [...dirtyDuringGuide].some(([key, fingerprint]) => { const f = st.coding.files[key]; return f && f.fingerprint !== fingerprint && !f.dirty && !f.saving && !f.error && !f.conflict })
   return terminalSelected
@@ -411,7 +412,7 @@ function buildTour(id: TourId): BuiltTour | null {
             targets: ['[data-tour="oauth-picker"]', '[data-tour="connector-add-oauth"]'],
             title: 'Choose a provider',
             description:
-              'Pick Codex, Claude, koma.run, etc. Browser sign-in — koma never sees your password. Finish login, then Next.',
+              'Pick Codex, ClaudeAI (Credit), koma.run, etc. Browser sign-in — koma never sees your password. ClaudeAI (Plan) (experimental) instead uses your own signed-in claude CLI. Finish login, then Next.',
             side: 'left',
             onNext: async () => {
               // Back to list for the model step.

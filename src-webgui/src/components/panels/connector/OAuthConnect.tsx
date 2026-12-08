@@ -88,7 +88,9 @@ function Picker({
                       ? 'paste token'
                       : p.kind === 'callback'
                         ? 'browser callback'
-                        : 'browser'}
+                        : p.kind === 'detect'
+                          ? 'claude CLI'
+                          : 'browser'}
                 </span>
               </button>
             ))}

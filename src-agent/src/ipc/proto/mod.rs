@@ -1432,7 +1432,8 @@ pub enum DaemonEvent {
     /// `phase` ∈ `"idle"` | `"starting"` | `"waiting_url"` | `"waiting_code"` | `"paste"` |
     /// `"success"` | `"failed"`. `url` is the Codex authorization URL (`waiting_url`);
     /// `user_code` + `verification_url` are the Kilo Code device fields (`waiting_code`);
-    /// `error` is the failure reason (`failed`). `conns` is the CURRENT persisted
+    /// `error` is the failure reason (`failed`); on `success` it may carry a one-line
+    /// informational note (the "ClaudeAI (Plan)" first-use note). `conns` is the CURRENT persisted
     /// connection list (TOKENLESS [`OAuthConnWire`] — never an access/refresh/id token) and
     /// `providers` the available-provider catalogue ([`OAuthProviderWire`]); both are
     /// (re)built from the live config + the registry on every push so the webview store

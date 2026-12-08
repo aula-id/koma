@@ -57,6 +57,8 @@ export interface SessionSnap {
   tokens_cached: number
   cost: number
   context_usage: ContextUsage | null
+  /** ClaudeAI (Plan) limit windows. Absent or null on every other provider. */
+  plan_limits?: PlanLimits | null
   sdlc_phase: string | null
   sdlc_branch: string | null
   /** Client-only. Changes when history is replaced rather than appended (rewind, compaction, clear). */
@@ -96,6 +98,21 @@ export interface ContextUsage {
   estimated: boolean
   cached_tokens: number | null
   drss_active: boolean
+}
+
+/** One plan limit window: `five_hour`, `seven_day`, or another CLI key. */
+export interface PlanWindow {
+  kind: string
+  pct: number
+  /** Unix seconds; 0 when unknown. */
+  resets_at: number
+  status: string
+}
+
+/** The ClaudeAI (Plan) readout. Only the windows the claude CLI reported are present. */
+export interface PlanLimits {
+  windows: PlanWindow[]
+  overage: boolean
 }
 
 export interface GlobalSnap {
@@ -713,6 +730,8 @@ function applySessionPatch(snap: Snapshot, body: Record<string, unknown>): Snaps
     next.plan_todos = keepEmpty(s.plan_todos, normalizePlan(body.plan_todos))
     next.sdlc_phase = stringOrNull(body.sdlc_phase)
     next.sdlc_branch = stringOrNull(body.sdlc_branch)
+    const limits = normalizePlanLimits(body.plan_limits)
+    next.plan_limits = samePlanLimits(s.plan_limits ?? null, limits) ? s.plan_limits ?? null : limits
     const bodies = new Map<number, Record<string, unknown>>()
     for (const row of Array.isArray(body.subagent_bodies) ? body.subagent_bodies : []) {
       const rec = asRecord(row)
@@ -829,6 +848,7 @@ function normalizeSession(raw: unknown): SessionSnap {
     tokens_cached: numberOr(body.tokens_cached, 0),
     cost: numberOr(body.cost, 0),
     context_usage: normalizeUsage(body.context_usage),
+    plan_limits: normalizePlanLimits(body.plan_limits),
     sdlc_phase: stringOrNull(body.sdlc_phase),
     sdlc_branch: stringOrNull(body.sdlc_branch),
     history_rev: 0,
@@ -855,6 +875,45 @@ function normalizeUsage(raw: unknown): ContextUsage | null {
     cached_tokens: body.cached_tokens == null ? null : numberOr(body.cached_tokens, 0),
     drss_active: Boolean(body.drss_active),
   }
+}
+
+function normalizePlanLimits(raw: unknown): PlanLimits | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+  const body = raw as Record<string, unknown>
+  const windows: PlanWindow[] = []
+  for (const row of Array.isArray(body.windows) ? body.windows : []) {
+    const rec = asRecord(row)
+    const kind = String(rec.kind ?? "")
+    if (!kind) continue
+    windows.push({
+      kind,
+      pct: Math.max(0, Math.min(100, Math.round(numberOr(rec.pct, 0)))),
+      resets_at: numberOr(rec.resets_at, 0),
+      status: String(rec.status ?? ""),
+    })
+  }
+  return { windows, overage: Boolean(body.overage) }
+}
+
+function samePlanLimits(a: PlanLimits | null, b: PlanLimits | null): boolean {
+  if (a === b) return true
+  if (!a || !b || a.overage !== b.overage || a.windows.length !== b.windows.length) return false
+  return a.windows.every((w, i) => {
+    const o = b.windows[i]
+    return !!o && w.kind === o.kind && w.pct === o.pct && w.resets_at === o.resets_at && w.status === o.status
+  })
+}
+
+const PLAN_ORDER: Record<string, number> = { five_hour: 0, seven_day: 1 }
+
+/** `5h 12% · week 62%`: present windows only, 5h first, expired ones (past `resets_at`) dropped. */
+export function planReadout(limits: PlanLimits | null | undefined, nowSec: number = Date.now() / 1000): string {
+  if (!limits) return ""
+  return limits.windows
+    .filter((w) => w.resets_at === 0 || w.resets_at > nowSec)
+    .sort((a, b) => (PLAN_ORDER[a.kind] ?? 2) - (PLAN_ORDER[b.kind] ?? 2))
+    .map((w) => `${w.kind === "five_hour" ? "5h" : w.kind === "seven_day" ? "week" : w.kind} ${w.pct}%`)
+    .join(" · ")
 }
 
 /** Restart when Hello names a different build. A missing Hello is not a mismatch. */

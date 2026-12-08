@@ -1166,6 +1166,26 @@ pub(crate) fn extension_active_in_session(state: &AppState, ext_id: &str, idx: u
         .any(|e| e.id == ext_id && e.active_in(selected))
 }
 
+/// `models.invoke` refusal for any role resolved to "ClaudeAI (Plan)". Only the
+/// Safeguard/TAC classifier (and koma's own compaction) may run a Plan one-shot;
+/// an extension never spends the user's plan quota on cold claude CLI spawns,
+/// whatever role it asks for.
+pub(crate) fn plan_role_refusal(
+    role: ModelRole,
+    api_type: crate::model::app_config::ApiType,
+) -> Option<String> {
+    crate::service::claude_sub::is_plan(api_type).then(|| {
+        let role = match role {
+            ModelRole::Main => "main",
+            _ => "this role",
+        };
+        format!(
+            "ClaudeAI (Plan) does not serve extension model calls ({role}); set a \
+             different model for this role"
+        )
+    })
+}
+
 /// `models.invoke { role?, system?, prompt, format? }` → a ONE-SHOT completion
 /// against the resolved model for `role` (default `"main"`), run OFF the event
 /// loop.
@@ -1264,6 +1284,13 @@ fn broker_models_invoke(
                 return;
             }
         };
+    // "ClaudeAI (Plan)" serves no extension model calls (review #14): any role
+    // resolved to a Plan route is refused rather than spending the user's plan
+    // quota on a cold claude CLI one-shot.
+    if let Some(msg) = plan_role_refusal(role, route.api_type) {
+        let _ = reply.send(json!({ "error": msg }));
+        return;
+    }
     if !route.is_routable() {
         let _ = reply.send(json!({
             "error": format!("role {role_str} route is not dispatchable (Anthropic-compatible not wired)")

@@ -94,8 +94,13 @@ impl Resolved {
     /// `!r.api_key.is_empty()` gate: identical for every other wire type, it only
     /// flips koma-free from "no route" to "usable" so a keyless free-tier user
     /// reaches Chat instead of being re-onboarded.
+    ///
+    /// A [`ApiType::ClaudeSub`] ("ClaudeAI (Plan)") route is keyless too: the user's
+    /// own claude CLI owns its login, so it is usable with an empty key. Without this,
+    /// `main_fallback_reason` would silently downgrade a Plan Main to koma-free.
     pub fn is_usable(&self) -> bool {
-        !self.api_key.trim().is_empty() || matches!(self.api_type, ApiType::KomaFree)
+        !self.api_key.trim().is_empty()
+            || matches!(self.api_type, ApiType::KomaFree | ApiType::ClaudeSub)
     }
 }
 
@@ -715,6 +720,21 @@ fn koma_free_dispatch_route(config: &AppConfig, settings: &Settings, role: Model
         oauth_uuid: String::new(),
         install_id,
     }
+}
+
+/// [`resolve_role_dispatch`] for a BACKGROUND role (awareness summaries, the SDLC
+/// historian, skill re-rank, prompt classifiers): routable routes only, and never
+/// "ClaudeAI (Plan)". Each background call on Plan would cold-spawn the claude CLI
+/// and spend the user's plan quota, so those roles are skipped, not re-routed
+/// (review #14). Only the Safeguard/TAC classifier may use a Plan one-shot, and it
+/// resolves its route itself (`harness.rs`). New background callers use this.
+pub fn resolve_background_role(
+    config: &AppConfig,
+    settings: &Settings,
+    role: ModelRole,
+) -> Option<Resolved> {
+    resolve_role_dispatch(config, settings, role)
+        .filter(|r| r.is_routable() && !crate::service::claude_sub::is_plan(r.api_type))
 }
 
 /// Dispatch default is Apple only for unowned roles. Explicit broken routes fail.

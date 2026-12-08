@@ -59,6 +59,12 @@ pub enum OAuthEvent {
     },
     /// The flow completed: a ready-to-persist connection.
     Success { conn: OAuthConn },
+    /// "ClaudeAI (Plan)" detect passed (claude CLI found, new enough, signed in to
+    /// a claude.ai plan). Not an OAuth token: the drain ensures the KEYLESS Plan
+    /// provider conn (`claude_sub::ensure_provider`). Carries no credentials.
+    PlanReady {
+        detected: crate::service::claude_sub::detect::Detected,
+    },
     /// The flow failed at any stage; `error` is a human-readable reason.
     Failed { error: String },
 }

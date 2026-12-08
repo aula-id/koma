@@ -36,6 +36,10 @@ fn wait_port(p: crate::model::app_config::OAuthProvider) -> Option<u16> {
 /// `"codex (foo@bar.com)"` → `"foo@bar.com"`. Falls back to the whole label if it
 /// doesn't match that shape.
 fn account_of(label: &str) -> &str {
+    // `"ClaudeAI (Credit) · <ident>"` (the relabelled claude.ai conn).
+    if let Some((_, ident)) = label.split_once(" · ") {
+        return ident;
+    }
     match label.find('(') {
         Some(start) => {
             let inner = &label[start + 1..];
@@ -69,6 +73,18 @@ pub(crate) fn draw_oauth_page(
                 false,
             )
         }
+        OAuthFlowState::Detecting => draw_message(
+            frame,
+            palette,
+            area,
+            &format!(
+                "{} {} · checking the claude CLI…",
+                SPINNER[0],
+                crate::service::claude_sub::PROVIDER_NAME
+            ),
+            None,
+            false,
+        ),
         OAuthFlowState::Pick(cursor) => draw_picker(frame, *cursor, palette, area),
         OAuthFlowState::CodexWait {
             provider,
@@ -201,16 +217,8 @@ fn draw_list(frame: &mut Frame, st: &SettingsState, palette: &Palette, area: Rec
 
 /// Provider picker overlay: an inline 3-option list, cursor-highlighted.
 fn draw_picker(frame: &mut Frame, cursor: usize, palette: &Palette, area: Rect) {
-    const OPTIONS: [&str; 8] = [
-        "Codex",
-        "Kilo Code",
-        "koma.run",
-        "xAI",
-        "Claude",
-        "Command Code",
-        "Codex (paste token)",
-        "Command Code (paste key)",
-    ];
+    const OPTIONS: [&str; crate::app::mode::settings::OAUTH_PICKS.len()] =
+        crate::app::mode::settings::OAUTH_OPTIONS;
     let full_w = area.width as usize;
     crate::view::clear_and_fill(frame, area, palette.bg);
     let lines: Vec<Line> = OPTIONS

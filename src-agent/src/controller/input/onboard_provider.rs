@@ -18,7 +18,7 @@ use super::Action;
 use crate::app::mode::onboard_provider::{
     candidate_model_ids, OnboardProviderState, OnboardProviderStep,
 };
-use crate::app::mode::settings::OAuthFlowState;
+use crate::app::mode::settings::{OAuthFlowState, OAuthPick};
 use crate::app::state::AppStateRest;
 use crate::model::app_config::OAuthProvider;
 
@@ -38,6 +38,10 @@ pub fn handle_onboard_provider(
 /// but Esc on the picker backs out to the chooser (no idle connections list here).
 fn handle_login(s: &mut OnboardProviderState, key: KeyEvent) -> Action {
     match s.oauth_flow.clone() {
+        OAuthFlowState::Detecting => match key.code {
+            KeyCode::Esc => Action::OAuthCancel,
+            _ => Action::None,
+        },
         OAuthFlowState::Starting { .. }
         | OAuthFlowState::CodexWait { .. }
         | OAuthFlowState::KiloWait { .. } => match key.code {
@@ -64,29 +68,18 @@ fn handle_login(s: &mut OnboardProviderState, key: KeyEvent) -> Action {
                 s.pick_down();
                 Action::None
             }
-            KeyCode::Enter => match cursor {
-                0 => Action::OAuthStart(OAuthProvider::Codex),
-                1 => Action::OAuthStart(OAuthProvider::Kilocode),
-                2 => Action::OAuthStart(OAuthProvider::KomaRun),
-                3 => Action::OAuthStart(OAuthProvider::Xai),
-                4 => Action::OAuthStart(OAuthProvider::ClaudeAI),
-                5 => Action::OAuthStart(OAuthProvider::CommandCode),
-                6 => {
+            KeyCode::Enter => match crate::app::mode::settings::oauth_pick(cursor) {
+                Some(OAuthPick::Start(provider)) => Action::OAuthStart(provider),
+                Some(OAuthPick::ClaudeSub) => Action::ClaudeSubConnect,
+                Some(OAuthPick::Paste(provider)) => {
                     s.oauth_flow = OAuthFlowState::CodexPaste {
                         input: String::new(),
-                        provider: OAuthProvider::Codex,
-                    };
-                    Action::None
-                }
-                7 => {
-                    s.oauth_flow = OAuthFlowState::CodexPaste {
-                        input: String::new(),
-                        provider: OAuthProvider::CommandCode,
+                        provider,
                     };
                     Action::None
                 }
                 // Fallback: switch to the paste-token screen (no task).
-                _ => {
+                None => {
                     s.oauth_flow = OAuthFlowState::CodexPaste {
                         input: String::new(),
                         provider: OAuthProvider::Codex,
@@ -99,7 +92,8 @@ fn handle_login(s: &mut OnboardProviderState, key: KeyEvent) -> Action {
         OAuthFlowState::CodexPaste { input, provider } => match key.code {
             // Discard the draft, back to the provider picker (on the paste-token row).
             KeyCode::Esc => {
-                s.oauth_flow = OAuthFlowState::Pick(7);
+                s.oauth_flow =
+                    OAuthFlowState::Pick(crate::app::mode::settings::oauth_paste_row(provider));
                 Action::None
             }
             KeyCode::Enter => {
@@ -144,6 +138,7 @@ fn handle_model_select(
     // the mutating arms below can freely touch `s` and `rest`.
     let ids = candidate_model_ids(
         s.provider,
+        s.plan,
         &s.query,
         rest.models_cache.as_deref().unwrap_or(&[]),
         rest.models_cache_endpoint.as_deref(),
@@ -190,5 +185,72 @@ fn handle_model_select(
             Action::None
         }
         _ => Action::None,
+    }
+}
+
+#[cfg(test)]
+mod picker_tests {
+    use super::*;
+    use crate::app::mode::settings::OAUTH_OPTIONS;
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn row(prefix: &str) -> usize {
+        OAUTH_OPTIONS
+            .iter()
+            .position(|l| l.starts_with(prefix))
+            .unwrap()
+    }
+
+    #[test]
+    fn plan_and_credit_rows_dispatch_their_own_actions() {
+        let mut s = OnboardProviderState::new();
+        s.oauth_flow = OAuthFlowState::Pick(row("ClaudeAI (Plan)"));
+        assert!(matches!(
+            handle_login(&mut s, key(KeyCode::Enter)),
+            Action::ClaudeSubConnect
+        ));
+        s.oauth_flow = OAuthFlowState::Pick(row("ClaudeAI (Credit)"));
+        assert!(matches!(
+            handle_login(&mut s, key(KeyCode::Enter)),
+            Action::OAuthStart(OAuthProvider::ClaudeAI)
+        ));
+        s.oauth_flow = OAuthFlowState::Pick(row("Command Code (paste"));
+        assert!(matches!(handle_login(&mut s, key(KeyCode::Enter)), Action::None));
+        assert!(matches!(
+            s.oauth_flow,
+            OAuthFlowState::CodexPaste {
+                provider: OAuthProvider::CommandCode,
+                ..
+            }
+        ));
+        // Esc on the paste screen lands back on ITS row.
+        handle_login(&mut s, key(KeyCode::Esc));
+        assert_eq!(s.oauth_flow, OAuthFlowState::Pick(row("Command Code (paste")));
+    }
+
+    #[test]
+    fn detecting_only_cancels() {
+        let mut s = OnboardProviderState::new();
+        s.oauth_flow = OAuthFlowState::Detecting;
+        assert!(matches!(
+            handle_login(&mut s, key(KeyCode::Esc)),
+            Action::OAuthCancel
+        ));
+        assert!(matches!(
+            handle_login(&mut s, key(KeyCode::Char('c'))),
+            Action::None
+        ));
+    }
+
+    #[test]
+    fn cursor_clamps_at_the_last_row() {
+        let mut s = OnboardProviderState::new();
+        for _ in 0..20 {
+            s.pick_down();
+        }
+        assert_eq!(s.oauth_flow, OAuthFlowState::Pick(OAUTH_OPTIONS.len() - 1));
     }
 }

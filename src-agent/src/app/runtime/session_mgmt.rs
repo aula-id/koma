@@ -180,8 +180,8 @@ fn warm_session_impl(
     let want_awareness = settings.awareness_enabled;
     let aware_route = client.as_ref().and_then(|_| {
         if want_awareness {
-            resolve_role_dispatch(&config, &settings, ModelRole::Awareness)
-                .filter(|r| r.is_routable())
+            // "ClaudeAI (Plan)" skips background roles (review #14).
+            crate::app::resolve::resolve_background_role(&config, &settings, ModelRole::Awareness)
         } else {
             None
         }
@@ -191,7 +191,8 @@ fn warm_session_impl(
     // no-work case behaves exactly as before (no splash flash).
     if !want_awareness
         || (aware_route.is_none()
-            && resolve_role_dispatch(&config, &settings, ModelRole::Main).is_none())
+            && crate::app::resolve::resolve_background_role(&config, &settings, ModelRole::Main)
+                .is_none())
     {
         return;
     }

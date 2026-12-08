@@ -121,3 +121,29 @@ fn catalogue_error_diagnostic_redacts_bearer_shaped_values() {
     assert!(diagnostic.contains("[redacted]"));
     assert!(!diagnostic.contains(token));
 }
+
+/// A Plan usage change that lands between rounds (no stream attached) reaches every
+/// session already showing a plan readout, and only those.
+#[test]
+fn plan_limits_between_rounds_reach_plan_sessions_only() {
+    use crate::app::state::SessionRuntime;
+    use crate::service::claude_sub::{PlanLimits, PlanWindow};
+    let window = |pct: u8| PlanLimits {
+        windows: vec![PlanWindow { kind: "five_hour".into(), pct, resets_at: 0, status: "allowed".into() }],
+        overage: false,
+    };
+    let mut plan = SessionRuntime::new();
+    plan.plan_limits = Some(window(10));
+    let other = SessionRuntime::new();
+    let mut sessions = vec![plan, other];
+    let (tx, mut rx) = tokio::sync::watch::channel(None::<PlanLimits>);
+    assert!(!apply_plan_limits(&mut sessions, &mut rx), "nothing changed yet");
+    tx.send_replace(Some(window(40)));
+    assert!(apply_plan_limits(&mut sessions, &mut rx));
+    assert_eq!(sessions[0].plan_limits, Some(window(40)));
+    assert_eq!(sessions[1].plan_limits, None, "a non-Plan session gets no readout");
+    // Seen once: no change, no redraw.
+    assert!(!apply_plan_limits(&mut sessions, &mut rx));
+    tx.send_replace(Some(window(40)));
+    assert!(!apply_plan_limits(&mut sessions, &mut rx), "same value is not dirty");
+}

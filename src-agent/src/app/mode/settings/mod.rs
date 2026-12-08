@@ -22,7 +22,9 @@ pub use model_types::{
     filter_models, ModelDraft, ModelField, ModelFilterMode, ModelModal, ModelRowSel,
     RolePickerState, MODEL_CTRL_SLOTS,
 };
-pub use oauth_types::{OAuthFlowState, OAUTH_OPTIONS};
+pub use oauth_types::{
+    oauth_paste_row, oauth_pick, OAuthFlowState, OAuthPick, OAUTH_LAST, OAUTH_OPTIONS, OAUTH_PICKS,
+};
 pub use provider_types::{new_uuid, ModelRole, OAuthDraft, ProviderDraft, ProviderModal};
 
 /// Which page of the settings dashboard is currently shown.

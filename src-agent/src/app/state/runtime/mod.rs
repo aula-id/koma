@@ -262,6 +262,10 @@ pub struct SessionRuntime {
     /// In-flight request metadata used to pair fresh usage with its own window.
     /// Kept separate so starting another tool round cannot replace the readout.
     pub pending_context_usage: Option<crate::service::context_limits::ContextUsage>,
+    /// Last-known plan limit windows for a `ClaudeSub` (ClaudeAI Plan) session, set
+    /// from `StreamEvent::PlanLimits`. `None` for every other provider; projected as
+    /// the snapshot's `plan_limits` (absent from the wire when `None`).
+    pub plan_limits: Option<crate::service::claude_sub::PlanLimits>,
     /// Tool calls emitted by the in-flight stream, stashed on
     /// `StreamEvent::ToolCalls` and consumed by `advance_turn` once the stream
     /// finalises. Empty when the model returned a plain (final) answer.
@@ -764,6 +768,7 @@ impl SessionRuntime {
             model_routes: Vec::new(),
             context_usage: None,
             pending_context_usage: None,
+            plan_limits: None,
             pending_tool_calls: Vec::new(),
             agent_steps: 0,
             main_stall_nudges: 0,

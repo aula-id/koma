@@ -49,6 +49,16 @@ impl OpenRouterClient {
         max_tokens: u32,
         tx: UnboundedSender<StreamEvent>,
     ) -> Result<()> {
+        // "ClaudeAI (Plan)" is dispatched ONLY through `stream_complete_plan` (it needs
+        // a `PlanCtx`). Any other caller (rooms, ad-hoc paths) fails loudly here rather
+        // than POSTing to the sentinel endpoint.
+        if conn.api_type == ApiType::ClaudeSub {
+            emit(
+                &tx,
+                StreamEvent::Error(crate::service::claude_sub::NO_CTX_ERROR.to_string()),
+            );
+            return Ok(());
+        }
         // Send-time OAuth refresh hook: resolve a (possibly just-refreshed) bearer
         // token + provider account/org id. Non-OAuth conns (empty `oauth_uuid`)
         // fast-path to `(api_key, "")` with zero locking.

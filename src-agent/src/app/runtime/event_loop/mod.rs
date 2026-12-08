@@ -4,6 +4,8 @@ pub(super) mod daemon;
 mod drains;
 mod global;
 mod sessions;
+#[cfg(all(test, unix))]
+mod plan_loop_tests;
 
 use std::sync::Arc;
 use std::time::Duration;

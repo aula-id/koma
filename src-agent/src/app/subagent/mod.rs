@@ -33,6 +33,8 @@ pub mod event;
 pub mod spawn;
 #[cfg(test)]
 mod tool_deny_tests;
+#[cfg(all(test, unix))]
+mod claude_sub_tests;
 pub(crate) mod usage_math;
 #[cfg(test)]
 mod risky_tests;

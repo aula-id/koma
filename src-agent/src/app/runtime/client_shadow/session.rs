@@ -173,6 +173,7 @@ pub(crate) fn shadow_session_runtime(s: &SessionSnapshot) -> SessionRuntime {
     rt.sdlc_goal = s.sdlc_goal.clone();
     rt.sdlc_open = s.sdlc_open;
     rt.sdlc_sealed = s.sdlc_sealed;
+    rt.plan_limits = s.plan_limits.clone();
     rt
 }
 

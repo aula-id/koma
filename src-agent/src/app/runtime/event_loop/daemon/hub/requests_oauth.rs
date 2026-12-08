@@ -141,6 +141,14 @@ impl DaemonHub {
                 state.rest.oauth_gui_client = Some(client_id);
                 self.send_oauth_state(idx, state, "starting", None, None, None, None);
             }
+            // "ClaudeAI (Plan)": the claude CLI detect, then the keyless provider conn.
+            // Same arm-after-action ordering as the OAuth flows above.
+            crate::service::claude_sub::WIRE_ID => {
+                supersede_ext_flow(state);
+                let _ = apply_action(Action::ClaudeSubConnect, state, client, handle);
+                state.rest.oauth_gui_client = Some(client_id);
+                self.send_oauth_state(idx, state, "starting", None, None, None, None);
+            }
             "codex_paste" => {
                 state.rest.oauth_paste_provider = OAuthProvider::Codex;
                 self.send_oauth_state(idx, state, "paste", None, None, None, None);
@@ -427,7 +435,7 @@ fn oauth_conn_wires(state: &AppState) -> Vec<OAuthConnWire> {
         .iter()
         .map(|c| OAuthConnWire {
             uuid: c.uuid.clone(),
-            name: c.name.clone(),
+            name: c.display_name(),
             provider: c.provider.wire_id().to_string(),
             email: c.email.clone(),
             plan: c.plan.clone(),

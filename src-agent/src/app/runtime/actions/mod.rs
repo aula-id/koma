@@ -449,6 +449,10 @@ pub(in crate::app::runtime) fn apply_action(
             oauth::handle_oauth_start(provider, state, handle)?;
         }
 
+        Action::ClaudeSubConnect => {
+            oauth::handle_claude_sub_connect(state, handle)?;
+        }
+
         Action::OAuthCancel => {
             oauth::handle_oauth_cancel(state)?;
         }

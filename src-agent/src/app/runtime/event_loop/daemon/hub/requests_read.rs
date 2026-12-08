@@ -954,11 +954,7 @@ impl DaemonHub {
             })
             .collect();
         for c in &config.oauth_conns {
-            let name = if !c.name.trim().is_empty() {
-                c.name.clone()
-            } else {
-                c.provider.label().to_string()
-            };
+            let name = c.display_name();
             catalogue_providers.push(crate::ipc::proto::CatalogueProviderSnapshot {
                 uuid: c.uuid.clone(),
                 name,

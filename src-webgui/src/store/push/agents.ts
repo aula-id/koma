@@ -128,6 +128,16 @@ export function pushAgents(set: StoreSet, get: StoreGet, env: PushEnvelope): boo
             providers: env.providers.map((p) => ({ id: p.id, label: p.label, kind: p.kind })),
           },
         }))
+        // On `success`, `error` carries an optional one-line note (the
+        // "ClaudeAI (Plan)" first-use experimental note): show it as a toast so
+        // every surface (Connector panel, onboarding) sees it once.
+        if (phase === 'success' && env.error) {
+          const text = env.error
+          const toastSeq = get().ui.toastSeq + 1
+          set((s) => ({
+            ui: { ...s.ui, toastSeq, toast: { id: toastSeq, text, kind: 'info' } },
+          }))
+        }
         break
       }
       case 'TutorialChatDone': {

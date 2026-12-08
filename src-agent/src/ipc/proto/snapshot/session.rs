@@ -49,6 +49,11 @@ pub struct SessionSnapshot {
     pub tokens_cached: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_usage: Option<crate::service::context_limits::ContextUsage>,
+    /// Plan limit windows for a ClaudeAI (Plan) session (`5h N% · week M%`). One
+    /// small object, no history; `None` (absent from the wire) on every other
+    /// provider and on older daemons.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_limits: Option<crate::service::claude_sub::PlanLimits>,
     pub waiting: bool,
     pub awaiting_approval: bool,
     pub approval_reason: Option<String>,
@@ -285,6 +290,9 @@ pub struct SessionPatch {
     pub loaded_skill_names: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub model_routes: Vec<crate::app::resolve::RoleResolution>,
+    /// Replaced wholesale like every patch field: absent means `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_limits: Option<crate::service::claude_sub::PlanLimits>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_steer: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

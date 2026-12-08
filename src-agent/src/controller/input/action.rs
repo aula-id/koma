@@ -300,6 +300,11 @@ pub enum Action {
     /// `oauth_rx` channel and spawns it; the drain folds `OAuthEvent`s into the
     /// open OAuth submenu.
     OAuthStart(OAuthProvider),
+    /// Enter on the "ClaudeAI (Plan)" picker row: run the claude CLI detect on a
+    /// background task (binary, version, `auth status`), then ensure the KEYLESS
+    /// Plan provider conn. Progress and the result ride the same `oauth_rx`
+    /// channel as an OAuth flow (`OAuthEvent::PlanReady` / `Failed`).
+    ClaudeSubConnect,
     /// Esc while a Codex/Kilo Code flow is waiting (`CodexWait`/`KiloWait`):
     /// abort the background task and return the submenu to `Idle`.
     OAuthCancel,

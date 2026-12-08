@@ -327,6 +327,9 @@ fn diff_changes(
             // Loaded names are session-scoped structural context.
             || p.loaded_skill_names != n.loaded_skill_names
             || p.model_routes != n.model_routes
+            // Plan limit windows change once per CLI process or on a rate-limit
+            // event: rare, so a full resync is the cheap-correct answer.
+            || p.plan_limits != n.plan_limits
             || p.pending_steer != n.pending_steer
             || p.pending_steer_attachments != n.pending_steer_attachments);
         if structural {
@@ -524,6 +527,7 @@ fn session_patch(
         || p.effort != n.effort
         || p.loaded_skill_names != n.loaded_skill_names
         || p.model_routes != n.model_routes
+        || p.plan_limits != n.plan_limits
         || p.pending_steer != n.pending_steer
         || p.pending_steer_attachments != n.pending_steer_attachments
         || p.plan_todos != n.plan_todos
@@ -597,6 +601,7 @@ fn session_patch(
         effort: n.effort.clone(),
         loaded_skill_names: n.loaded_skill_names.clone(),
         model_routes: n.model_routes.clone(),
+        plan_limits: n.plan_limits.clone(),
         pending_steer: n.pending_steer.clone(),
         pending_steer_attachments: n.pending_steer_attachments.clone(),
         plan_todos: n.plan_todos.clone(),

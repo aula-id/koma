@@ -47,6 +47,9 @@ pub struct OnboardProviderState {
     /// Which provider was signed in (set on login success); drives the catalogue
     /// source in `ModelSelect` (Codex static list vs a network fetch).
     pub provider: Option<OAuthProvider>,
+    /// "ClaudeAI (Plan)" was connected (a keyless provider conn, not OAuth, so
+    /// `provider` stays `None`). Drives the static alias catalogue in `ModelSelect`.
+    pub plan: bool,
     /// Model omnisearch query.
     pub query: String,
     /// Highlighted row in the filtered model list.
@@ -61,6 +64,7 @@ impl OnboardProviderState {
             oauth_flow: OAuthFlowState::Pick(0),
             new_conn_uuid: String::new(),
             provider: None,
+            plan: false,
             query: String::new(),
             result_sel: 0,
         }
@@ -75,10 +79,10 @@ impl OnboardProviderState {
         }
     }
 
-    /// Move the picker cursor down (no-op off `Pick`; clamps at the last option, 7).
+    /// Move the picker cursor down (no-op off `Pick`; clamps at the last option).
     pub fn pick_down(&mut self) {
         if let OAuthFlowState::Pick(c) = &mut self.oauth_flow {
-            *c = (*c + 1).min(7);
+            *c = (*c + 1).min(crate::app::mode::settings::OAUTH_LAST);
         }
     }
 
@@ -136,14 +140,20 @@ impl OnboardProviderState {
 /// diverge on what the highlighted row means.
 pub fn candidate_model_ids(
     provider: Option<OAuthProvider>,
+    plan: bool,
     query: &str,
     _models_cache: &[ModelInfo],
     _models_cache_endpoint: Option<&str>,
 ) -> Vec<String> {
     // Native model caches must never override OAuth public membership.
-    let catalogue = provider
-        .map(crate::service::catalogue_overlay::oauth_catalogue)
-        .unwrap_or_default();
+    // "ClaudeAI (Plan)" offers its static CLI aliases.
+    let catalogue = if plan {
+        crate::service::claude_sub::catalogue()
+    } else {
+        provider
+            .map(crate::service::catalogue_overlay::oauth_catalogue)
+            .unwrap_or_default()
+    };
     filter_models(&catalogue, query)
         .into_iter()
         .map(|i| catalogue[i].id.clone())
@@ -162,10 +172,20 @@ mod tests {
         .unwrap();
         assert!(candidate_model_ids(
             Some(OAuthProvider::Xai),
+            false,
             "native-only-onboarding-unique",
             &[native],
             Some("https://api.x.ai/v1")
         )
         .is_empty());
+    }
+
+    #[test]
+    fn plan_candidates_are_the_static_aliases() {
+        assert_eq!(
+            candidate_model_ids(None, true, "", &[], None),
+            crate::service::claude_sub::MODELS
+        );
+        assert_eq!(candidate_model_ids(None, true, "son", &[], None), ["sonnet"]);
     }
 }

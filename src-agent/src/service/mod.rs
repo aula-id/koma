@@ -11,6 +11,7 @@
 //! events the old task still emits — no generation tagging required.
 
 pub mod catalogue_overlay;
+pub mod claude_sub;
 pub mod context_limits;
 pub mod koma_free;
 pub mod oauth;
@@ -81,6 +82,10 @@ pub enum StreamEvent {
     /// channel. `allow = false` surfaces a toast; the turn is NEVER blocked by it
     /// (the stream already proceeded). `allow = true` is silent.
     HarnessVerdict { allow: bool, reason: String },
+    /// "ClaudeAI (Plan)" usage windows from the claude CLI's `rate_limit_event`
+    /// (merged; only windows the CLI reported). Display telemetry: folded into the
+    /// session's plan readout, never part of the turn's message or cost.
+    PlanLimits(claude_sub::PlanLimits),
     /// A model's provider-endpoint list finished loading. Delivered on the
     /// dedicated `endpoints_rx` channel (drained in `run_loop`, independent of
     /// streaming) by a background task spawned when the model modal selects /

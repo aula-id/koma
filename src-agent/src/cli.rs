@@ -594,6 +594,9 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Opts {
         #[cfg(feature = "linker")]
         Some("remote-linker") => opts.remote_linker = true,
         Some("sessions") => opts.sessions = true,
+        // Hidden plumbing for "ClaudeAI (Plan)": the stdio MCP shim. `main` runs it
+        // before `parse`; listed here only so it never counts as an unknown verb.
+        Some("plan-mcp") | Some("plan-overage") => {}
         Some("remote") => {
             // `remote <user@host>` connects directly; bare `remote` opens the saved-host picker.
             if let Some(target) = positional.next() {

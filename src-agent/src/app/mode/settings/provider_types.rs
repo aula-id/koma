@@ -59,6 +59,7 @@ impl ApiType {
             ApiType::Codex => "Codex",
             ApiType::KomaFree => "koma free",
             ApiType::CommandCode => "Command Code",
+            ApiType::ClaudeSub => "ClaudeAI (Plan)",
         }
     }
 
@@ -72,6 +73,7 @@ impl ApiType {
             ApiType::Codex => "Codex (OAuth)",
             ApiType::KomaFree => "koma free (keyless)",
             ApiType::CommandCode => "Command Code (OAuth)",
+            ApiType::ClaudeSub => "ClaudeAI (Plan) · claude CLI",
         }
     }
 
@@ -86,6 +88,7 @@ impl ApiType {
             ApiType::Codex => ApiType::OpenAiCompatible,
             ApiType::KomaFree => ApiType::OpenAiCompatible,
             ApiType::CommandCode => ApiType::OpenAiCompatible,
+            ApiType::ClaudeSub => ApiType::OpenAiCompatible,
         }
     }
 }
@@ -148,9 +151,16 @@ impl OAuthDraft {
                 } else {
                     c.uuid.chars().take(8).collect::<String>()
                 };
+                // claude.ai OAuth renders as "ClaudeAI (Credit) · <ident>" (display
+                // only; the stored name is not migrated).
+                let label = if c.provider == OAuthProvider::ClaudeAI {
+                    format!("{} · {ident}", c.provider.label())
+                } else {
+                    format!("{short} ({ident})")
+                };
                 OAuthDraft {
                     uuid: c.uuid.clone(),
-                    label: format!("{short} ({ident})"),
+                    label,
                     provider: c.provider,
                     key: c.access_token.clone(),
                     status: oauth_status(c),

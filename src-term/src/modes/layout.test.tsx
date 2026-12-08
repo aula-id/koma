@@ -62,6 +62,7 @@ const fullScreens: [string, Record<string, unknown>][] = [
   ["Onboard", { cursor: 1 }],
   ["OnboardProvider", { step: "login", oauth_flow: { kind: "pick", cursor: 7, options: OAUTH_OPTIONS } }],
   ["OnboardProvider", { step: "model_select", provider: "codex", results: ["model-1", "model-2"], result_sel: 1 }],
+  ["OnboardProvider", { step: "model_select", provider: "claudesub", results: ["sonnet", "opus"], result_sel: 0 }],
   ["KeyInput", { step: 0, field: 1, endpoint: "https://example.test/v1", api_key: "sample" }],
   ["KeyInput", { step: 1, results: ["model-1"], query: "model", result_sel: 0 }],
   ["SessionPicker", { all: [{ name: "Test session", id: "test" }], selected: 0 }],
@@ -100,6 +101,8 @@ for (const [width, height] of [[50, 24], [80, 18], [100, 40]]) {
         }
         if (body.picker) expect(frame).toContain("Item 30")
         if (name === "OnboardProvider" && body.step === "login") expect(frame).toContain("Command Code (paste key)")
+        if (name === "OnboardProvider" && body.provider === "claudesub" && width >= 80) expect(frame).toContain("runs your own claude CLI")
+        if (name === "OnboardProvider" && body.provider === "codex") expect(frame).not.toContain("runs your own claude CLI")
         if (name === "Usage") expect(frame).toContain("42 tokens")
         if (name === "SessionHub") {
           expect(frame).toContain(body.focus_cooking ? "Test session" : "Saved session")

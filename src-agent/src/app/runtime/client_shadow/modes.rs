@@ -60,7 +60,13 @@ pub(crate) fn shadow_onboard_provider(s: OnboardProviderSnapshot) -> OnboardProv
         },
         oauth_flow: shadow_oauth_flow(s.oauth_flow),
         new_conn_uuid: s.new_conn_uuid,
-        provider: s.provider.as_deref().map(shadow_oauth_provider),
+        // "claudesub" is the keyless "ClaudeAI (Plan)" conn, not an OAuth provider.
+        plan: s.provider.as_deref() == Some("claudesub"),
+        provider: s
+            .provider
+            .as_deref()
+            .filter(|p| *p != "claudesub")
+            .map(shadow_oauth_provider),
         query: s.query,
         result_sel: s.result_sel,
     }

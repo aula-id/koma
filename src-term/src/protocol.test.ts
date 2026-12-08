@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { applyHistoryPage, controlOf, decodeFrames, encodeFrame, fold, FrameReader, invalidateRanges, modeName, needsRestart, needsResync, normalizePage, showImagePath, SUBAGENT_LIVE_CHARS, toolPreview, type HistoryPage, type Snapshot } from "./protocol.ts"
+import { applyHistoryPage, controlOf, decodeFrames, encodeFrame, fold, FrameReader, invalidateRanges, modeName, needsRestart, needsResync, normalizePage, planReadout, showImagePath, SUBAGENT_LIVE_CHARS, toolPreview, type HistoryPage, type Snapshot } from "./protocol.ts"
 import { TOOL_PREVIEW_CHARS, TOOL_PREVIEW_LINES } from "./history.ts"
 import { uuidV5Simple } from "./paths.ts"
 import { themeFor } from "./theme.ts"
@@ -516,5 +516,46 @@ describe("tool result previews", () => {
     expect(held!.sessions[0]!.messages[0]!.content.length).toBeLessThanOrEqual(TOOL_PREVIEW_CHARS + 2)
     // 100 results of about 200 KB are 40 MB of UTF-16 when held; their previews are under 1 MB.
     expect(grown).toBeLessThan(5 * 1024 * 1024)
+  })
+})
+
+describe("plan limits", () => {
+  const windows = [
+    { kind: "seven_day", pct: 62, resets_at: 2_000, status: "allowed_warning" },
+    { kind: "five_hour", pct: 12, resets_at: 1_500, status: "allowed" },
+  ]
+  const snapWith = (plan_limits?: unknown) => fold(null, { Snapshot: { foreground_id: "s", sessions: [{ id: "s", messages: [], ...(plan_limits === undefined ? {} : { plan_limits }) }], global: {} } })!
+
+  test("absent or null on the wire is null; a present object is normalized", () => {
+    expect(snapWith().sessions[0]!.plan_limits).toBeNull()
+    expect(snapWith(null).sessions[0]!.plan_limits).toBeNull()
+    const limits = snapWith({ windows: [...windows, { pct: 3 }, { kind: "other", pct: 250 }], overage: true }).sessions[0]!.plan_limits!
+    expect(limits.overage).toBe(true)
+    expect(limits.windows.map((w) => w.kind)).toEqual(["seven_day", "five_hour", "other"])
+    expect(limits.windows[2]!.pct).toBe(100)
+  })
+
+  test("planReadout shows present windows only, 5h first, expired dropped", () => {
+    expect(planReadout({ windows, overage: false }, 1_000)).toBe("5h 12% · week 62%")
+    expect(planReadout({ windows, overage: false }, 1_600)).toBe("week 62%")
+    expect(planReadout({ windows: [windows[0]!], overage: false }, 1_000)).toBe("week 62%")
+    expect(planReadout({ windows: [{ kind: "five_hour", pct: 7, resets_at: 0, status: "" }], overage: false }, 1_000)).toBe("5h 7%")
+    expect(planReadout(null)).toBe("")
+    expect(planReadout({ windows: [], overage: false })).toBe("")
+  })
+
+  test("SessionPatch replaces plan_limits wholesale and keeps identity when unchanged", () => {
+    const snap = snapWith({ windows, overage: false })
+    const before = snap.sessions[0]!.plan_limits
+    const same = fold(snap, { Delta: { SessionPatch: { session_id: "s", name: "", cwd: "", plan_limits: { windows, overage: false } } } })!
+    expect(same.sessions[0]!.plan_limits).toBe(before)
+    const changed = fold(same, { Delta: { SessionPatch: { session_id: "s", name: "", cwd: "", plan_limits: { windows: [windows[0]!], overage: false } } } })!
+    expect(changed.sessions[0]!.plan_limits!.windows.length).toBe(1)
+    // Absent in a patch means cleared, like every patch field.
+    const cleared = fold(changed, { Delta: { SessionPatch: { session_id: "s", name: "", cwd: "" } } })!
+    expect(cleared.sessions[0]!.plan_limits).toBeNull()
+    // A progress delta leaves it alone.
+    const progressed = fold(changed, { Delta: { SessionProgress: { session_id: "s", from_index: 0, messages: [], streaming: null, stream_reasoning: "", tokens_in: 1, tokens_out: 1, tokens_cached: 0, cost: 0 } } })!
+    expect(progressed.sessions[0]!.plan_limits).toBe(changed.sessions[0]!.plan_limits)
   })
 })

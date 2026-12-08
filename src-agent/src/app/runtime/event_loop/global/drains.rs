@@ -201,6 +201,94 @@ pub(super) fn drain_oauth(state: &mut AppState, handle: &tokio::runtime::Handle)
                 dirty = true;
                 // Receiver consumed (terminal event) — don't put it back.
             }
+            Ok(OAuthEvent::PlanReady { detected }) => {
+                // "ClaudeAI (Plan)": ensure the KEYLESS provider conn (idempotent) and
+                // persist. Nothing from the claude CLI's login is stored.
+                let existed = state
+                    .rest
+                    .config
+                    .providers
+                    .iter()
+                    .any(|p| p.api_type == crate::model::app_config::ApiType::ClaudeSub);
+                // A failed save rolls the new conn back out of the in-memory config.
+                let (uuid, save_err) = crate::service::claude_sub::ensure_provider_saved(
+                    &mut state.rest.config,
+                    |cfg| cfg.save(),
+                );
+                for st in settings_states(state) {
+                    match &save_err {
+                        Some(e) => {
+                            st.oauth_flow = OAuthFlowState::Failed(format!(
+                                "claude CLI found but config write failed: {e}"
+                            ));
+                        }
+                        None => {
+                            // Mirror the conn into the drafts: a later settings save
+                            // replaces `config.providers` wholesale from them.
+                            if !st.providers.iter().any(|p| p.uuid == uuid) {
+                                let conn = crate::service::claude_sub::provider_conn(uuid.clone());
+                                st.providers.push(crate::app::mode::settings::ProviderDraft {
+                                    uuid: conn.uuid,
+                                    name: conn.name,
+                                    endpoint: conn.endpoint,
+                                    api_type: conn.api_type,
+                                    api_key: conn.api_key,
+                                    ext_id: None,
+                                });
+                            }
+                            st.oauth_flow = OAuthFlowState::Idle;
+                            if let Some(at) = st.providers.iter().position(|p| p.uuid == uuid) {
+                                st.jump_to_new_model(at);
+                            }
+                        }
+                    }
+                }
+                for op in onboard_provider_states(state) {
+                    match &save_err {
+                        Some(e) => {
+                            op.oauth_flow = OAuthFlowState::Failed(format!(
+                                "claude CLI found but config write failed: {e}"
+                            ));
+                        }
+                        None => {
+                            op.new_conn_uuid = uuid.clone();
+                            op.provider = None;
+                            op.plan = true;
+                            op.step = OnboardProviderStep::ModelSelect;
+                            op.oauth_flow = OAuthFlowState::Idle;
+                            op.query.clear();
+                            op.result_sel = 0;
+                        }
+                    }
+                }
+                if save_err.is_none() && state.rest.fg().session.is_some() {
+                    // First use: the one-line experimental note. Later re-detects
+                    // only confirm the version.
+                    state.rest.fg_mut().status = if existed {
+                        format!(
+                            "{} ready · claude CLI {}.{}.{}",
+                            crate::service::claude_sub::PROVIDER_NAME,
+                            detected.version.0,
+                            detected.version.1,
+                            detected.version.2
+                        )
+                    } else {
+                        crate::service::claude_sub::FIRST_USE_NOTE.to_string()
+                    };
+                }
+                state.rest.oauth_task = None;
+                match save_err {
+                    Some(e) => push_oauth_gui_terminal(state, "failed", Some(e)),
+                    // First use: the GUI shows the experimental note (`error` on a
+                    // `success` push is an informational note).
+                    None => push_oauth_gui_terminal(
+                        state,
+                        "success",
+                        (!existed).then(|| crate::service::claude_sub::FIRST_USE_NOTE.to_string()),
+                    ),
+                }
+                dirty = true;
+            }
             Ok(OAuthEvent::Failed { error }) => {
                 for flow in oauth_flow_states(state) {
                     *flow = OAuthFlowState::Failed(error.clone());
@@ -840,6 +928,41 @@ fn refresh_catalogue_effort(state: &mut AppState, endpoint: &str, failed: bool) 
         };
         native.as_deref() == Some(endpoint)
     });
+}
+
+/// Fold "ClaudeAI (Plan)" usage windows that changed between rounds into every
+/// session that shows a plan readout (`plan_limits` is set). The windows are
+/// account-wide, so all Plan sessions share them. Subscribes lazily once the
+/// Plan registry exists; never creates it.
+pub(super) fn drain_plan_limits(state: &mut AppState) -> bool {
+    if state.rest.plan_limits_rx.is_none() {
+        state.rest.plan_limits_rx = crate::service::claude_sub::subscribe_existing_limits();
+    }
+    let Some(rx) = state.rest.plan_limits_rx.as_mut() else {
+        return false;
+    };
+    apply_plan_limits(&mut state.rest.sessions, rx)
+}
+
+/// [`drain_plan_limits`]'s fold, for one watch receiver.
+pub(super) fn apply_plan_limits(
+    sessions: &mut [crate::app::state::SessionRuntime],
+    rx: &mut tokio::sync::watch::Receiver<Option<crate::service::claude_sub::PlanLimits>>,
+) -> bool {
+    if !rx.has_changed().unwrap_or(false) {
+        return false;
+    }
+    let Some(latest) = rx.borrow_and_update().clone() else {
+        return false;
+    };
+    let mut dirty = false;
+    for rt in sessions.iter_mut() {
+        if rt.plan_limits.as_ref().is_some_and(|l| *l != latest) {
+            rt.plan_limits = Some(latest.clone());
+            dirty = true;
+        }
+    }
+    dirty
 }
 
 /// Drain the startup-warming channel. Fully independent of streaming: the

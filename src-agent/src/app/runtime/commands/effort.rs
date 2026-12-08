@@ -195,6 +195,10 @@ pub(crate) fn derive_effort_menu(state: &mut AppState) -> EffortMenu {
     let Some(route) = main else {
         return EffortMenu::Unsupported("model capabilities unavailable".into());
     };
+    // "ClaudeAI (Plan)": static `--effort` levels; nothing to fetch.
+    if route.api_type == crate::model::app_config::ApiType::ClaudeSub {
+        return ready_from_caps(state, &crate::service::claude_sub::effort_caps());
+    }
     let is_or = route.oauth_uuid.is_empty() && is_live_openrouter(&route.endpoint);
     if !is_or {
         use crate::service::catalogue_overlay;

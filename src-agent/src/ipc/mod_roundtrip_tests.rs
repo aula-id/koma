@@ -45,6 +45,7 @@ fn sample_session_snapshot() -> SessionSnapshot {
             cached_tokens: Some(16),
             drss_active: true,
         }),
+        plan_limits: None,
         waiting: true,
         awaiting_approval: false,
         approval_reason: None,
@@ -1851,4 +1852,65 @@ fn lean_zeroes_steps_of_hidden_agents_unless_panel_open() {
     next.global.subagents_open = true;
     let open = super::snapshot::diff_for_client(&lean(prev), &lean(next), None, None, patch_opts(true));
     assert!(!open.deltas.is_empty(), "{open:?}");
+}
+
+// ─── plan limits (ClaudeAI Plan readout) ────────────────────────────────────
+
+fn sample_plan_limits() -> crate::service::claude_sub::PlanLimits {
+    use crate::service::claude_sub::{PlanLimits, PlanWindow};
+    PlanLimits {
+        windows: vec![
+            PlanWindow { kind: "five_hour".into(), pct: 12, resets_at: 1_900_000_000, status: "allowed".into() },
+            PlanWindow { kind: "seven_day".into(), pct: 62, resets_at: 1_900_500_000, status: "allowed_warning".into() },
+        ],
+        overage: false,
+    }
+}
+
+#[test]
+fn plan_limits_absent_from_the_wire_when_none_and_roundtrip_when_set() {
+    let plain = sample_session_snapshot();
+    let v = serde_json::to_value(&plain).unwrap();
+    assert!(v.get("plan_limits").is_none(), "plan_limits must be absent when None");
+    // An older daemon's snapshot (no field) decodes as None.
+    let back: SessionSnapshot = serde_json::from_value(v).unwrap();
+    assert!(back.plan_limits.is_none());
+
+    let mut plan = plain.clone();
+    plan.plan_limits = Some(sample_plan_limits());
+    roundtrip(&plan);
+    let v = serde_json::to_value(&plan).unwrap();
+    assert_eq!(v["plan_limits"]["windows"][0]["kind"], "five_hour");
+    assert_eq!(v["plan_limits"]["windows"][1]["pct"], 62);
+    assert_eq!(v["plan_limits"]["overage"], false);
+    let decoded: SessionSnapshot = serde_json::from_value(v).unwrap();
+    assert_eq!(decoded.plan_limits, plan.plan_limits);
+
+    // The patch carries it the same way: absent when None, present when set.
+    let patch = SessionPatch { session_id: "s".into(), ..Default::default() };
+    assert!(serde_json::to_value(&patch).unwrap().get("plan_limits").is_none());
+    let patch = SessionPatch { plan_limits: Some(sample_plan_limits()), ..patch };
+    roundtrip(&StateDelta::SessionPatch(Box::new(patch)));
+}
+
+#[test]
+fn plan_limits_change_patches_or_resyncs() {
+    let idle = patch_base();
+    let mut week = idle.clone();
+    let mut only_week = sample_plan_limits();
+    only_week.windows.remove(0);
+    week.sessions[0].plan_limits = Some(only_week.clone());
+    let mut both_windows = week.clone();
+    both_windows.sessions[0].plan_limits = Some(sample_plan_limits());
+    let cleared = idle.clone();
+    for (prev, next) in [(&idle, &week), (&week, &both_windows), (&both_windows, &cleared)] {
+        let (patched, plain) = both(prev, next);
+        let patch = only_session_patch(&patched);
+        assert_eq!(patch.plan_limits, next.sessions[0].plan_limits);
+        assert!(plain.needs_full, "a plain client resyncs on a limits change");
+    }
+    // Unchanged limits produce nothing.
+    let (patched, plain) = both(&week, &week.clone());
+    assert!(patched.deltas.is_empty() && !patched.needs_full);
+    assert!(plain.deltas.is_empty() && !plain.needs_full);
 }

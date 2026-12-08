@@ -33,9 +33,14 @@ export function onboardProviderView(body: MenuData["OnboardProvider"] & Rec, the
       <InputField field="query" label="Model" value={str(body.query)} placeholder="Search models or paste a model ID" active theme={theme} />
       <Panel title={`Models · ${results.length}`} hot={false} theme={theme}><Lines rows={results.map((label) => ({ label }))} selected={num(body.result_sel)} theme={theme} onPress={onMove} /></Panel>
       {results.length === 0 ? <Note text="Enter a model ID to continue." theme={theme} /> : null}
+      {str(body.provider) === "claudesub" ? <Note text={PLAN_FIRST_USE_NOTE} theme={theme} /> : null}
     </box>,
   }
 }
+
+/** The "ClaudeAI (Plan)" first-use note (daemon `claude_sub::FIRST_USE_NOTE`), shown on the
+ * onboarding model step, which runs before any session exists to carry a status line. */
+export const PLAN_FIRST_USE_NOTE = "Experimental: ClaudeAI (Plan) runs your own claude CLI with your own claude.ai login."
 
 export function keyInputView(body: MenuData["KeyInput"] & Rec, theme: Theme, onMove: (index: number) => void, send: (request: unknown) => void) {
   const modelStep = num(body.step) === 1
