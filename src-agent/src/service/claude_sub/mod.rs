@@ -610,6 +610,36 @@ pub fn subscribe_existing_limits() -> Option<tokio::sync::watch::Receiver<Option
 /// `koma plan-overage ...` (see [`limits::cli`]).
 pub const OVERAGE_SUBCOMMAND: &str = "plan-overage";
 
+/// Whether `pid` is a running process. A zombie (exited, not yet reaped) counts
+/// as dead: in a container whose PID 1 never reaps, a killed grandchild stays a
+/// zombie forever and `kill(pid, 0)` alone would call it alive.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) fn pid_alive(pid: i64) -> bool {
+    if pid <= 0 {
+        return false;
+    }
+    // SAFETY: signal 0 only probes for existence.
+    if unsafe { libc::kill(pid as libc::pid_t, 0) } != 0 {
+        return false;
+    }
+    #[cfg(target_os = "linux")]
+    if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        return !stat_is_dead(&stat);
+    }
+    true
+}
+
+/// `/proc/<pid>/stat` reports state Z (zombie) or X (dead). The command name in
+/// parentheses may itself contain spaces or ')', so the state is read after the
+/// last ')'.
+#[cfg(any(target_os = "linux", test))]
+fn stat_is_dead(stat: &str) -> bool {
+    let state = stat
+        .rfind(')')
+        .and_then(|i| stat[i + 1..].trim_start().chars().next());
+    matches!(state, Some('Z' | 'X' | 'x'))
+}
+
 #[cfg(test)]
 mod tests;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]

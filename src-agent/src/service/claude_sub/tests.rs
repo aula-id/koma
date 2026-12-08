@@ -400,3 +400,38 @@ fn gui_provider_list_has_plan_before_credit() {
     assert_eq!(rows[plan].2, "detect");
     assert_eq!(rows[credit].1, CREDIT_LABEL);
 }
+
+#[test]
+fn stat_state_reads_after_the_last_paren() {
+    use super::stat_is_dead;
+    assert!(stat_is_dead("42 (sh) Z 1 42 42 0"));
+    assert!(stat_is_dead("42 (odd) name)) X 1"));
+    assert!(!stat_is_dead("42 (sleep) S 1 42 42 0"));
+    assert!(!stat_is_dead("42 (a (b) c) R 1"));
+    assert!(!stat_is_dead("garbage"));
+}
+
+/// A killed child nobody has reaped yet is a zombie; it must count as dead (the
+/// distro CI containers' PID 1 never reaps orphaned grandchildren).
+#[test]
+#[cfg(target_os = "linux")]
+fn an_unreaped_zombie_is_not_alive() {
+    let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+    let pid = i64::from(child.id());
+    assert!(super::pid_alive(pid));
+    // SAFETY: plain SIGKILL to our own child.
+    unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+    // Wait for it to exit without reaping it.
+    let mut zombie = false;
+    for _ in 0..100 {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+        if super::stat_is_dead(&stat) {
+            zombie = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(zombie, "child never became a zombie");
+    assert!(!super::pid_alive(pid));
+    let _ = child.wait();
+}

@@ -972,8 +972,7 @@ fn sweep_stale(dir: &Path) {
         let Some(rest) = rest else { continue };
         let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
         let Ok(pid) = digits.parse::<u32>() else { continue };
-        // SAFETY: signal 0 only probes for existence.
-        let alive = pid == me || unsafe { libc::kill(pid as libc::pid_t, 0) } == 0;
+        let alive = pid == me || super::pid_alive(i64::from(pid));
         if !alive {
             let _ = std::fs::remove_file(e.path());
         }

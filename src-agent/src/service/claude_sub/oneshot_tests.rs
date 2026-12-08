@@ -14,8 +14,7 @@ fn temp_dir(tag: &str) -> std::path::PathBuf {
 }
 
 fn alive(pid: i64) -> bool {
-    // SAFETY: signal 0 only probes.
-    unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+    super::pid_alive(pid)
 }
 
 async fn wait_dead(pid: i64) -> bool {
