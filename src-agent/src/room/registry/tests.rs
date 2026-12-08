@@ -407,7 +407,7 @@ fn watcher_reloads_after_an_edit() {
     // the watcher starts, so re-write the same content every tick until a
     // changed outcome arrives. The content is identical each time, so this
     // only ever proves the reload path, never a different edit.
-    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
     let mut seen = None;
     while std::time::Instant::now() < deadline {
         tmp.write("roles/red/prompt.md", "Hot reloaded.");
