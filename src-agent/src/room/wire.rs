@@ -116,6 +116,21 @@ pub enum RoomServer {
         /// `None` when it was started without one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         template_revision: Option<String>,
+        /// The preset id (`security`, `casual`). Empty from older daemons.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        preset: String,
+        /// The layout the terminal draws (`security`, `chat`, `swarm`). Empty
+        /// from older daemons, which the terminal reads as `security`.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        layout: String,
+        /// The slash commands the preset offers, from `preset.toml`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        commands: Vec<String>,
+        /// The locked lineup plus a window of user lanes.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        lineup: Vec<crate::room::hello::HelloMember>,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        lineup_total: usize,
     },
     /// What a paste turned into: text for the draft at the caret.
     Pasted { insert: String },
@@ -258,6 +273,10 @@ impl From<RoomControl> for ControlCommand {
     }
 }
 
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
 impl RoomServer {
     /// The handshake: how many history frames follow, the optional frames
     /// this daemon understands, its build and its template revision.
@@ -268,6 +287,30 @@ impl RoomServer {
             features: SDK_FEATURES.iter().map(|f| f.to_string()).collect(),
             version,
             template_revision,
+            preset: String::new(),
+            layout: String::new(),
+            commands: Vec::new(),
+            lineup: Vec::new(),
+            lineup_total: 0,
+        }
+    }
+
+    /// The hello with the preset's layout, commands and roster filled in.
+    pub fn with_preset(self, info: crate::room::hello::HelloPreset) -> Self {
+        match self {
+            RoomServer::Hello { kind, replayed, features, version, template_revision, .. } => RoomServer::Hello {
+                kind,
+                replayed,
+                features,
+                version,
+                template_revision,
+                preset: info.preset,
+                layout: info.layout,
+                commands: info.commands,
+                lineup: info.lineup,
+                lineup_total: info.lineup_total,
+            },
+            other => other,
         }
     }
 

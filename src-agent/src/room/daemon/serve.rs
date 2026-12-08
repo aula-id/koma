@@ -220,7 +220,8 @@ async fn handle_conn(
     let (replayed_tx, replayed_rx) = oneshot::channel();
     let _ = sub_tx.send(Subscription { tx, replayed: replayed_tx });
     let replayed = replayed_rx.await.unwrap_or(0);
-    let hello = RoomServer::hello(replayed, crate::model::store::build_fingerprint(), book.template_revision());
+    let hello = RoomServer::hello(replayed, crate::model::store::build_fingerprint(), book.template_revision())
+        .with_preset(crate::room::hello::hello_preset(&book.registry_snapshot()));
     write_json(&mut write, &hello).await?;
     // The replayed status can be minutes old: ask for a current one.
     let _ = to_actor.send(ActorMsg::Resync);

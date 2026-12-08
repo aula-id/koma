@@ -13,6 +13,7 @@ pub mod browse;
 pub mod clerk;
 pub mod cli;
 pub mod daemon;
+pub mod hello;
 pub mod lane;
 pub mod ledger;
 pub mod oracle;

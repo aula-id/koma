@@ -1,4 +1,4 @@
-import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from "react"
+import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { SyntaxStyle, type ScrollBoxRenderable } from "@opentui/core"
 import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/react"
 import { scrollbars, type Theme } from "./theme.ts"
@@ -9,13 +9,16 @@ import { CLOSED, chosen, completion, dismissed, moved, popupView, type PopupStat
 import { syntaxStyles } from "./syntax.ts"
 import { capLines, forSide, mountedFrom, reduceLines, say, teamCount, userCount, type Item, type Line, type Screen } from "./room-turns.ts"
 import { saveScreen, savedScreen, splitLayout } from "./room-screen.ts"
-import { RoomLink, type EventInfo, type LaneInfo, type LaneRow, type ModelChoice, type RoomFrame } from "./room-link.ts"
+import { RoomLink, type ChecklistSlot, type EventInfo, type HelloInfo, type LaneInfo, type LaneRow, type ModelChoice, type RoomFrame, type TargetAsk, type TargetValue } from "./room-link.ts"
 import { busySummary, clip, eventCells, laneCells, laneHeader, phaseMark, standing } from "./room-status.ts"
 import { classify } from "./room-suggest.ts"
 import { paletteWindowRows } from "./palette.ts"
 import { ModelPicker } from "./room-model.tsx"
 import { BrowseScreen, type BrowseData, type OpenItem } from "./room-browse.tsx"
 import { openRoom, stopRoom } from "./paths.ts"
+import { ChatBody, ChecklistCard, ChecklistRows, TargetCard, helperItems, useSpinner } from "./room-chat.tsx"
+import { headerTarget, targetStrip } from "./room-checklist.ts"
+import { vocabFor } from "./room-vocab.ts"
 import { prettyText, toolDigest } from "./room-pretty.ts"
 import { OpeningSplash } from "./loading.tsx"
 import { IDLE_COLLECT_MS, ramTone, useIdleCollect, usePressureValve } from "./pressure.ts"
@@ -55,8 +58,11 @@ export function RoomScreen({
   const [browse, setBrowse] = useState<BrowseData | null>(null)
   const [item, setItem] = useState<OpenItem | null>(null)
   const [draft, setDraft] = useState("")
-  const [screen, setScreenNow] = useState<Screen>(savedScreen)
-  const setScreen = (next: Screen) => { setScreenNow(next); saveScreen(next) }
+  const [screen, setScreenNow] = useState<Screen>(() => savedScreen())
+  const [hello, setHello] = useState<HelloInfo | null>(null)
+  const [checklist, setChecklist] = useState<ChecklistSlot[]>([])
+  const [ask, setAsk] = useState<TargetAsk | null>(null)
+  const setScreen = (next: Screen) => { setScreenNow(next); saveScreen(next, hello?.preset) }
   const [phase, setPhase] = useState("starting the secure daemon")
   // The loading screen covers the wait on both sides: until the room answers, and from the
   // moment `/leave` is typed until the coding daemon is back.
@@ -74,7 +80,19 @@ export function RoomScreen({
   useEffect(() => {
     let dead = false
     const room = new RoomLink(
-      (frame) => { if (!dead) applyFrame(frame, setLines, setLanes, setSwim, setShelf, setMap, setPhase, setCounts, setModels, setNotice, setRoster, setFlash, setInserted, setBrowse, setItem) },
+      (frame) => {
+        if (dead) return
+        if (frame.type === "hello" && frame.layout) {
+          setHello({ preset: frame.preset ?? "", layout: frame.layout, commands: frame.commands ?? [], lineup: frame.lineup ?? [], lineup_total: frame.lineup_total ?? 0 })
+          // Each preset remembers its own screen; the security room keeps today's file.
+          setScreenNow(savedScreen(frame.preset))
+        } else if (frame.type === "checklist") {
+          setChecklist(frame.slots)
+          // A filled slot answers the card, wherever it was set from.
+          if (frame.slots.some((s) => s.slot === "target_branch" && s.value)) setAsk(null)
+        } else if (frame.type === "target_ask") setAsk(frame.ask)
+        applyFrame(frame, setLines, setLanes, setSwim, setShelf, setMap, setPhase, setCounts, setModels, setNotice, setRoster, setFlash, setInserted, setBrowse, setItem)
+      },
       (text) => { if (!dead && !leaving.current) setPhase(text) },
     )
     link.current = room
@@ -162,6 +180,16 @@ export function RoomScreen({
       onStop={(who) => link.current?.stop(who)}
       onOpenModels={() => link.current?.requestModels()}
       onSetModel={(avatar, lane, model) => { setNotice(""); link.current?.setModel(avatar, lane, model) }}
+      hello={hello}
+      checklist={checklist}
+      ask={ask}
+      onAskTarget={() => link.current?.askTarget()}
+      onGetChecklist={() => link.current?.getChecklist()}
+      onTarget={(target, confirmDefault) => {
+        setAsk(null)
+        if (target) link.current?.setTarget(target, confirmDefault)
+        else link.current?.clearTarget()
+      }}
     />
   )
 }
@@ -174,7 +202,7 @@ export type Roster = { table: LaneInfo[]; events: EventInfo[]; nowMs: number }
 export type Panes = { lanes: string; swim: string; shelf: string; map: string } & Partial<Roster>
 
 /** The room, drawn from plain data. The screen above owns the link; this owns the layout. */
-export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScreen = () => {}, panes, counts, phase, draft, onDraft, onSend, models = { choices: [], lanes: [] }, notice = "", flash = "", inserted = null, onPaste = () => {}, onPasteImage = () => {}, onInterrupt = () => {}, onStop = () => {}, browse = null, item = null, onBrowse = () => {}, onOpenItem = () => {}, onOpenModels = () => {}, onSetModel = () => {} }: {
+export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScreen = () => {}, panes, counts, phase, draft, onDraft, onSend, models = { choices: [], lanes: [] }, notice = "", flash = "", inserted = null, onPaste = () => {}, onPasteImage = () => {}, onInterrupt = () => {}, onStop = () => {}, browse = null, item = null, onBrowse = () => {}, onOpenItem = () => {}, onOpenModels = () => {}, onSetModel = () => {}, hello = null, checklist = [], ask = null, onAskTarget = () => {}, onGetChecklist = () => {}, onTarget = () => {} }: {
   theme: Theme
   syntaxStyle?: SyntaxStyle
   lines: Line[]
@@ -206,7 +234,19 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   onOpenItem?: (key: string) => void
   onOpenModels?: () => void
   onSetModel?: (avatar: string, lane: string, model: string) => void
+  /** What the hello said about the preset. None (or an older daemon's) draws the security room. */
+  hello?: Partial<HelloInfo> | null
+  /** The checklist slots the daemon last sent (casual). */
+  checklist?: ChecklistSlot[]
+  /** The target card's facts while it is open. */
+  ask?: TargetAsk | null
+  onAskTarget?: () => void
+  onGetChecklist?: () => void
+  /** The card's answer: a target to set, or null for "not now". */
+  onTarget?: (target: TargetValue | null, confirmDefault: boolean) => void
 }) {
+  const vocab = useMemo(() => vocabFor(hello), [hello])
+  const chat = vocab.layout === "chat"
   const renderer = useRenderer()
   const { width, height } = useTerminalDimensions()
   // The mounted transcript scrollboxes, so paging keys reach them while the composer holds focus.
@@ -217,10 +257,13 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   // once the room is quiet. Every mounted message holds native renderables.
   const pressure = usePressureValve("room", () => {}, (run) => run())
   const working = standing(panes.table ?? []).some((item) => item.spinning)
+  const helpers = useMemo(() => helperItems(panes.table ?? []), [panes.table])
+  // The chat layout has one spinner timer for the whole room, and only while a lane is busy.
+  const tick = useSpinner(chat && helpers.some((h) => h.spinning))
   useIdleCollect(() => !working, IDLE_COLLECT_MS)
   const [full, setFull] = useState<FullView | null>(null)
   const [popup, setPopup] = useState<PopupState>(CLOSED)
-  const options = popupView(draft, popup)
+  const options = popupView(draft, popup, vocab.roster)
   const lastKey = useRef({ name: "", at: 0 })
   const lastEsc = useRef(0)
   const cleared = useRef("")
@@ -236,8 +279,10 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
 
   useKeyboard((key) => {
     if (key.eventType === "release") return
+    // The target card answers its own keys.
+    if (chat && ask) return
     if (full) {
-      if (full === "status" && (key.name === "escape" || key.name === "q")) setFull(null)
+      if ((full === "status" || full === "checklist") && (key.name === "escape" || key.name === "q")) setFull(null)
       return
     }
     // With the suggestion popup open the transcript may be hidden; paging it would move the reading position unseen.
@@ -287,7 +332,7 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
     return () => clearTimeout(timer)
   }, [hint])
   const run = (text: string) => {
-    const typed = classify(text)
+    const typed = classify(text, vocab.roster)
     if (typed.kind === "stop") {
       onStop(typed.who)
       onDraft("")
@@ -308,8 +353,15 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
       setHint(typed.near ? `no command ${typed.word} - did you mean ${typed.near}?` : `no command ${typed.word}`)
       return
     }
-    const command = FULL_COMMANDS[text.trim().toLowerCase()]
+    const word = text.trim().toLowerCase()
+    if (chat && word === "/target") {
+      onAskTarget()
+      onDraft("")
+      return
+    }
+    const command = FULL_COMMANDS[word] ?? (chat && word === "/checklist" ? "checklist" : undefined)
     if (command) {
+      if (command === "checklist" || (chat && command === "status")) onGetChecklist()
       if (command === "model") onOpenModels()
       setFull(command)
       onDraft("")
@@ -336,9 +388,14 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   if (view === "shelf" || view === "trajectory" || view === "report") {
     return <BrowseScreen view={view} theme={theme} syntaxStyle={ownStyle} data={browse} item={item} onOpenItem={onOpenItem} onRefresh={onBrowse} onBack={() => setFull(null)} />
   }
-  if (view) {
-    return <FullScreenView view={view} theme={theme} panes={panes} counts={counts} phase={phase} onBack={() => setFull(null)} />
+  if (view === "checklist") {
+    return <ChecklistCard slots={checklist} preset={vocab.preset} theme={theme} onTarget={() => { setFull(null); onAskTarget() }} onBack={() => setFull(null)} />
   }
+  if (view) {
+    return <FullScreenView view={view} theme={theme} panes={panes} counts={counts} phase={phase} head={vocab.head} ink={vocab.ink} top={chat ? <ChecklistRows slots={checklist} theme={theme} /> : undefined} onBack={() => setFull(null)} />
+  }
+  // The casual one-confirm card replaces the room while it is open, like the model picker.
+  if (chat && ask) return <TargetCard ask={ask} theme={theme} onPick={onTarget} />
 
   const ready = phase === "connected"
   // With the suggestion list open the composer takes most of a short screen; a transcript
@@ -352,7 +409,17 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   const body = (
     <box flexDirection="column" flexGrow={1} flexBasis={0} minHeight={0} overflow="hidden">
       <box flexDirection="column" flexGrow={1} flexBasis={0} minHeight={0} visible={roomy} overflow="hidden">
-        <RoomBody screen={screen} lines={lines} theme={theme} syntaxStyle={ownStyle} reduced={pressure.reduced} scrollers={scrollers.current} />
+        {chat ? (
+          <ChatBody
+            theme={theme}
+            helpers={helpers}
+            tick={tick}
+            strip={targetStrip(checklist)}
+            transcript={<Transcript lines={lines} theme={theme} syntaxStyle={ownStyle} reduced={pressure.reduced} empty={vocab.empty} scrollers={scrollers.current} ink={vocab.ink} />}
+          />
+        ) : (
+          <RoomBody screen={screen} lines={lines} theme={theme} syntaxStyle={ownStyle} reduced={pressure.reduced} scrollers={scrollers.current} />
+        )}
       </box>
     </box>
   )
@@ -376,15 +443,18 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
         inserted={inserted}
         onPaste={onPaste}
         onPasteImage={onPasteImage}
+        head={vocab.head}
+        title={vocab.title}
+        tips={vocab.tips}
         footer={
           <box flexDirection="row">
-            <box flexGrow={1} flexShrink={1} minWidth={0} overflow="hidden"><Standings rows={panes.table ?? []} theme={theme} room={width - 4 - 2 - RAM_COLS - 1} /></box>
+            <box flexGrow={1} flexShrink={1} minWidth={0} overflow="hidden">{chat ? null : <Standings rows={panes.table ?? []} theme={theme} room={width - 4 - 2 - RAM_COLS - 1} />}</box>
             <box width={1} flexShrink={0} />
             <Ram tone={ramTone(pressure)} theme={theme} />
           </box>
         }
         hint={hint ? { text: hint, color: theme.warn } : flash ? { text: flash, color: theme.warn } : null}
-        status={escNotice ? { text: "Esc again clears the draft", color: theme.warn } : ready ? { text: `${tally(counts, width - 4 >= 70)}${mark}`, color: theme.success } : { text: phase, color: phase === "the room closed" ? theme.warn : theme.dim }}
+        status={escNotice ? { text: "Esc again clears the draft", color: theme.warn } : ready ? (chat ? chatStatus(checklist, theme) : { text: `${tally(counts, width - 4 >= 70)}${mark}`, color: theme.success }) : { text: phase, color: phase === "the room closed" ? theme.warn : theme.dim }}
         popupOpen={options.open}
         popup={options.open ? (
           <SuggestPopup
@@ -395,7 +465,7 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
             onPress={(index) => setPopup({ draft, at: index, dismissed: false })}
           />
         ) : undefined}
-        placeholder="Message the Chief, @red for a specialist, /status for the lanes"
+        placeholder={vocab.placeholder}
       />
     </box>
   )
@@ -449,14 +519,14 @@ export function standingsFit(widths: number[], room: number): number {
   return count
 }
 
-export type FullView = "status" | "shelf" | "trajectory" | "report" | "model"
+export type FullView = "status" | "shelf" | "trajectory" | "report" | "model" | "checklist"
 const FULL_COMMANDS: Record<string, FullView> = { "/status": "status", "/shelf": "shelf", "/trajectory": "trajectory", "/report": "report", "/model": "model" }
 
 const PANELS = ["Lanes", "Goals and gates", "Activity"] as const
 /** Below this many rows the three panels become tabs. */
 const TAB_BELOW = 24
 
-function FullScreenView({ view, theme, panes, counts, phase, onBack }: { view: "status"; theme: Theme; panes: Panes; counts: Counts; phase: string; onBack: () => void }) {
+function FullScreenView({ view, theme, panes, counts, phase, onBack, head = "secure room", ink, top }: { view: "status"; theme: Theme; panes: Panes; counts: Counts; phase: string; onBack: () => void; head?: string; ink?: Record<string, string>; top?: ReactNode }) {
   const { width, height } = useTerminalDimensions()
   const [focus, setFocus] = useState(0)
   const laneBox = useRef<ScrollBoxRenderable | null>(null)
@@ -485,7 +555,7 @@ function FullScreenView({ view, theme, panes, counts, phase, onBack }: { view: "
       <text flexShrink={0}>
         <span fg={theme.fg}>Koma</span>
         <span fg={theme.dim}> | </span>
-        <span fg={theme.accent}>{`secure room · ${view}`}</span>
+        <span fg={theme.accent}>{`${head} · ${view}`}</span>
       </text>
       <Action label="Back (esc)" theme={theme} plain onPress={onBack} />
     </box>
@@ -505,7 +575,7 @@ function FullScreenView({ view, theme, panes, counts, phase, onBack }: { view: "
         <box flexDirection="column" paddingLeft={1} flexGrow={1} minHeight={0}>
           <text fg={theme.dim} wrapMode="none">{laneHeader(inner)}</text>
           <scrollbox ref={laneBox} flexGrow={1} flexBasis={0} minHeight={0} scrollY focusable={false} scrollbarOptions={scrollbars(theme)}>
-            {table.map((row) => <LaneRowView key={`${row.avatar}-${row.lane}`} row={row} nowMs={nowMs} width={inner} theme={theme} />)}
+            {table.map((row) => <LaneRowView key={`${row.avatar}-${row.lane}`} row={row} nowMs={nowMs} width={inner} theme={theme} ink={ink} />)}
           </scrollbox>
         </box>
       )}
@@ -530,7 +600,7 @@ function FullScreenView({ view, theme, panes, counts, phase, onBack }: { view: "
               return (
                 <text key={i} wrapMode="none" paddingLeft={1}>
                   <span fg={theme.dim}>{`${cells.age}  `}</span>
-                  <span fg={authorInk(event.avatar, theme)}>{cells.avatar}</span>
+                  <span fg={inkFor(event.avatar, theme, ink)}>{cells.avatar}</span>
                   <span fg={theme.fg}>{` ${cells.marker} ${cells.label}`}</span>
                 </text>
               )
@@ -541,6 +611,7 @@ function FullScreenView({ view, theme, panes, counts, phase, onBack }: { view: "
   return (
     <box flexDirection="column" flexGrow={1} backgroundColor={theme.bg} paddingTop={1}>
       {header}
+      {top ? <box flexDirection="column" flexShrink={0} paddingTop={1} paddingLeft={1}>{top}</box> : null}
       <box flexDirection="column" flexGrow={1} flexBasis={0} minHeight={0} paddingTop={1}>
         {tabs ? (
           <box flexDirection="row" height={1} flexShrink={0} gap={2}>
@@ -556,14 +627,14 @@ function FullScreenView({ view, theme, panes, counts, phase, onBack }: { view: "
   )
 }
 
-function LaneRowView({ row, nowMs, width, theme }: { row: LaneInfo; nowMs: number; width: number; theme: Theme }) {
+function LaneRowView({ row, nowMs, width, theme, ink }: { row: LaneInfo; nowMs: number; width: number; theme: Theme; ink?: Record<string, string> }) {
   const cells = laneCells(row, nowMs, width)
   const tone = theme[phaseMark(row.phase).tone]
   const idle = row.phase === "idle"
   return (
     <text wrapMode="none">
       <span fg={tone}>{`${cells.glyph} `}</span>
-      <span fg={authorInk(row.avatar, theme)}>{cells.name}</span>
+      <span fg={inkFor(row.avatar, theme, ink)}>{cells.name}</span>
       <span fg={theme.dim}>{` ${cells.lane} `}</span>
       <span fg={tone}>{cells.phase}</span>
       <span fg={idle ? theme.dim : theme.fg}>{` ${cells.task} `}</span>
@@ -591,7 +662,7 @@ const RoomLive = createContext(false)
 const EMPTY = "Message the Chief to start. The Chief hands work to the specialists."
 
 /** One scrolling transcript. A message is a card; the newest are mounted and the rest wait above. */
-function Transcript({ lines, theme, syntaxStyle, reduced, empty, scrollers }: { lines: Line[]; theme: Theme; syntaxStyle: SyntaxStyle; reduced: boolean; empty: string[]; scrollers?: Set<ScrollBoxRenderable> }) {
+function Transcript({ lines, theme, syntaxStyle, reduced, empty, scrollers, ink }: { lines: Line[]; theme: Theme; syntaxStyle: SyntaxStyle; reduced: boolean; empty: string[]; scrollers?: Set<ScrollBoxRenderable>; ink?: Record<string, string> }) {
   const shown = mountedFrom(lines, reduced)
   const box = useRef<ScrollBoxRenderable | null>(null)
   useEffect(() => {
@@ -609,7 +680,7 @@ function Transcript({ lines, theme, syntaxStyle, reduced, empty, scrollers }: { 
       ) : (
         <box flexDirection="column" gap={1} paddingTop={1}>
           {shown > 0 ? <text fg={theme.dim}>{`${shown} earlier message${shown === 1 ? "" : "s"} not shown`}</text> : null}
-          {lines.slice(shown).map((line) => <Message key={line.id} line={line} theme={theme} syntaxStyle={syntaxStyle} />)}
+          {lines.slice(shown).map((line) => <Message key={line.id} line={line} theme={theme} syntaxStyle={syntaxStyle} ink={ink} />)}
         </box>
       )}
     </scrollbox>
@@ -643,7 +714,7 @@ function RoomBody({ screen, lines, theme, syntaxStyle, reduced, scrollers }: { s
   )
 }
 
-const Message = memo(function Message({ line, theme, syntaxStyle }: { line: Line; theme: Theme; syntaxStyle: SyntaxStyle }) {
+const Message = memo(function Message({ line, theme, syntaxStyle, ink }: { line: Line; theme: Theme; syntaxStyle: SyntaxStyle; ink?: Record<string, string> }) {
   if (line.author === "you") {
     const first = line.items[0]
     return (
@@ -658,7 +729,7 @@ const Message = memo(function Message({ line, theme, syntaxStyle }: { line: Line
   const label = line.lane === "work" ? `${line.author} · working` : line.author
   return (
     <AssistantCard theme={theme}>
-      <text fg={authorInk(line.author, theme)}>{label}</text>
+      <text fg={inkFor(line.author, theme, ink)}>{label}</text>
       {line.items.map((item, index) => <Piece key={index} item={item} theme={theme} syntaxStyle={syntaxStyle} />)}
     </AssistantCard>
   )
@@ -710,6 +781,19 @@ export function authorInk(author: string, theme: Theme): string {
   return theme.success
 }
 
+/** An author's color: the roster's ink when the hello named one, else the security room's rule. */
+export function inkFor(author: string, theme: Theme, ink?: Record<string, string>): string {
+  const named = ink?.[author] ?? ink?.[author.toLowerCase()]
+  if (named && named in theme) return theme[named as keyof Theme] as string
+  return authorInk(author, theme)
+}
+
+/** The right of the Koma row in the chat layout: the target, red while it is empty. */
+function chatStatus(slots: ChecklistSlot[], theme: Theme): { text: string; color: string } {
+  const head = headerTarget(slots)
+  return head ? { text: head.text, color: head.tone === "error" ? theme.error : theme.success } : { text: "", color: theme.dim }
+}
+
 function applyFrame(
   frame: RoomFrame,
   setLines: (update: (current: Line[]) => Line[]) => void,
@@ -729,7 +813,7 @@ function applyFrame(
 ): void {
   switch (frame.type) {
     case "hello":
-      setPhase(frame.kind === "secure" ? "connected" : `daemon kind is ${frame.kind}`)
+      setPhase(frame.kind === "secure" || frame.kind === "ultra" ? "connected" : `daemon kind is ${frame.kind}`)
       break
     case "chief":
     case "lane":

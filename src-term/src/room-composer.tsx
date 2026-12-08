@@ -7,8 +7,8 @@ import type { Theme } from "./theme.ts"
 import { clip } from "./room-status.ts"
 import { setCaretChar } from "./caret.ts"
 
-/** Width of `Koma | secure room`. */
-const HEAD_LABEL = 18
+/** Width of `Koma | ` before the room's label. The whole label is this plus the label's own width (18 for `secure room`). */
+const HEAD_PREFIX = 7
 
 export const ROOM_TIPS = [
   "Message the Chief. It does quick work itself and hands long jobs to the specialists",
@@ -51,6 +51,9 @@ export function RoomComposer({
   onPasteImage = () => {},
   footer = null,
   hint = null,
+  head = "secure room",
+  title = " secure ",
+  tips = ROOM_TIPS,
 }: {
   theme: Theme
   draft: string
@@ -70,6 +73,10 @@ export function RoomComposer({
   footer?: ReactNode
   /** A message that needs the whole row (an unknown command, a refused paste). */
   hint?: { text: string; color: string } | null
+  /** The words after `Koma | `, and the box title. The security room's are the defaults. */
+  head?: string
+  title?: string
+  tips?: string[]
 }) {
   const { height, width } = useTerminalDimensions()
   const renderer = useRenderer()
@@ -133,7 +140,7 @@ export function RoomComposer({
   }, [draft, width])
 
   // The terminal width less the app's own padding, the row's padding, the label and the gap.
-  const headRoom = width - 4 - 2 - HEAD_LABEL - 1
+  const headRoom = width - 4 - 2 - (HEAD_PREFIX + [...head].length) - 1
   const keys = popupOpen ? POPUP_KEYS : PLAIN_KEYS
   return (
     <box flexDirection="column" flexShrink={0}>
@@ -141,14 +148,14 @@ export function RoomComposer({
         <text flexShrink={0}>
           <span fg={theme.fg}>Koma</span>
           <span fg={theme.dim}> | </span>
-          <span fg={theme.accent}>secure room</span>
+          <span fg={theme.accent}>{head}</span>
         </text>
         <box width={1} flexShrink={0} />
         <box flexGrow={1} flexShrink={1} minWidth={0} overflow="hidden" flexDirection="row" justifyContent="flex-end">
           <text fg={status.color} wrapMode="none">{headRoom > 0 ? clip(status.text, headRoom) : ""}</text>
         </box>
       </box>
-      {hint ? <box height={1} flexShrink={0} paddingLeft={1} paddingRight={1}><text fg={hint.color} wrapMode="none">{clip(hint.text, Math.max(1, width - 6))}</text></box> : <Tips theme={theme} width={width} tips={ROOM_TIPS} />}
+      {hint ? <box height={1} flexShrink={0} paddingLeft={1} paddingRight={1}><text fg={hint.color} wrapMode="none">{clip(hint.text, Math.max(1, width - 6))}</text></box> : <Tips theme={theme} width={width} tips={tips} />}
       {chips.length ? <box flexShrink={0} paddingLeft={1} paddingRight={1}><AttachmentPile attachments={chips} theme={theme} /></box> : null}
       <box flexDirection="column" flexShrink={0}>{popup}</box>
       <box height={boxHeight} flexShrink={0}>
@@ -156,7 +163,7 @@ export function RoomComposer({
           border
           borderStyle="rounded"
           borderColor={focused && ready ? theme.accent : theme.dim}
-          title=" secure "
+          title={title}
           titleAlignment="right"
           titleColor={theme.accent}
           flexGrow={1}
