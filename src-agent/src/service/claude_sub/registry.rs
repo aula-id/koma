@@ -45,6 +45,10 @@ use super::PlanCtx;
 /// the reaper gives up on it (leak backstop; `end_turn` normally releases it).
 pub const PARKED_IDLE: Duration = Duration::from_secs(6 * 60 * 60);
 
+/// How long a new session waits for a machine slot (a just-ended turn on this
+/// daemon becoming evictable) before the cap is reported.
+const SLOT_RETRY: Duration = Duration::from_secs(2);
+
 /// Live sub-agent children per daemon.
 pub const MAX_SUBAGENT_CHILDREN: usize = 2;
 
@@ -411,6 +415,31 @@ impl Registry {
         }
     }
 
+    /// A machine slot for a new session child. A full cap first evicts this
+    /// daemon's least recently used idle child (its flock is released on drop).
+    /// A turn that has just ended can still look busy for a moment (its round
+    /// detaching, its scope lock held), so the attempt is retried briefly before
+    /// the cap is reported.
+    async fn take_session_slot(&self, scope: &str) -> Result<SlotGuard, PlanError> {
+        let deadline = Instant::now() + SLOT_RETRY;
+        loop {
+            if let Some(slot) = try_slot(&self.cfg.slot_dir, self.cfg.max_sessions) {
+                return Ok(slot);
+            }
+            if self.evict_idle_session(scope) {
+                if let Some(slot) = try_slot(&self.cfg.slot_dir, self.cfg.max_sessions) {
+                    return Ok(slot);
+                }
+            }
+            if Instant::now() >= deadline {
+                return Err(PlanError::Busy {
+                    max: self.cfg.max_sessions,
+                });
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
     /// Evict this daemon's least recently used idle session child (cap reached).
     fn evict_idle_session(&self, except: &str) -> bool {
         let scopes: Vec<(String, Arc<tokio::sync::Mutex<ScopeState>>)> = self
@@ -772,22 +801,7 @@ impl Registry {
                 });
             }
         } else {
-            let slot = match try_slot(&self.cfg.slot_dir, self.cfg.max_sessions) {
-                Some(s) => s,
-                None => {
-                    if self.evict_idle_session(scope) {
-                        // The evicted child's flock is released on drop.
-                        try_slot(&self.cfg.slot_dir, self.cfg.max_sessions)
-                            .ok_or(PlanError::Busy {
-                                max: self.cfg.max_sessions,
-                            })?
-                    } else {
-                        return Err(PlanError::Busy {
-                            max: self.cfg.max_sessions,
-                        });
-                    }
-                }
-            };
+            let slot = self.take_session_slot(scope).await?;
             on_drop.push(Box::new(move || drop(slot)));
         }
         let sock = self.ensure_listener().await?;

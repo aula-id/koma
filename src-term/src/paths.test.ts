@@ -142,7 +142,8 @@ test("debugBinaryName adds .exe on win32 only", () => {
   expect(debugBinaryName("linux")).toBe("koma")
 })
 
-test("kill and delete reject with stderr on a non-zero exit", async () => {
+// The fake koma is a `#!/bin/sh` script, which Windows cannot execute.
+test.skipIf(process.platform === "win32")("kill and delete reject with stderr on a non-zero exit", async () => {
   const dir = mkdtempSync(join(tmpdir(), "koma bin "))
   const bin = join(dir, "fake-koma")
   writeFileSync(bin, "#!/bin/sh\necho \"no such session\" >&2\nexit 3\n", { mode: 0o755 })

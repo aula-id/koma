@@ -1,4 +1,9 @@
-import { expect, test } from "bun:test"
+import { expect, test as bunTest } from "bun:test"
+
+// The fake koma here is a `.ts` script run through its shebang, which Windows
+// cannot execute (EFTYPE). The screen logic under test is platform-neutral, so
+// these run on macOS and Linux only.
+const test = process.platform === "win32" ? bunTest.skip : bunTest
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
