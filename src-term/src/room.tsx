@@ -9,7 +9,7 @@ import { CLOSED, chosen, completion, dismissed, moved, popupView, type PopupStat
 import { syntaxStyles } from "./syntax.ts"
 import { capLines, forSide, mountedFrom, reduceLines, say, teamCount, userCount, type Item, type Line, type Screen } from "./room-turns.ts"
 import { saveScreen, savedScreen, splitLayout } from "./room-screen.ts"
-import { RoomLink, type EventInfo, type LaneInfo, type LaneRow, type ModelChoice, type RoomFrame } from "./room-link.ts"
+import { RoomLink, type EventInfo, type LaneInfo, type LaneRow, type ModelChoice, type Proposal, type RoomFrame } from "./room-link.ts"
 import { busySummary, clip, eventCells, laneCells, laneHeader, phaseMark, standing } from "./room-status.ts"
 import { classify } from "./room-suggest.ts"
 import { paletteWindowRows } from "./palette.ts"
@@ -50,6 +50,9 @@ export function RoomScreen({
   const [counts, setCounts] = useState<Counts>({ open: 0, verified: 0, returned: 0, reports: 0 })
   const [models, setModels] = useState<ModelList>({ choices: [], lanes: [] })
   const [notice, setNotice] = useState("")
+  // An ultra room saves a model after a yes or no; a secure room applies it at once.
+  const [ultra, setUltra] = useState(false)
+  const [proposal, setProposal] = useState<Proposal | null>(null)
   const [flash, setFlash] = useState("")
   const [inserted, setInserted] = useState<Inserted | null>(null)
   const [browse, setBrowse] = useState<BrowseData | null>(null)
@@ -74,7 +77,13 @@ export function RoomScreen({
   useEffect(() => {
     let dead = false
     const room = new RoomLink(
-      (frame) => { if (!dead) applyFrame(frame, setLines, setLanes, setSwim, setShelf, setMap, setPhase, setCounts, setModels, setNotice, setRoster, setFlash, setInserted, setBrowse, setItem) },
+      (frame) => {
+        if (dead) return
+        if (frame.type === "hello") setUltra(frame.kind === "ultra")
+        if (frame.type === "proposal") { setProposal(frame); return }
+        if (frame.type === "proposal_closed") { setProposal(null); setNotice(closedNotice(frame.outcome)); return }
+        applyFrame(frame, setLines, setLanes, setSwim, setShelf, setMap, setPhase, setCounts, setModels, setNotice, setRoster, setFlash, setInserted, setBrowse, setItem)
+      },
       (text) => { if (!dead && !leaving.current) setPhase(text) },
     )
     link.current = room
@@ -162,6 +171,10 @@ export function RoomScreen({
       onStop={(who) => link.current?.stop(who)}
       onOpenModels={() => link.current?.requestModels()}
       onSetModel={(avatar, lane, model) => { setNotice(""); link.current?.setModel(avatar, lane, model) }}
+      ultra={ultra}
+      proposal={proposal}
+      onPropose={(avatar, lane, choice) => { setNotice(""); link.current?.proposeModel(avatar, lane, choice) }}
+      onDecide={(yes) => { if (proposal) link.current?.decide(proposal.id, yes, proposal.base_revision) }}
     />
   )
 }
@@ -174,7 +187,7 @@ export type Roster = { table: LaneInfo[]; events: EventInfo[]; nowMs: number }
 export type Panes = { lanes: string; swim: string; shelf: string; map: string } & Partial<Roster>
 
 /** The room, drawn from plain data. The screen above owns the link; this owns the layout. */
-export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScreen = () => {}, panes, counts, phase, draft, onDraft, onSend, models = { choices: [], lanes: [] }, notice = "", flash = "", inserted = null, onPaste = () => {}, onPasteImage = () => {}, onInterrupt = () => {}, onStop = () => {}, browse = null, item = null, onBrowse = () => {}, onOpenItem = () => {}, onOpenModels = () => {}, onSetModel = () => {} }: {
+export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScreen = () => {}, panes, counts, phase, draft, onDraft, onSend, models = { choices: [], lanes: [] }, notice = "", flash = "", inserted = null, onPaste = () => {}, onPasteImage = () => {}, onInterrupt = () => {}, onStop = () => {}, browse = null, item = null, onBrowse = () => {}, onOpenItem = () => {}, onOpenModels = () => {}, onSetModel = () => {}, ultra = false, proposal = null, onPropose = () => {}, onDecide = () => {} }: {
   theme: Theme
   syntaxStyle?: SyntaxStyle
   lines: Line[]
@@ -206,6 +219,11 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   onOpenItem?: (key: string) => void
   onOpenModels?: () => void
   onSetModel?: (avatar: string, lane: string, model: string) => void
+  /** An ultra room: a model choice is proposed, then answered yes or no. */
+  ultra?: boolean
+  proposal?: Proposal | null
+  onPropose?: (avatar: string, lane: string, choice: string) => void
+  onDecide?: (yes: boolean) => void
 }) {
   const renderer = useRenderer()
   const { width, height } = useTerminalDimensions()
@@ -331,7 +349,7 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
 
   const view = full
   if (view === "model") {
-    return <ModelPicker theme={theme} choices={models.choices} lanes={models.lanes} notice={notice} onSet={onSetModel} onBack={() => setFull(null)} />
+    return <ModelPicker theme={theme} choices={models.choices} lanes={models.lanes} notice={notice} onSet={onSetModel} onBack={() => setFull(null)} ultra={ultra} proposal={proposal} onPropose={onPropose} onDecide={onDecide} />
   }
   if (view === "shelf" || view === "trajectory" || view === "report") {
     return <BrowseScreen view={view} theme={theme} syntaxStyle={ownStyle} data={browse} item={item} onOpenItem={onOpenItem} onRefresh={onBrowse} onBack={() => setFull(null)} />
@@ -710,6 +728,11 @@ export function authorInk(author: string, theme: Theme): string {
   return theme.success
 }
 
+/** The line under the picker once a proposal is over. A refusal arrives as its own notice frame. */
+export function closedNotice(outcome: string): string {
+  return outcome === "saved" ? "Saved for every project." : outcome === "discarded" ? "Not saved." : ""
+}
+
 function applyFrame(
   frame: RoomFrame,
   setLines: (update: (current: Line[]) => Line[]) => void,
@@ -729,7 +752,7 @@ function applyFrame(
 ): void {
   switch (frame.type) {
     case "hello":
-      setPhase(frame.kind === "secure" ? "connected" : `daemon kind is ${frame.kind}`)
+      setPhase(frame.kind === "secure" || frame.kind === "ultra" ? "connected" : `daemon kind is ${frame.kind}`)
       break
     case "chief":
     case "lane":

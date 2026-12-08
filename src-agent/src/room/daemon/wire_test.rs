@@ -626,3 +626,6 @@ async fn an_unknown_frame_still_closes_the_connection() {
     assert!(end.is_ok(), "the daemon closed the connection");
     bench.stop();
 }
+
+#[path = "wire_ultra_test.rs"]
+mod ultra;

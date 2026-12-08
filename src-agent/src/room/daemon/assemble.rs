@@ -15,6 +15,8 @@ use tokio::task::JoinHandle;
 use super::super::actor::{spawn_room_in, BuiltinHost, RoomConfig, RoomHandle};
 use super::super::lane::ModelClient;
 use super::super::registry::{overlay_dir_for, RegistryHandle};
+use super::super::ultra::layer::{retire_session_overlay, RouteInfo, UserSource};
+use super::super::ultra::preset_store::PresetStore;
 use super::super::shelf::Shelf;
 use super::super::work::{Coordinator, WorkStore};
 
@@ -28,6 +30,8 @@ pub struct RoomSession {
     /// The registry the room reads, so the daemon can reload it after an overlay edit.
     pub registry: Arc<RegistryHandle>,
     ticker: JoinHandle<()>,
+    /// Set when an ultra room set an old per-session overlay aside (rule L14): a line to show once.
+    pub dropped_overlay: Option<String>,
 }
 
 impl RoomSession {
@@ -52,10 +56,39 @@ impl RoomSession {
         config: RoomConfig,
         template: Option<PathBuf>,
     ) -> Result<Self, String> {
+        let registry = Arc::new(RegistryHandle::with_layers(template, overlay_dir_for(session_dir))?);
+        Self::start(session_dir, registry, model, builtins, config)
+    }
+
+    /// Open an ultra room for `preset`: the embedded preset, then the global store `store`. No
+    /// template and no session overlay is read; one found in the session is set aside (L14).
+    /// The 1 s ticker also polls the store, so another room's save reaches this one.
+    pub fn open_ultra(
+        session_dir: &Path,
+        preset: &str,
+        store: PresetStore,
+        route: Arc<RouteInfo>,
+        model: Arc<dyn ModelClient>,
+        builtins: Arc<dyn BuiltinHost>,
+        config: RoomConfig,
+    ) -> Result<Self, String> {
+        let dropped = retire_session_overlay(session_dir);
+        let registry = Arc::new(RegistryHandle::for_user_layer(preset, UserSource::new(store, route))?);
+        let mut session = Self::start(session_dir, registry, model, builtins, config)?;
+        session.dropped_overlay = dropped;
+        Ok(session)
+    }
+
+    fn start(
+        session_dir: &Path,
+        registry: Arc<RegistryHandle>,
+        model: Arc<dyn ModelClient>,
+        builtins: Arc<dyn BuiltinHost>,
+        config: RoomConfig,
+    ) -> Result<Self, String> {
         let db = super::super::room_db_path(session_dir);
         let shelf = Arc::new(Shelf::open(&db).map_err(|e| e.0)?);
         let store = WorkStore::open(&db)?;
-        let registry = Arc::new(RegistryHandle::with_layers(template, overlay_dir_for(session_dir))?);
         let policy = crate::room::policy::resolve(&registry.current().preset.workflow)?;
         let coordinator = Arc::new(
             Coordinator::new(store, Arc::clone(&shelf), Arc::clone(&registry)).with_policy(policy).with_workspace(config.workspace.clone()),
@@ -71,17 +104,20 @@ impl RoomSession {
         );
 
         let to_actor = room.to_actor.clone();
+        let polled = Arc::clone(&registry);
         let ticker = tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_millis(TICK_MS));
             interval.tick().await; // the first tick fires immediately; skip it
             loop {
                 interval.tick().await;
+                // An ultra room picks up what another room saved (a stat of two files, nothing else).
+                polled.poll_user_layer();
                 if to_actor.send(super::super::actor::ActorMsg::Tick).is_err() {
                     break; // the actor is gone
                 }
             }
         });
-        Ok(Self { room, registry, ticker })
+        Ok(Self { room, registry, ticker, dropped_overlay: None })
     }
 }
 

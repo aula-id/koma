@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use crate::dto::chat::ToolCall;
 use crate::room::actor::BuiltinHost;
@@ -16,9 +16,14 @@ use crate::room::lane::{LaneKind, ToolSpec};
 use crate::room::registry::HOST_HANDLERS;
 use crate::tool::{all_tools, execute_tool, ToolCtx};
 
+/// Builds the tool context of an avatar that has none yet (a minion added while the room runs).
+pub type CtxFactory = Box<dyn Fn(&str) -> Arc<ToolCtx> + Send + Sync>;
+
 pub struct CtxBuiltins {
-    /// One tool context per avatar. Empty means every avatar uses `fallback`.
-    by_avatar: BTreeMap<String, Arc<ToolCtx>>,
+    /// One tool context per avatar. An avatar with none uses what `factory` builds for it, or
+    /// `fallback`. It is a lock because a minion added in another room appears while this room runs.
+    by_avatar: RwLock<BTreeMap<String, Arc<ToolCtx>>>,
+    factory: Option<CtxFactory>,
     fallback: Arc<ToolCtx>,
     chat_specs: Vec<ToolSpec>,
     work_specs: Vec<ToolSpec>,
@@ -47,7 +52,8 @@ impl CtxBuiltins {
             skills: Default::default(),
             registry: Default::default(),
             git: Default::default(),
-            by_avatar,
+            by_avatar: RwLock::new(by_avatar),
+            factory: None,
             fallback,
             chat_specs,
             work_specs,
@@ -70,7 +76,8 @@ impl CtxBuiltins {
             skills: Default::default(),
             registry: Default::default(),
             git: Default::default(),
-            by_avatar: BTreeMap::new(),
+            by_avatar: RwLock::new(BTreeMap::new()),
+            factory: None,
             fallback: Arc::new(ctx),
             chat_specs: host_tool_specs(),
             work_specs: host_tool_specs(),
@@ -130,8 +137,37 @@ impl CtxBuiltins {
         }
     }
 
-    fn ctx(&self, avatar: &str) -> &ToolCtx {
-        self.by_avatar.get(avatar).unwrap_or(&self.fallback)
+    /// Build the tool context of an avatar that has none yet with `factory`, once, the first time
+    /// a lane of it asks.
+    pub fn with_ctx_factory(mut self, factory: CtxFactory) -> Self {
+        self.factory = Some(factory);
+        self
+    }
+
+    /// Give `avatar` its own tool context (or replace it).
+    pub fn set_ctx(&self, avatar: &str, ctx: Arc<ToolCtx>) {
+        self.by_avatar.write().unwrap_or_else(|e| e.into_inner()).insert(avatar.to_string(), ctx);
+    }
+
+    /// Forget a removed avatar's context.
+    pub fn drop_ctx(&self, avatar: &str) {
+        self.by_avatar.write().unwrap_or_else(|e| e.into_inner()).remove(avatar);
+    }
+
+    /// The avatar's tool context: its own, else one the factory builds and remembers, else the
+    /// room's.
+    fn ctx_for(&self, avatar: &str) -> Arc<ToolCtx> {
+        if let Some(ctx) = self.by_avatar.read().unwrap_or_else(|e| e.into_inner()).get(avatar) {
+            return Arc::clone(ctx);
+        }
+        let Some(factory) = &self.factory else { return Arc::clone(&self.fallback) };
+        let built = factory(avatar);
+        let mut map = self.by_avatar.write().unwrap_or_else(|e| e.into_inner());
+        Arc::clone(map.entry(avatar.to_string()).or_insert(built))
+    }
+
+    fn ctx(&self, avatar: &str) -> ToolCtx {
+        (*self.ctx_for(avatar)).clone()
     }
 }
 
@@ -165,7 +201,7 @@ impl CtxBuiltins {
         let lane = format!("{avatar}.{}", if kind == LaneKind::Chat { "chat" } else { "work" });
         let args: serde_json::Value = serde_json::from_str(&crate::dto::chat::sanitize_tool_arguments(&call.function.arguments))
             .unwrap_or_else(|_| serde_json::json!({}));
-        let mut ctx = self.ctx(avatar).clone();
+        let mut ctx = self.ctx(avatar);
         if let Some(cwd) = self.state.cwd(&lane) {
             ctx.workspace = cwd;
         }
@@ -239,7 +275,7 @@ impl BuiltinHost for CtxBuiltins {
             .unwrap_or_else(|_| serde_json::json!({}));
         // The lane's own view of the session context: where it has `cd`'d to, and
         // its own archive for recalling history and keeping a checklist.
-        let mut ctx = self.ctx(avatar).clone();
+        let mut ctx = self.ctx(avatar);
         if let Some(cwd) = self.state.cwd(&lane) {
             ctx.workspace = cwd;
         }

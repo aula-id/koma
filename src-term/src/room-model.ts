@@ -22,3 +22,34 @@ export function filterModels(choices: ModelChoice[], query: string): ModelChoice
     return words.every((w) => hay.includes(w))
   })
 }
+
+/** The line under the picker when a row is disabled. The daemon sends the canonical text with each such row. */
+export function disabledNote(choices: ModelChoice[]): string {
+  return choices.find((c) => c.available === false && c.reason)?.reason ?? ""
+}
+
+/** Whether a row can be picked. Rows from older daemons carry no flag and are usable. */
+export const usable = (choice: ModelChoice): boolean => choice.available !== false
+
+export type SaveChoice = "no" | "yes"
+export type SaveKey = { name?: string; ctrl?: boolean; meta?: boolean; shift?: boolean }
+
+/**
+ * The shared save prompt ("Save <what> for every project?"). No is the default, so a bare Enter
+ * discards. `y` is Yes at once; Tab (or the arrows) moves to Yes and Enter then confirms it; Esc
+ * and `n` are No. Returns the new highlight and, when the key settles it, the answer.
+ */
+export function saveKey(selected: SaveChoice, key: SaveKey): { selected: SaveChoice; answer?: SaveChoice } {
+  if (key.ctrl || key.meta) return { selected }
+  switch (key.name) {
+    case "y": return { selected: "yes", answer: "yes" }
+    case "n":
+    case "escape": return { selected: "no", answer: "no" }
+    case "tab": return { selected: selected === "no" ? "yes" : "no" }
+    case "left": return { selected: "no" }
+    case "right": return { selected: "yes" }
+    case "return":
+    case "enter": return { selected, answer: selected }
+    default: return { selected }
+  }
+}

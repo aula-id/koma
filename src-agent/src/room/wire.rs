@@ -57,6 +57,13 @@ pub enum RoomClient {
     },
     /// Empty the target (or decline to set one).
     ClearTarget,
+    /// `/model` in an ultra room: ask what saving this choice for every project would change.
+    /// Answered by [`RoomServer::Proposal`]; nothing is written until [`RoomClient::Decide`].
+    /// An empty `choice` returns the lane to the session default.
+    ProposeModel { avatar: String, lane: String, choice: String },
+    /// The user's answer to a [`RoomServer::Proposal`], echoing its `id` and `base_revision`.
+    /// A host sends `yes: true` only after an explicit confirmation whose default is No.
+    Decide { id: String, yes: bool, base_revision: String },
     GetChecklist,
     /// `/target`: open the target card.
     AskTarget,
@@ -77,6 +84,9 @@ pub enum SdkAttachment {
 /// [`RoomServer::Hello`].
 pub const SDK_FEATURES: &[&str] = &["sdk_user", "sdk_reload"];
 
+/// What an ultra room adds to [`SDK_FEATURES`] in its hello: capability flags, not methods.
+pub const ULTRA_FEATURES: &[&str] = &["presets", "proposals"];
+
 /// A model registered in the coding agent.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelChoice {
@@ -84,6 +94,16 @@ pub struct ModelChoice {
     pub name: String,
     pub model_id: String,
     pub provider: String,
+    /// False for a row the room cannot use (ClaudeAI (Plan) in an ultra room). Older daemons omit it.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub available: bool,
+    /// Why a row is not available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 /// The model one lane runs, as a label.
@@ -165,6 +185,21 @@ pub enum RoomServer {
     Notice { text: String },
     /// The checklist, sent on attach and on every change.
     Checklist { slots: Vec<crate::room::policy::target::SlotView> },
+    /// A save waiting for the user's yes or no, answering [`RoomClient::ProposeModel`]. `draft`
+    /// is what was proposed; `base_revision` goes back unchanged in [`RoomClient::Decide`].
+    Proposal {
+        id: String,
+        what: String,
+        title: String,
+        body: String,
+        #[serde(default)]
+        draft: serde_json::Value,
+        #[serde(default)]
+        warnings: Vec<String>,
+        base_revision: String,
+    },
+    /// A proposal is over: `saved`, `discarded`, `conflict`, `expired`, `stale` or `failed`.
+    ProposalClosed { id: String, outcome: String },
     /// Opens the target-branch card.
     TargetAsk {
         reason: String,
@@ -268,6 +303,18 @@ impl RoomServer {
             features: SDK_FEATURES.iter().map(|f| f.to_string()).collect(),
             version,
             template_revision,
+        }
+    }
+
+    /// The handshake of an ultra room: `kind: "ultra"`, the SDK frames and the ultra capability
+    /// flags. It has no template layer.
+    pub fn hello_ultra(replayed: usize, version: String) -> Self {
+        RoomServer::Hello {
+            kind: "ultra".into(),
+            replayed,
+            features: SDK_FEATURES.iter().chain(ULTRA_FEATURES).map(|f| f.to_string()).collect(),
+            version,
+            template_revision: None,
         }
     }
 

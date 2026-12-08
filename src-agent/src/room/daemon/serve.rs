@@ -220,7 +220,11 @@ async fn handle_conn(
     let (replayed_tx, replayed_rx) = oneshot::channel();
     let _ = sub_tx.send(Subscription { tx, replayed: replayed_tx });
     let replayed = replayed_rx.await.unwrap_or(0);
-    let hello = RoomServer::hello(replayed, crate::model::store::build_fingerprint(), book.template_revision());
+    let hello = if book.is_ultra() {
+        RoomServer::hello_ultra(replayed, crate::model::store::build_fingerprint())
+    } else {
+        RoomServer::hello(replayed, crate::model::store::build_fingerprint(), book.template_revision())
+    };
     write_json(&mut write, &hello).await?;
     // The replayed status can be minutes old: ask for a current one.
     let _ = to_actor.send(ActorMsg::Resync);
@@ -275,8 +279,32 @@ async fn handle_conn(
                         write_json(&mut write, &models_frame(&book)).await?;
                     }
                     RoomClient::SetModel { avatar, lane, model } => {
-                        if let Err(text) = book.set(&avatar, &lane, &model) {
+                        // An ultra room saves a model only after a yes (ProposeModel, Decide).
+                        let result = if book.is_ultra() {
+                            Err("This room saves a model after a yes or no. Use /model.".to_string())
+                        } else {
+                            book.set(&avatar, &lane, &model)
+                        };
+                        if let Err(text) = result {
                             write_json(&mut write, &RoomServer::Notice { text }).await?;
+                        }
+                        write_json(&mut write, &models_frame(&book)).await?;
+                    }
+                    RoomClient::ProposeModel { avatar, lane, choice } => {
+                        let frame = match book.propose_model(&avatar, &lane, &choice) {
+                            Ok(proposal) => proposal,
+                            Err(text) => RoomServer::Notice { text },
+                        };
+                        write_json(&mut write, &frame).await?;
+                    }
+                    RoomClient::Decide { id, yes, base_revision } => {
+                        // A commit can wait on another process's lock and fsyncs: off the async workers.
+                        let blocking = Arc::clone(&book);
+                        let frames = tokio::task::spawn_blocking(move || blocking.decide(&id, yes, &base_revision))
+                            .await
+                            .unwrap_or_else(|_| vec![RoomServer::Notice { text: "Couldn't save. Nothing changed.".into() }]);
+                        for frame in frames {
+                            write_json(&mut write, &frame).await?;
                         }
                         write_json(&mut write, &models_frame(&book)).await?;
                     }

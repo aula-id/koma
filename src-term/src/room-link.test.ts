@@ -61,3 +61,44 @@ test("a message sent before the daemon answers is delivered once it connects", a
   server.close()
   expect(got).toEqual(["hello", { user: { text: "first words" } }, { paste: { text: "pasted" } }])
 })
+
+test("an ultra room's proposal and its close parse, and a Plan row says why it is off", () => {
+  expect(parseRoomFrame({ hello: { kind: "ultra", features: ["presets", "proposals"] } })).toEqual({ type: "hello", kind: "ultra" })
+  expect(parseRoomFrame({ proposal: { id: "p1", what: "model", title: "Save Fast for chief (chat) for every project?", body: "Every Casual room picks it up.", draft: { avatar: "chief" }, warnings: ["w"], base_revision: "ab12" } })).toEqual({
+    type: "proposal", id: "p1", what: "model", title: "Save Fast for chief (chat) for every project?", body: "Every Casual room picks it up.", warnings: ["w"], base_revision: "ab12",
+  })
+  expect(parseRoomFrame({ proposal: { id: "p2", title: "t", base_revision: "x" } })).toMatchObject({ type: "proposal", warnings: [], body: "" })
+  expect(parseRoomFrame({ proposal_closed: { id: "p1", outcome: "saved" } })).toEqual({ type: "proposal_closed", id: "p1", outcome: "saved" })
+  const plan = { id: "m9", name: "PlanM", model_id: "plan-1", provider: "claude", available: false, reason: "ClaudeAI (Plan) isn't available in /ultra" }
+  expect(parseRoomFrame({ models: { choices: [plan, { id: "m1", name: "Fast", model_id: "f", provider: "acme" }], lanes: [] } })).toEqual({
+    type: "models", lanes: [], choices: [plan, { id: "m1", name: "Fast", model_id: "f", provider: "acme" }],
+  })
+})
+
+test("proposeModel and decide send their frames, queued until the daemon connects", async () => {
+  const sock = process.platform === "win32" ? String.raw`\\.\pipe\koma-link-ultra-${process.pid}-${Date.now()}` : `${mkdtempSync("/tmp/koma-link-")}/s.sock`
+  const got: unknown[] = []
+  const server = createServer((c) => {
+    const reader = new FrameReader()
+    c.on("data", (d: Buffer) => { for (const f of reader.push(d)) got.push(f) })
+  })
+  await new Promise<void>((r) => server.listen(sock, () => r()))
+  const link = new RoomLink(() => {}, () => {})
+  link.proposeModel("chief", "chat", "m1")
+  link.proposeModel("chief", "chat", "")
+  link.decide("p1", true, "ab12")
+  link.decide("p1", false, "ab12")
+  const socket = createConnection({ path: sock })
+  await new Promise<void>((r) => socket.once("connect", () => r()))
+  link.attach(socket)
+  await Bun.sleep(60)
+  link.close()
+  server.close()
+  expect(got).toEqual([
+    "hello",
+    { propose_model: { avatar: "chief", lane: "chat", choice: "m1" } },
+    { propose_model: { avatar: "chief", lane: "chat", choice: "" } },
+    { decide: { id: "p1", yes: true, base_revision: "ab12" } },
+    { decide: { id: "p1", yes: false, base_revision: "ab12" } },
+  ])
+})

@@ -4,20 +4,26 @@ import type { Theme } from "./theme.ts"
 import { Choice } from "./chat.tsx"
 import { Panel } from "./modes/bits.tsx"
 import { paletteWindow } from "./palette.ts"
-import { filterModels, minions } from "./room-model.ts"
-import type { LaneRow, ModelChoice } from "./room-link.ts"
+import { disabledNote, filterModels, minions, usable } from "./room-model.ts"
+import { SavePrompt } from "./room-save.tsx"
+import type { LaneRow, ModelChoice, Proposal } from "./room-link.ts"
 
 type Step = "minion" | "lane" | "model"
-type Row = { key: string; label: string; detail: string }
+type Row = { key: string; label: string; detail: string; off?: boolean }
 
 /** Pick a minion, then one of its lanes, then a model registered in the coding agent. */
-export function ModelPicker({ theme, choices, lanes, notice, onSet, onBack }: {
+export function ModelPicker({ theme, choices, lanes, notice, onSet, onBack, ultra = false, proposal = null, onPropose = () => {}, onDecide = () => {} }: {
   theme: Theme
   choices: ModelChoice[]
   lanes: LaneRow[]
   notice: string
   onSet: (avatar: string, lane: string, model: string) => void
   onBack: () => void
+  /** An ultra room: a choice becomes a proposal the user answers yes or no, instead of applying at once. */
+  ultra?: boolean
+  proposal?: Proposal | null
+  onPropose?: (avatar: string, lane: string, choice: string) => void
+  onDecide?: (yes: boolean) => void
 }) {
   const { height, width } = useTerminalDimensions()
   const team = minions(lanes)
@@ -41,7 +47,12 @@ export function ModelPicker({ theme, choices, lanes, notice, onSet, onBack }: {
         ? (minion?.lanes ?? []).map((l) => ({ key: l.lane, label: l.lane, detail: l.model }))
         : [
             ...(query ? [] : [{ key: "", label: "session default", detail: "inherit the model of this session" }]),
-            ...matches.map((c) => ({ key: c.id, label: c.name, detail: [c.provider, c.model_id].filter(Boolean).join(" · ") })),
+            ...matches.map((c) => ({
+              key: c.id,
+              label: c.name,
+              detail: usable(c) ? [c.provider, c.model_id].filter(Boolean).join(" · ") : "not available",
+              off: !usable(c),
+            })),
           ]
   const selected = Math.min(at, Math.max(0, rows.length - 1))
   const visible = Math.max(3, height - (step === "model" ? 11 : 8))
@@ -68,6 +79,16 @@ export function ModelPicker({ theme, choices, lanes, notice, onSet, onBack }: {
       setStep("model")
       setQuery("")
       setAt(0)
+    } else if (row.off) {
+      // A disabled row is shown, not picked; the line under the list says why.
+      setDone(disabledNote(choices))
+    } else if (ultra) {
+      // Nothing is saved yet: the daemon answers with a proposal, and the prompt below asks.
+      onPropose(who, lane, row.key)
+      setDone("")
+      setStep("minion")
+      setQuery("")
+      setAt(Math.max(0, team.findIndex((m) => m.avatar === who)))
     } else {
       onSet(who, lane, row.key)
       setDone(`${minion?.display || who} · ${lane} → ${row.label}`)
@@ -79,6 +100,8 @@ export function ModelPicker({ theme, choices, lanes, notice, onSet, onBack }: {
 
   useKeyboard((key) => {
     if (key.eventType === "release") return
+    // The save prompt owns every key while it is up; the picker behind it must not move.
+    if (ultra && proposal) return
     if (key.name === "escape") return back()
     if (key.name === "q" && step !== "model" && !key.ctrl && !key.meta) return back()
     if (key.name === "up") return setAt(Math.max(0, selected - 1))
@@ -93,6 +116,9 @@ export function ModelPicker({ theme, choices, lanes, notice, onSet, onBack }: {
   const place = rows.length > visible ? ` · ${start + 1}-${start + shown.length} of ${rows.length}` : ""
   const status = step === "model" ? `now: ${current}${place}` : (notice || done || place.slice(3)) || undefined
 
+  if (ultra && proposal) return <SavePrompt theme={theme} proposal={proposal} onAnswer={onDecide} />
+  const note = step === "model" ? disabledNote(choices) : ""
+
   return (
     <box
       flexDirection="column" flexGrow={1} backgroundColor={theme.bg} paddingTop={1}
@@ -106,7 +132,7 @@ export function ModelPicker({ theme, choices, lanes, notice, onSet, onBack }: {
         <text flexShrink={0}>
           <span fg={theme.fg}>Koma</span>
           <span fg={theme.dim}> | </span>
-          <span fg={theme.accent}>secure room · model</span>
+          <span fg={theme.accent}>{ultra ? "ultra · model" : "secure room · model"}</span>
         </text>
         <text fg={theme.dim} onMouseDown={back}>Back (esc)</text>
       </box>
@@ -132,9 +158,10 @@ export function ModelPicker({ theme, choices, lanes, notice, onSet, onBack }: {
           {rows.length === 0 ? (
             <text fg={theme.dim} paddingLeft={1}>{step === "model" ? (choices.length === 0 ? "No model is registered in the coding agent. Add one with /settings." : "Nothing matches.") : "The room has not listed its minions yet."}</text>
           ) : shown.map((row, index) => (
-            <Choice key={`${row.key}-${start + index}`} label={row.label} detail={row.detail} theme={theme} selected={start + index === selected} onPress={() => choose(start + index)} />
+            <Choice key={`${row.key}-${start + index}`} label={row.label} detail={row.detail} theme={theme} neutral={row.off} selected={start + index === selected} onPress={() => choose(start + index)} />
           ))}
         </Panel>
+        {note ? <box flexShrink={0} paddingLeft={1}><text fg={theme.dim} wrapMode="word">{note}</text></box> : null}
         <box height={1} flexShrink={0} paddingLeft={1}>
           <text fg={theme.dim} wrapMode="none">{pickerHint(step === "model", Math.max(1, width - 5))}</text>
         </box>
