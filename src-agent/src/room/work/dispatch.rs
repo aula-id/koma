@@ -295,3 +295,7 @@ pub fn report_dispatch(
     let key = format!("report-queue:{}", hash(&(&snapshot, &gaps.0)));
     assign(conn, registry, work, &mut assignments, &reporter, AssignmentKind::Report, prompt, key, snapshot, Some(verified.id))
 }
+
+#[cfg(test)]
+#[path = "parity_dispatch_tests.rs"]
+mod parity_dispatch_tests;

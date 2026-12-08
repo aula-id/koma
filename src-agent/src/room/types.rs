@@ -222,3 +222,7 @@ mod tests {
         assert!(!same_references(&[r("a", 1)], &[r("a", 2)]));
     }
 }
+
+#[cfg(test)]
+#[path = "parity_types_tests.rs"]
+mod parity_types_tests;

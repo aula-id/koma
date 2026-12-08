@@ -222,3 +222,7 @@ impl Clerk {
         ))
     }
 }
+
+#[cfg(test)]
+#[path = "parity_clerk_tests.rs"]
+mod parity_clerk_tests;

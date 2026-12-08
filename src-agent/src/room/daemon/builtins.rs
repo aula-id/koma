@@ -313,3 +313,7 @@ impl BuiltinHost for CtxBuiltins {
         specs
     }
 }
+
+#[cfg(test)]
+#[path = "parity_builtins_tests.rs"]
+mod parity_builtins_tests;

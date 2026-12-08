@@ -356,3 +356,7 @@ fn check_duplicates(input: &AuditInput<'_>, out: &mut Vec<Finding>) -> Result<()
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "parity_audit_tests.rs"]
+mod parity_audit_tests;

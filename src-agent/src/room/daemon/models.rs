@@ -528,3 +528,7 @@ mod tests {
         assert!(book.registry.current().avatar("red-api").is_some());
     }
 }
+
+#[cfg(test)]
+#[path = "parity_models_tests.rs"]
+mod parity_models_tests;

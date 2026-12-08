@@ -226,3 +226,7 @@ mod tests {
         assert!(item(&shelf, "notes/nope").is_none());
     }
 }
+
+#[cfg(test)]
+#[path = "parity_browse_tests.rs"]
+mod parity_browse_tests;

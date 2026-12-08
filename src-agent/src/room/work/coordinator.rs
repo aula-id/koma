@@ -781,3 +781,11 @@ fn require_chief(caller: &Caller, message: &str) -> R<()> {
         Caller::Lane { .. } => Err(message.to_string()),
     }
 }
+
+#[cfg(test)]
+#[path = "parity_delegate_tests.rs"]
+mod parity_delegate_tests;
+
+#[cfg(test)]
+#[path = "parity_finish_tests.rs"]
+mod parity_finish_tests;
