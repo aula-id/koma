@@ -324,3 +324,37 @@ test.skipIf(process.platform === "win32")("entering the secure room keeps the ho
     if (saved.data === undefined) delete process.env.KOMA_TEST_DATA_DIR; else process.env.KOMA_TEST_DATA_DIR = saved.data
   }
 })
+
+// `/ultra` mounts the same RoomScreen with a picker phase first. The picker, the loading screen and
+// the room must keep one hook count, and Esc on the picker leaves without opening anything.
+test.skipIf(process.platform === "win32")("entering /ultra shows the picker and keeps the hook order", async () => {
+  const transport = new Transport(), ctrlC = { current: () => {} }
+  const saved = { bin: process.env.KOMA_BIN, data: process.env.KOMA_TEST_DATA_DIR }
+  process.env.KOMA_BIN = "/usr/bin/true"
+  process.env.KOMA_TEST_DATA_DIR = mkdtempSync(join(tmpdir(), "koma-ultra-hooks-"))
+  function Harness() {
+    const renderer = useRenderer()
+    const style = useMemo(() => SyntaxStyle.fromStyles({}, renderer.nativeScene), [renderer])
+    useEffect(() => () => style.destroy(), [style])
+    return <SessionScreen id="s" transport={transport} syntaxStyle={style} ctrlC={ctrlC} onExit={() => {}} onHome={() => {}} onOpen={() => {}} onRemote={() => {}} onPalette={() => {}} />
+  }
+  let view!: Awaited<ReturnType<typeof testRender>>
+  await act(async () => { view = await testRender(<Harness />, { width: 80, height: 24, exitOnCtrlC: false }) })
+  try {
+    await settle(view)
+    Object.assign(transport, { remote: false })
+    await act(async () => { transport.emit({ EnterUltra: { preset: null, legacy: false } }) })
+    await view.renderOnce()
+    const frame = view.captureCharFrame()
+    expect(frame).toContain("pick a preset")
+    expect(frame).toContain("Casual")
+    expect(frame).toContain("Security")
+    await act(async () => { view.mockInput.pressEscape(); await Bun.sleep(50) })
+    await view.renderOnce()
+    expect(view.captureCharFrame()).toContain("Welcome to Koma")
+  } finally {
+    await act(async () => { await view.dispose() })
+    if (saved.bin === undefined) delete process.env.KOMA_BIN; else process.env.KOMA_BIN = saved.bin
+    if (saved.data === undefined) delete process.env.KOMA_TEST_DATA_DIR; else process.env.KOMA_TEST_DATA_DIR = saved.data
+  }
+})

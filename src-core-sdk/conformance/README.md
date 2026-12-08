@@ -232,3 +232,11 @@ started and removes its data directory.
 and then on an empty one, with `KOMA_TELEMETRY=0` and `KOMA_TEST_OFFLINE=1`: every
 `config`, `sessions`, `usage`, `skills` and `room` read answers empty, `missing` or
 `not_found` (never `io_error`), and the reads create nothing in the data directory.
+
+## Unreleased /ultra additions
+
+`KOMA_FAKE_ULTRA=1` gives the peer the daemon's `/ultra` dev gate (any scenario with rooms, e.g. `room`). It then
+advertises the `presets` and `checklist` features and the methods `room.retire`, `room.checklist` and
+`room.target.set`; `room.open` accepts `preset` (the room id is `uuid5(OID, "ultra:<preset>:<parent>")`), rooms and room
+session rows carry `preset`, and `room.target.set` refuses `main`/`master` without `confirm_default_branch`
+(`target_refused`). Without the variable none of that exists and `room.open{preset}` is `out_of_range`.

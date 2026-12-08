@@ -180,9 +180,10 @@ export function sessionLockPath(cwd: string, sessionId: string): string {
 }
 
 /** Start a session daemon. `secure` runs the room instead of the coding daemon. */
-export function spawnDaemon(sessionId: string, kind?: "secure", env?: Record<string, string>): void {
+export function spawnDaemon(sessionId: string, kind?: "secure" | "ultra", env?: Record<string, string>, preset?: string): void {
   const args = ["--daemon", "--session", sessionId]
   if (kind === "secure") args.push("--kind", "secure")
+  if (kind === "ultra") args.push("--kind", "ultra", "--preset", preset ?? "casual")
   const child = spawn(komaBin(), args, {
     detached: true,
     stdio: "ignore",
@@ -287,4 +288,51 @@ export async function openRoom(chatId: string): Promise<string> {
 /** Stop this chat's room daemon. */
 export async function stopRoom(chatId: string): Promise<void> {
   await killSession(roomSessionId(chatId))
+}
+
+/** The presets /ultra offers. The same ids the daemon compiles in. */
+export const ULTRA_PRESETS = ["casual", "ultracode", "security"] as const
+
+/**
+ * An ultra room is its own daemon, one per chat: `uuid5(OID, "ultra:<preset>:<chat>")`. The Rust
+ * `ultra_room_id` derives the same id; `paths.test.ts` pins both to the same literals.
+ */
+export function ultraRoomId(preset: string, chatId: string): string {
+  return uuidV5Simple(NAMESPACE_OID, `ultra:${preset}:${chatId}`)
+}
+
+/** True while this chat's ultra room of `preset` is accepting connections. */
+export function ultraRunning(preset: string, chatId: string): Promise<boolean> {
+  return probeSocket(socketPath(ultraRoomId(preset, chatId)))
+}
+
+/** Start the ultra room daemon of `preset` unless it is up, and wait for it. Returns the room's session id. */
+export async function openUltraRoom(chatId: string, preset: string): Promise<string> {
+  const id = ultraRoomId(preset, chatId)
+  const path = socketPath(id)
+  if (await probeSocket(path)) return id
+  spawnDaemon(id, "ultra", { KOMA_ROOM_PARENT: chatId }, preset)
+  const deadline = Date.now() + 12000
+  while (!(await probeSocket(path))) {
+    if (Date.now() > deadline) throw new Error(`the ${preset} room did not accept on ${path}`)
+    await Bun.sleep(100)
+  }
+  return id
+}
+
+/** Stop this chat's ultra room of `preset`. */
+export async function stopUltraRoom(chatId: string, preset: string): Promise<void> {
+  await killSession(ultraRoomId(preset, chatId))
+}
+
+/**
+ * Finish a wipe after the room said `WipeDone`: `koma ultra retire` deletes the room directory and
+ * points the chat at `next`. Resolves with an error text, or null when it is done.
+ */
+export async function retireUltraRoom(chatId: string, next: string | null): Promise<string | null> {
+  const args = ["ultra", "retire", "--parent", chatId, ...(next ? ["--to", next] : [])]
+  const proc = Bun.spawn([komaBin(), ...args], { stdout: "ignore", stderr: "pipe", stdin: "ignore", env: childEnv() })
+  const err = new Response(proc.stderr).text()
+  const code = await proc.exited
+  return code === 0 ? null : (await err).trim() || `exit ${code}`
 }

@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { createServer, type Socket } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { daemonReleased, dataDir, debugBinaryName, rustCanonicalForm, uuidV5Simple, ensureDaemon, holdDaemon, releaseDaemon, savedPalette, sessionDir, socketPath } from "./paths.ts"
+import { daemonReleased, dataDir, debugBinaryName, rustCanonicalForm, uuidV5Simple, ensureDaemon, holdDaemon, releaseDaemon, savedPalette, sessionDir, socketPath, ultraRoomId } from "./paths.ts"
 import { DaemonLink } from "./socket.ts"
 import { encodeFrame, FrameReader } from "./protocol.ts"
 
@@ -158,4 +158,14 @@ test.skipIf(process.platform === "win32")("kill and delete reject with stderr on
     else process.env.KOMA_BIN = previous
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+// The same literals are pinned in Rust (`room::tests::ultra_room_ids_match_the_terminal_derivation`).
+// If either derivation drifts, the terminal would probe a socket no daemon listens on.
+test("ultra room ids match the Rust derivation", () => {
+  const parent = "0123456789abcdef0123456789abcdef"
+  expect(ultraRoomId("casual", parent)).toBe("200380da86f6586abd285885eb13e5ea")
+  expect(ultraRoomId("ultracode", parent)).toBe("6b574b22d1bf510c878fbe4b6b8dcc63")
+  expect(ultraRoomId("security", parent)).toBe("b0d36506b8265305be2230661918edbb")
+  expect(ultraRoomId("casual", "parent")).toBe("86296b7df3ae591285da2d26f9f0149e")
 })

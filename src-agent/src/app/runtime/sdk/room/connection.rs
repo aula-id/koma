@@ -33,7 +33,7 @@ pub struct Hello {
 impl Hello {
     fn parse(frame: &Value) -> Option<Self> {
         let hello = frame.get("hello")?;
-        if hello.get("kind").and_then(Value::as_str) != Some("secure") {
+        if !matches!(hello.get("kind").and_then(Value::as_str), Some("secure" | "ultra")) {
             return None;
         }
         Some(Self {

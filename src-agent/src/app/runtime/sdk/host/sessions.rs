@@ -133,6 +133,10 @@ pub struct SessionRow {
     pub parent_session_id: Option<String>,
     pub room_session_id: Option<String>,
     pub room_live: bool,
+    /// The preset of an ultra room. Emitted only when the coding daemon runs with the `/ultra`
+    /// dev gate (until the release flip), so the wire is unchanged otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -436,8 +440,11 @@ fn delete_session(host: &dyn SessionHost, id: &str) -> Result<DeleteResult, RpcE
     let orphaned = if room {
         None
     } else {
-        let child = crate::room::room_session_id(id);
-        rows.iter().any(|row| row.uuid == child).then_some(child)
+        let mut children = vec![crate::room::room_session_id(id)];
+        if crate::room::ultra::entry::dev_gate() {
+            children.extend(crate::room::ultra::entry::PRESET_IDS.iter().map(|p| crate::room::ultra_room_id(id, p)));
+        }
+        children.into_iter().find(|child| rows.iter().any(|row| row.uuid == *child))
     };
     if let Err(e) = host.delete(&dir) {
         return Err(partial_delete(format!("removing the session failed: {e}")));
@@ -524,6 +531,7 @@ fn collect(host: &dyn SessionHost, bound: Option<&str>) -> Result<Vec<SessionRow
             parent_session_id: None,
             room_session_id: None,
             room_live: false,
+            preset: None,
         });
     }
     for (id, status) in &live {
@@ -547,6 +555,7 @@ fn collect(host: &dyn SessionHost, bound: Option<&str>) -> Result<Vec<SessionRow
             parent_session_id: None,
             room_session_id: None,
             room_live: false,
+            preset: None,
         });
     }
     let rooms: HashSet<String> = rows
@@ -554,12 +563,20 @@ fn collect(host: &dyn SessionHost, bound: Option<&str>) -> Result<Vec<SessionRow
         .filter(|row| row.kind == "room")
         .map(|row| row.session_id.clone())
         .collect();
+    let gate = crate::room::ultra::entry::dev_gate();
     let mut parents = HashMap::new();
+    // Ultra room id -> (parent, preset); only under the dev gate.
+    let mut ultra_parents: HashMap<String, (String, &'static str)> = HashMap::new();
     for row in rows.iter().filter(|row| row.kind == "coding") {
         parents.insert(
             crate::room::room_session_id(&row.session_id),
             row.session_id.clone(),
         );
+        if gate {
+            for preset in crate::room::ultra::entry::PRESET_IDS {
+                ultra_parents.insert(crate::room::ultra_room_id(&row.session_id, preset), (row.session_id.clone(), preset));
+            }
+        }
     }
     for row in &mut rows {
         let status = live.get(&row.session_id);
@@ -568,10 +585,20 @@ fn collect(host: &dyn SessionHost, bound: Option<&str>) -> Result<Vec<SessionRow
         if row.kind == "room" {
             row.working = None;
             row.parent_session_id = parents.get(&row.session_id).cloned();
+            if let Some((parent, preset)) = ultra_parents.get(&row.session_id) {
+                row.parent_session_id = Some(parent.clone());
+                row.preset = Some((*preset).to_string());
+            }
         } else {
             row.working = Some(status.is_some_and(|s| s.working));
-            let child = crate::room::room_session_id(&row.session_id);
-            if rooms.contains(&child) {
+            let mut children = vec![(crate::room::room_session_id(&row.session_id), None)];
+            if gate {
+                children.extend(
+                    crate::room::ultra::entry::PRESET_IDS.iter().map(|p| (crate::room::ultra_room_id(&row.session_id, p), Some(*p))),
+                );
+            }
+            // The legacy secure room first; an ultra room (dev gate) when that is not there.
+            if let Some((child, _)) = children.into_iter().find(|(c, _)| rooms.contains(c)) {
                 row.room_live = live.contains_key(&child);
                 row.room_session_id = Some(child);
             }

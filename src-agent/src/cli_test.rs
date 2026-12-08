@@ -1,4 +1,4 @@
-use super::parse;
+use super::{parse, ultra_help};
 
 #[test]
 fn run_current_drss_and_extension_flags() {
@@ -406,6 +406,45 @@ fn kind_secure_is_not_a_positional_verb() {
     assert_eq!(opts.kind.as_deref(), Some("secure"));
     assert_eq!(opts.session.as_deref(), Some("abc-123"));
     assert!(opts.unknown_command.is_none());
+}
+
+#[test]
+fn kind_ultra_takes_its_preset_without_a_positional_verb() {
+    let opts = parse(
+        ["koma", "--daemon", "--session", "abc-123", "--kind", "ultra", "--preset", "casual"]
+            .into_iter()
+            .map(String::from),
+    );
+    assert!(opts.daemon);
+    assert_eq!((opts.kind.as_deref(), opts.preset.as_deref()), (Some("ultra"), Some("casual")));
+    assert!(opts.unknown_command.is_none(), "the preset value is not a verb");
+}
+
+/// Without `KOMA_ULTRA_DEV=1` (the test process has none), `koma ultra …` is an unknown verb and
+/// `--help` says nothing about it.
+#[test]
+fn koma_ultra_is_unknown_without_the_dev_gate() {
+    assert!(!crate::room::ultra::entry::dev_gate());
+    let opts = parse(["koma", "ultra", "list"].into_iter().map(String::from));
+    assert!(opts.room.is_none());
+    assert_eq!(opts.unknown_command.as_deref(), Some("ultra"));
+    assert_eq!(ultra_help(false), "");
+    assert!(ultra_help(true).contains("koma ultra"));
+}
+
+#[test]
+fn koma_ultra_verbs_parse_for_the_gate() {
+    use crate::room::cli::RoomCli;
+    let args = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(RoomCli::parse_ultra(&args(&["list"])), RoomCli::List);
+    assert_eq!(
+        RoomCli::parse_ultra(&args(&["retire", "--parent", "p1", "--to", "casual"])),
+        RoomCli::Retire { parent: "p1".into(), to: Some("casual".into()) }
+    );
+    assert!(matches!(RoomCli::parse_ultra(&args(&["retire"])), RoomCli::Usage(_)));
+    assert!(matches!(RoomCli::parse_ultra(&args(&["retire", "--parent", "../x"])), RoomCli::Usage(_)));
+    assert!(matches!(RoomCli::parse_ultra(&args(&["retire", "--parent", "p", "--to", "nope"])), RoomCli::Usage(_)));
+    assert!(matches!(RoomCli::parse_ultra(&args(&["trajectory", "--width", "80"])), RoomCli::Trajectory(_)));
 }
 
 #[test]

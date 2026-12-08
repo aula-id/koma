@@ -8,6 +8,10 @@ describe("frames", () => {
   test("EnterSecure is the room handoff", () => {
     expect(controlOf("EnterSecure")).toEqual({ kind: "secure" })
   })
+  test("EnterUltra carries the remembered preset and the legacy flag", () => {
+    expect(controlOf({ EnterUltra: { preset: null, legacy: false } })).toEqual({ kind: "ultra", preset: null, legacy: false })
+    expect(controlOf({ EnterUltra: { preset: "security", legacy: true } })).toEqual({ kind: "ultra", preset: "security", legacy: true })
+  })
   test("round-trips a replace-input request", () => {
     const request = { ReplaceInput: { text: "hi", cursor: 2 } }
     const frames = decodeFrames(encodeFrame(request))

@@ -345,6 +345,8 @@ impl RoomActor {
                     self.emit_status();
                 }
                 ActorMsg::GetChecklist => self.emit_checklist(),
+                // The SDK's ask is always answered, even with no slots (security has none).
+                ActorMsg::GetChecklistAlways => self.emit(RoomEvent::Checklist(self.coordinator.checklist_views())),
                 ActorMsg::GitDone { op_id, result } => {
                     let effects = self.coordinator.git_done(&op_id, &result);
                     self.apply_effects(effects);

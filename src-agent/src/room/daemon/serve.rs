@@ -23,6 +23,7 @@ use crate::ipc::{split_stream, IpcListener, IpcWriteHalf};
 use crate::room::actor::{ActorMsg, RoomEvent};
 use super::models::ModelBook;
 use super::stage::{with_inserts, Pasted, Staging};
+use super::wipe::Wiper;
 use crate::room::wire::{RoomAck, RoomClient, RoomServer};
 
 /// Spoken lines kept for a client that attaches late.
@@ -124,7 +125,22 @@ pub async fn run(
     book: Arc<ModelBook>,
     stage: Arc<Staging>,
 ) {
-    serve(listener, to_actor, events, status, shutting_down, book, stage, BACKLOG_CAP).await;
+    serve(listener, to_actor, events, status, shutting_down, book, stage, None, BACKLOG_CAP).await;
+}
+
+/// [`run`] for an ultra room, which also answers the wipe frames.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_ultra(
+    listener: IpcListener,
+    to_actor: UnboundedSender<ActorMsg>,
+    events: UnboundedReceiver<RoomEvent>,
+    status: SessionStatus,
+    shutting_down: Arc<AtomicBool>,
+    book: Arc<ModelBook>,
+    stage: Arc<Staging>,
+    wiper: Arc<Wiper>,
+) {
+    serve(listener, to_actor, events, status, shutting_down, book, stage, Some(wiper), BACKLOG_CAP).await;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -136,6 +152,7 @@ async fn serve(
     shutting_down: Arc<AtomicBool>,
     book: Arc<ModelBook>,
     stage: Arc<Staging>,
+    wiper: Option<Arc<Wiper>>,
     cap: usize,
 ) {
     let (sub_tx, mut sub_rx) = unbounded_channel::<Subscription>();
@@ -155,8 +172,9 @@ async fn serve(
                         let book = Arc::clone(&book);
                         let stage = Arc::clone(&stage);
                         let note_tx = note_tx.clone();
+                        let wiper = wiper.clone();
                         tokio::spawn(async move {
-                            let _ = handle_conn(stream, to_actor, sub_tx, status, shutting_down, book, stage, note_tx).await;
+                            let _ = handle_conn(stream, to_actor, sub_tx, status, shutting_down, book, stage, note_tx, wiper).await;
                         });
                     }
                     Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
@@ -199,6 +217,7 @@ async fn handle_conn(
     book: Arc<ModelBook>,
     stage: Arc<Staging>,
     note_tx: UnboundedSender<RoomServer>,
+    wiper: Option<Arc<Wiper>>,
 ) -> std::io::Result<()> {
     let (mut read, mut write) = split_stream(stream);
     let mut reader = FrameReader::new();
@@ -339,11 +358,35 @@ async fn handle_conn(
                     RoomClient::ClearTarget => {
                         let _ = to_actor.send(ActorMsg::ClearTarget);
                     }
+                    RoomClient::SdkChecklist => {
+                        let _ = to_actor.send(ActorMsg::GetChecklistAlways);
+                    }
                     RoomClient::GetChecklist => {
                         let _ = to_actor.send(ActorMsg::GetChecklist);
                     }
                     RoomClient::AskTarget => {
                         let _ = to_actor.send(ActorMsg::AskTarget { reason: String::new(), by_chief: false });
+                    }
+                    RoomClient::WipePreview { next } => {
+                        let frame = match &wiper {
+                            Some(w) => w.preview(next),
+                            None => RoomServer::Notice { text: "This room cannot be wiped.".into() },
+                        };
+                        write_json(&mut write, &frame).await?;
+                    }
+                    RoomClient::Wipe { token } => {
+                        let Some(w) = &wiper else {
+                            write_json(&mut write, &RoomServer::Notice { text: "This room cannot be wiped.".into() }).await?;
+                            continue;
+                        };
+                        match w.execute(&token).await {
+                            Ok(done) => {
+                                write_json(&mut write, &done).await?;
+                                w.finish(&shutting_down);
+                                break;
+                            }
+                            Err(text) => write_json(&mut write, &RoomServer::Notice { text: format!("Could not wipe: {text}. Nothing was switched.") }).await?,
+                        }
                     }
                     RoomClient::SdkReload { id } => {
                         let (version, warnings) = book.reload_registry();

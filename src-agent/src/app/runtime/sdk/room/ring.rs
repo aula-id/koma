@@ -127,6 +127,8 @@ pub enum Wire {
     Ack(Value),
     Closed,
     Notice(String),
+    /// The room's checklist (`slots`), answering `room.checklist` and `room.target.set`.
+    Checklist(Value),
     /// Frames the adapter never asks for (`pasted`, `browse`, `item`) and kinds
     /// it does not know.
     Ignored,
@@ -161,6 +163,7 @@ pub fn classify(frame: Value, registry: Option<&Registry>) -> Wire {
         "models" => return Wire::Models(body),
         "sdk_ack" => return Wire::Ack(body),
         "notice" => return Wire::Notice(str_of(&body, "text")),
+        "checklist" => return Wire::Checklist(body),
         "chief" => {
             let mut line = RoomLine::new("chief", "chief");
             line.lane = Some("chat".into());

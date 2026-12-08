@@ -22,7 +22,15 @@ export type RoomFrame =
   | { type: "pasted"; insert: string }
   | { type: "browse"; shelf: ShelfRow[]; goals: Goal[]; reports: Report[] }
   | { type: "item"; key: string; revision: number; updated: number; content: string }
+  | { type: "wipe_summary"; summary: WipeInfo }
+  | { type: "wipe_done"; token: string }
   | { type: "closed" }
+
+/** What a wipe would delete, from `WipeSummary`. `token` goes back in `wipe`. */
+export type WipeInfo = {
+  token: string; lanes_running: number; tasks_unmerged: number; files_changed: number; integration_ahead: number
+  shelf_items: number; lanes: number; worktrees: { lane: string; branch: string; adds: number; dels: number; files: number }[]; empty: boolean
+}
 
 /** One member of the room's roster, from `hello.lineup`. `ink` names a theme color. */
 export type LineupMember = { avatar: string; role: string; display: string; alias: string; origin: string; order: number; ink: string }
@@ -236,6 +244,22 @@ export function parseRoomFrame(value: unknown): RoomFrame | null {
   if (proposalClosed) return { type: "proposal_closed", id: String(proposalClosed.id ?? ""), outcome: String(proposalClosed.outcome ?? "") }
   const pasted = body("pasted")
   if (pasted) return { type: "pasted", insert: String(pasted.insert ?? "") }
+  const wipe = body("wipe_summary")
+  if (wipe) {
+    const n = (k: string) => Number(wipe[k] ?? 0)
+    return {
+      type: "wipe_summary",
+      summary: {
+        token: String(wipe.token ?? ""), lanes_running: n("lanes_running"), tasks_unmerged: n("tasks_unmerged"), files_changed: n("files_changed"),
+        integration_ahead: n("integration_ahead"), shelf_items: n("shelf_items"), lanes: n("lanes"), empty: wipe.empty === true,
+        worktrees: (Array.isArray(wipe.worktrees) ? wipe.worktrees as Record<string, unknown>[] : []).map((w) => ({
+          lane: String(w.lane ?? ""), branch: String(w.branch ?? ""), adds: Number(w.adds ?? 0), dels: Number(w.dels ?? 0), files: Number(w.files ?? 0),
+        })),
+      },
+    }
+  }
+  const wipeDone = body("wipe_done")
+  if (wipeDone) return { type: "wipe_done", token: String(wipeDone.token ?? "") }
   const notice = body("notice")
   if (notice) return { type: "notice", text: String(notice.text ?? "") }
   if ("closed" in record) return { type: "closed" }
@@ -347,6 +371,16 @@ export class RoomLink {
   /** The user's answer to a `proposal`. Send `yes: true` only after an explicit confirmation whose default is No. */
   decide(id: string, yes: boolean, baseRevision: string): void {
     this.send({ decide: { id, yes, base_revision: baseRevision } })
+  }
+
+  /** `/preset` picked `next`: ask what a wipe would delete. Answered by a `wipe_summary` frame; nothing is touched. */
+  wipePreview(next: string): void {
+    this.send({ wipe_preview: { next } })
+  }
+
+  /** The user's yes to the wipe confirm, with the token of the summary. Answered by `wipe_done`. */
+  wipe(token: string): void {
+    this.send({ wipe: { token } })
   }
 
   close(): void {

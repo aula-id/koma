@@ -148,6 +148,17 @@ impl DaemonHub {
         }
     }
 
+    /// `/ultra` set `ultra_handoff_pending`. Tell the OpenTUI client to open the room (or the
+    /// picker). Legacy ignores this frame.
+    pub(in crate::app::runtime::event_loop::daemon) fn drain_ultra_handoff(
+        &mut self,
+        state: &mut AppState,
+    ) {
+        if let Some((preset, legacy)) = state.rest.ultra_handoff_pending.take() {
+            self.send_to_controller(DaemonEvent::EnterUltra { preset, legacy });
+        }
+    }
+
     /// Drain a pending EXTENSION `sessions.switch` to a session THIS daemon does NOT own (W7).
     /// The grant broker set `state.rest.ext_switch_pending = Some(uuid)` when a `sessions.switch`
     /// target uuid was not a live session in this daemon's `sessions` Vec (a live LOCAL target

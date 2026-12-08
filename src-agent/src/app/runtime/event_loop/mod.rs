@@ -104,6 +104,12 @@ pub(super) fn run_loop(
             dirty = true;
         }
 
+        // `/ultra` (dev gate) is the main terminal's handoff too.
+        if state.rest.ultra_handoff_pending.take().is_some() {
+            state.rest.fg_mut().status = "/ultra is not part of legacy".into();
+            dirty = true;
+        }
+
         // Refresh the todo overlay from disk when open (picked up by the draw below).
         // When any item is InProgress, force dirty every tick so the braille spinner
         // animates — spinner_glyph() uses wall-clock time but needs a redraw to cycle.

@@ -41,6 +41,7 @@ mod screen_browser;
 pub mod sdlc;
 pub mod search;
 pub mod secure_shelf;
+pub mod ultra_shelf;
 pub mod seqthink;
 pub mod shell;
 pub mod shell_filter;
@@ -104,6 +105,7 @@ pub(crate) fn tool_allowed_in_plan(name: &str) -> bool {
             | "message_find"
             | "message_load"
             | "secure_shelf"
+            | "ultra_shelf"
             | "skill_find"
             | "skill_load"
             | "skill_unload"
@@ -627,7 +629,7 @@ pub trait Tool: Send + Sync {
 
 /// The built-in tool set.
 pub fn all_tools() -> Vec<Box<dyn Tool>> {
-    vec![
+    let mut tools: Vec<Box<dyn Tool>> = vec![
         Box::new(computer::Computer("computer_windows")),
         Box::new(computer::Computer("computer_select_window")),
         Box::new(computer::Computer("computer_observe")),
@@ -695,7 +697,12 @@ pub fn all_tools() -> Vec<Box<dyn Tool>> {
         Box::new(sdlc::MissionPrepare),
         Box::new(sdlc::MissionIntegrate),
         Box::new(seqthink::SeqThink),
-    ]
+    ];
+    // The additive rename of `secure_shelf` (design section 13): present only under the `/ultra` dev gate.
+    if crate::room::ultra::entry::dev_gate() {
+        tools.push(Box::new(ultra_shelf::UltraShelf));
+    }
+    tools
 }
 
 /// Tool names the /agents editor's tool picker EXCLUDES from the selectable list.
@@ -773,6 +780,7 @@ pub const DEFERRED_TOOLS: &[&str] = &[
     "message_load",
     "skill_find",
     "secure_shelf",
+    "ultra_shelf",
     "web_fetch",
     "web_search",
     "web_download",

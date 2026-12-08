@@ -30,6 +30,10 @@ pub enum RoomCli {
     Trajectory(TrajectoryArgs),
     /// Live client for one secure daemon.
     Attach { session: String },
+    /// `koma ultra retire --parent P [--to PRESET]`: wipe the ultra room of chat P (dev gate).
+    Retire { parent: String, to: Option<String> },
+    /// `koma ultra list`: the ultra rooms on this machine (dev gate).
+    List,
     /// Not understood; the text says why.
     Usage(String),
 }
@@ -43,7 +47,46 @@ pub struct TrajectoryArgs {
     pub session: Option<String>,
 }
 
+const ULTRA_USAGE: &str = "usage: koma ultra trajectory [--goal KEY] [--format ascii|json|dot|mermaid]
+                             [--view outline|layered] [--width COLS] [--session ID]
+       koma ultra attach --session ID
+       koma ultra retire --parent ID [--to casual|ultracode|security]
+       koma ultra list
+
+  retire deletes the ultra room of a coding chat for good: its shelf, lanes, plan,
+  worktrees and unmerged changes. This cannot be undone. Your chat, your branch and
+  your saved minions and models are kept.";
+
 impl RoomCli {
+    /// Parse the arguments after the `ultra` verb (the dev-gated twin of `koma room`).
+    pub fn parse_ultra(args: &[String]) -> RoomCli {
+        match args.first().map(String::as_str) {
+            Some("retire") => {
+                let mut parent = None;
+                let mut to = None;
+                let mut it = args[1..].iter();
+                while let Some(flag) = it.next() {
+                    let value = it.next().cloned();
+                    match (flag.as_str(), value) {
+                        ("--parent", Some(v)) => parent = Some(v),
+                        ("--to", Some(v)) => to = Some(v),
+                        (other, None) => return RoomCli::Usage(format!("{other} needs a value")),
+                        (other, _) => return RoomCli::Usage(format!("unknown option '{other}'")),
+                    }
+                }
+                match parent.filter(|p| !p.contains(['/', '\\']) && p != ".." && p != ".") {
+                    Some(parent) => match to {
+                        Some(p) if !crate::room::ultra::entry::is_preset(&p) => RoomCli::Usage(format!("'{p}' is not a preset")),
+                        to => RoomCli::Retire { parent, to },
+                    },
+                    None => RoomCli::Usage("retire needs --parent <chat id>".to_string()),
+                }
+            }
+            Some("list") => RoomCli::List,
+            _ => Self::parse(args),
+        }
+    }
+
     /// Parse the arguments after the `room` verb.
     pub fn parse(args: &[String]) -> RoomCli {
         match args.first().map(String::as_str) {
@@ -189,11 +232,84 @@ pub fn run(cli: RoomCli) -> i32 {
                 1
             }
         },
+        RoomCli::Retire { parent, to } => match run_retire(&parent, to.as_deref()) {
+            Ok(text) => {
+                println!("{text}");
+                0
+            }
+            Err(why) => {
+                eprintln!("koma ultra retire: {why}");
+                1
+            }
+        },
+        RoomCli::List => match run_list() {
+            Ok(text) => {
+                print!("{text}");
+                0
+            }
+            Err(why) => {
+                eprintln!("koma ultra list: {why}");
+                1
+            }
+        },
         RoomCli::Usage(why) => {
-            eprintln!("koma room: {why}\n{USAGE}");
+            if crate::room::ultra::entry::dev_gate() {
+                eprintln!("koma ultra: {why}\n{ULTRA_USAGE}");
+            } else {
+                eprintln!("koma room: {why}\n{USAGE}");
+            }
             2
         }
     }
+}
+
+/// `koma ultra retire`: the same [`crate::room::lifecycle::retire`] the wipe uses.
+fn run_retire(parent: &str, to: Option<&str>) -> Result<String, String> {
+    use crate::room::lifecycle::{self, RetireCtx, RetireHost, EXIT_WAIT};
+    let (parent_dir, pwd_hash) = lifecycle::parent_dir_of(parent)?;
+    let mark = crate::room::ultra::entry::read_mark(&parent_dir).ok_or_else(|| "this chat has no ultra room".to_string())?;
+    let room_id = mark.wiping.clone().unwrap_or_else(|| mark.room.clone());
+    let room_dir = crate::model::store::session_dir(&pwd_hash, &room_id).map_err(|e| e.to_string())?;
+    let run_dir = crate::model::store::run_dir().ok();
+    let ctx = RetireCtx { parent_dir: &parent_dir, room_id: &room_id, room_dir: &room_dir, preset: &mark.preset, run_dir: run_dir.as_deref(), exit_wait: EXIT_WAIT };
+    let host = RetireHost {
+        stop_daemon: &|id| crate::app::runtime::stop_daemon_quiet(id),
+        delete_registry_row: &|id| {
+            let _ = crate::model::session_registry::delete_by_uuid(id);
+        },
+    };
+    lifecycle::retire(&ctx, &host, to.or(mark.next.as_deref()))?;
+    Ok(format!("Wiped the {} room of {parent}. This cannot be undone.", mark.preset))
+}
+
+/// `koma ultra list`: every ultra room found through its `ultra.toml` and its `ultra_meta`, with
+/// rooms nobody remembers reported as orphans (never deleted).
+fn run_list() -> Result<String, String> {
+    let root = crate::model::store::sessions_dir().map_err(|e| e.to_string())?;
+    let mut out = String::new();
+    let Ok(buckets) = std::fs::read_dir(&root) else { return Ok("no ultra rooms\n".into()) };
+    let mut marked: Vec<(String, String, String)> = Vec::new();
+    let mut rooms: Vec<(String, String, String)> = Vec::new();
+    for bucket in buckets.flatten() {
+        let Ok(sessions) = std::fs::read_dir(bucket.path()) else { continue };
+        for session in sessions.flatten() {
+            let id = session.file_name().to_string_lossy().into_owned();
+            if let Some(mark) = crate::room::ultra::entry::read_mark(&session.path()) {
+                marked.push((id.clone(), mark.preset, mark.room));
+            }
+            if let Some((preset, parent)) = crate::room::ultra::entry::read_room_meta(&super::room_db_path(&session.path())) {
+                rooms.push((id, preset, parent));
+            }
+        }
+    }
+    for (room, preset, parent) in &rooms {
+        let remembered = marked.iter().any(|(p, _, r)| p == parent && r == room);
+        out.push_str(&format!("{room}  {preset}  chat {parent}{}\n", if remembered { "" } else { "  (orphan)" }));
+    }
+    if out.is_empty() {
+        out.push_str("no ultra rooms\n");
+    }
+    Ok(out)
 }
 
 mod attach {
@@ -227,7 +343,8 @@ mod attach {
         let welcome: RoomServer = serde_json::from_slice(&first).map_err(|e| e.to_string())?;
         match welcome {
             RoomServer::Hello { kind, .. } if kind == "secure" => println!("room: secure"),
-            RoomServer::Hello { kind, .. } => return Err(format!("daemon kind is '{kind}', not secure")),
+            RoomServer::Hello { kind, .. } if kind == "ultra" => println!("room: ultra"),
+            RoomServer::Hello { kind, .. } => return Err(format!("daemon kind is '{kind}', not secure or ultra")),
             _ => return Err("the daemon did not say hello".to_string()),
         }
 
@@ -302,6 +419,7 @@ mod attach {
             }
             RoomServer::Models { .. } => {}
             RoomServer::Notice { text } => { let _ = writeln!(out, "room: {text}"); }
+            RoomServer::WipeSummary { .. } | RoomServer::WipeDone { .. } => {}
             RoomServer::Closed => {
                 let _ = writeln!(out, "room: closed");
                 return true;

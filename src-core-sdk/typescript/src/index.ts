@@ -1,7 +1,7 @@
 import { isAbsolute } from 'node:path';
 import { Transport, isRoomEvent, type Incoming } from './transport.js';
 import { configureParams, local, object, string, textId, validateInput, validatePolicy } from './validate.js';
-import { DeliveryUnknownError, SdkError, TurnReplacedError, type ClientOptions, type ConfigureOptions, type ConfigureResult, type CreateOptions, type ResumeOptions, type RequestOptions, type State, type Hello, type Input, type SubmitResult, type EnqueueResult, type InterruptResult, type ReplacementResult, type Event, type Turn, type Method, type SessionInfo, type ConfigView, type ConfigGetParams, type ProviderDeleteParams, type ProviderDeleteResult, type ModelDeleteParams, type ModelDeleteResult, type RoleUnassignParams, type RoleUnassignResult, type ToolPolicySetParams, type ToolPolicyResult, type SubagentRiskySetParams, type SubagentRiskyResult, type SkillRootsSetParams, type SkillRootsResult, type EffortGetParams, type EffortOptions, type EffortSetParams, type EffortResult, type Limits, type LimitsSetParams, type LimitsResult, type HelloLimits, type Warning, type SessionsListParams, type SessionsListResult, type SessionRenameParams, type SessionRenameResult, type SessionDeleteResult, type SessionStopResult, type SessionTranscript, type SessionTranscriptParams, type UsageQueryParams, type UsageResult, type SkillsListParams, type SkillsListResult, type SkillGetParams, type SkillDetail, type SkillReadFileParams, type SkillFileResult, type SkillCreateParams, type SkillWriteResult, type SkillUpdateParams, type SkillUpdateResult, type SkillInstallParams, type SkillRemoveParams, type SkillRemoveResult, type RoomsListParams, type RoomsListResult, type RoomOpenParams, type RoomAttachParams, type AttachResult, type RoomCloseResult, type RoomSendParams, type RoomSendResult, type RoomControlParams, type RoomStatus, type RoomHistoryParams, type RoomHistoryResult, type ShelfListParams, type ShelfListResult, type ShelfItem, type GoalParams, type TrajectoryResult, type ReportsParams, type ReportsResult, type SpendResult, type Team, type TeamGetParams, type TeamModelParams, type TeamAvatarUpsertParams, type TeamAvatarRemoveParams, type TeamWriteResult, type TeamAvatarRemoveResult, type TeamTarget, type RoomEvent } from './types.js';
+import { DeliveryUnknownError, SdkError, TurnReplacedError, ROOM_PRESETS, type RoomRetireParams, type RoomRetireResult, type RoomChecklist, type RoomTargetParams, type ClientOptions, type ConfigureOptions, type ConfigureResult, type CreateOptions, type ResumeOptions, type RequestOptions, type State, type Hello, type Input, type SubmitResult, type EnqueueResult, type InterruptResult, type ReplacementResult, type Event, type Turn, type Method, type SessionInfo, type ConfigView, type ConfigGetParams, type ProviderDeleteParams, type ProviderDeleteResult, type ModelDeleteParams, type ModelDeleteResult, type RoleUnassignParams, type RoleUnassignResult, type ToolPolicySetParams, type ToolPolicyResult, type SubagentRiskySetParams, type SubagentRiskyResult, type SkillRootsSetParams, type SkillRootsResult, type EffortGetParams, type EffortOptions, type EffortSetParams, type EffortResult, type Limits, type LimitsSetParams, type LimitsResult, type HelloLimits, type Warning, type SessionsListParams, type SessionsListResult, type SessionRenameParams, type SessionRenameResult, type SessionDeleteResult, type SessionStopResult, type SessionTranscript, type SessionTranscriptParams, type UsageQueryParams, type UsageResult, type SkillsListParams, type SkillsListResult, type SkillGetParams, type SkillDetail, type SkillReadFileParams, type SkillFileResult, type SkillCreateParams, type SkillWriteResult, type SkillUpdateParams, type SkillUpdateResult, type SkillInstallParams, type SkillRemoveParams, type SkillRemoveResult, type RoomsListParams, type RoomsListResult, type RoomOpenParams, type RoomAttachParams, type AttachResult, type RoomCloseResult, type RoomSendParams, type RoomSendResult, type RoomControlParams, type RoomStatus, type RoomHistoryParams, type RoomHistoryResult, type ShelfListParams, type ShelfListResult, type ShelfItem, type GoalParams, type TrajectoryResult, type ReportsParams, type ReportsResult, type SpendResult, type Team, type TeamGetParams, type TeamModelParams, type TeamAvatarUpsertParams, type TeamAvatarRemoveParams, type TeamWriteResult, type TeamAvatarRemoveResult, type TeamTarget, type RoomEvent } from './types.js';
 export * from './types.js';
 
 /** A stateless adapter is replaced once this many requests were sent, well before the per-process cap. */
@@ -127,6 +127,7 @@ export class Client {
   }
   /** Start the room of a coding session (when it is not running) and take its live view. See `Room`. */
   async roomOpen(params: RoomOpenParams, request?: RequestOptions): Promise<Room> {
+    local(() => { if (params.preset !== undefined && !(ROOM_PRESETS as readonly string[]).includes(params.preset)) throw new SdkError('invalid_input', 'preset must be casual, ultracode or security'); });
     return this.bindRoom('room.open', plain(params, ['parent_session_id']), params.wait_ms ?? 12_000, request);
   }
   /** Take the live view of a running room. Any other viewer of that room loses its stream. */
@@ -238,6 +239,14 @@ abstract class HostCalls {
   /** Rooms known to the registry, newest first, one page per call. */
   async listRooms(params?: RoomsListParams, request?: RequestOptions): Promise<RoomsListResult> {
     return this.request('room.list', plain(params), request);
+  }
+  /**
+   * Delete the `/ultra` room of a coding session for good: shelf, lanes, plan, worktrees and unmerged changes. This cannot be
+   * undone, so ask the user first, with No as the default. `next_preset` points the chat at that preset. Unreleased: needs the `presets` feature.
+   */
+  async retireRoom(params: RoomRetireParams, request?: RequestOptions): Promise<RoomRetireResult> {
+    local(() => { if (params.next_preset !== undefined && !(ROOM_PRESETS as readonly string[]).includes(params.next_preset)) throw new SdkError('invalid_input', 'next_preset must be casual, ultracode or security'); });
+    return this.request('room.retire', plain(params, ['parent_session_id']), request);
   }
   /** The room template layer (`~/.koma/room`). A write applies to rooms started afterwards. */
   async getTeam(request?: RequestOptions): Promise<Team> {
@@ -506,6 +515,10 @@ export class Room extends HostCalls {
     return this.request('room.send', out, request);
   }
   /** Stops every chat lane; work lanes continue. */
+  /** The room's checklist slots (empty for a preset without one). Unreleased: needs the `checklist` feature. */
+  async checklist(request?: RequestOptions): Promise<RoomChecklist> { return this.request('room.checklist', {}, request); }
+  /** Fill the target-branch slot. A refusal is an `SdkError` with `reason: 'target_refused'`. Unreleased: needs the `checklist` feature. */
+  async setTarget(params: RoomTargetParams, request?: RequestOptions): Promise<RoomChecklist> { return this.request('room.target.set', plain(params), request); }
   async interrupt(request?: RequestOptions): Promise<{ sent: true }> { return this.request('room.interrupt', {}, request); }
   async control(params: RoomControlParams, request?: RequestOptions): Promise<{ sent: true }> {
     return this.request('room.control', plain(params, ['avatar']), request);

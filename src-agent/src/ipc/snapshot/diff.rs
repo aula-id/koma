@@ -241,6 +241,7 @@ fn diff_changes(
         || prev.global.main_configured != next.global.main_configured
         || prev.global.mcp_servers != next.global.mcp_servers
         || prev.global.mcp_project != next.global.mcp_project
+        || prev.global.ultra_presets != next.global.ultra_presets
     {
         return DiffResult::full();
     }
@@ -330,6 +331,10 @@ fn diff_changes(
             // Plan limit windows change once per CLI process or on a rate-limit
             // event: rare, so a full resync is the cheap-correct answer.
             || p.plan_limits != n.plan_limits
+            // The remembered ultra room and the Plan flag change on a discrete user action
+            // (dev gate only), so a full snapshot is the cheap-correct answer.
+            || p.ultra != n.ultra
+            || p.main_is_plan != n.main_is_plan
             || p.pending_steer != n.pending_steer
             || p.pending_steer_attachments != n.pending_steer_attachments);
         if structural {

@@ -351,6 +351,7 @@ fn rig(socks: HashMap<String, PathBuf>, rows: Vec<RegRowFullCreated>) -> Rig {
         sessions: Arc::new(move || Ok(rows.clone())),
         session_dir: Arc::new(move |hash, id| Ok(session_root.join(hash).join(id))),
         ensure_running: Arc::new(|_, _, _, _| Ok(false)),
+        ensure_ultra: Arc::new(|_, _, _, _, _| Ok(false)),
         start_log: Arc::new(|_| anyhow::bail!("no start log")),
         stop: Arc::new(|_| true),
         template_dir: Arc::new(|| None),

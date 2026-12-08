@@ -28,7 +28,9 @@
 //! that passes review stops at `review_passed` here and keeps its coder.
 
 pub mod apply;
+pub mod entry;
 pub mod layer;
+pub mod legacy;
 pub mod migrate;
 pub mod plan;
 pub mod preset_store;
@@ -227,4 +229,4 @@ pub fn flush_outbox(store: &crate::room::work::WorkStore, shelf: &crate::room::s
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

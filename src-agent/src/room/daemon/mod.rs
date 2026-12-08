@@ -11,6 +11,7 @@ mod run;
 mod selftest;
 mod serve;
 pub mod stage;
+pub mod wipe;
 
 #[cfg(test)]
 #[path = "host_test.rs"]
@@ -25,4 +26,4 @@ pub use assemble::{RoomSession, TICK_MS};
 pub use builtins::CtxBuiltins;
 #[allow(unused_imports)]
 pub use model_client::ProviderModelClient;
-pub use run::run_secure_daemon;
+pub use run::{run_secure_daemon, run_ultra_daemon};

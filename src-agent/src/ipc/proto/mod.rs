@@ -694,6 +694,14 @@ pub enum ClientRequest {
         effort: String,
     },
 
+    /// Delete the ultra room `room` of chat `parent` after its `WipeDone` (design §8.12 steps 4-5),
+    /// and point the chat at `next_preset`. Answered with `Ack` or `Error`.
+    RetireUltra {
+        parent: String,
+        room: String,
+        next_preset: Option<String>,
+        token: String,
+    },
     /// Retired. The security daemon is gone; the daemon replies with an error.
     SetSecurityEnabled {
         enabled: bool,
@@ -1135,6 +1143,12 @@ pub enum DaemonEvent {
     /// One-shot: `/security` in the OpenTUI client. The client quits this daemon
     /// and attaches the secure room. The legacy screen ignores the frame.
     EnterSecure,
+    /// One-shot: `/ultra` in the OpenTUI client (dev gate). `preset` is the remembered preset, or
+    /// `None` for the picker; `legacy` asks for the migration splash. The legacy screen ignores it.
+    EnterUltra {
+        preset: Option<String>,
+        legacy: bool,
+    },
     /// One-shot: signal the foreground client to open its LOCAL daemon swapper
     /// (the `/resume` picker). Mirrors [`EnterSelect`] — a daemon-side `/resume`
     /// (or `OpenSessionHub`) emits this to the requesting client INSTEAD of building

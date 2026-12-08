@@ -9,7 +9,7 @@ from collections.abc import AsyncIterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from .errors import DeliveryUnknown, EventOverflow, IncompatibleAdapter, TransportError
-from .room_types import (AttachResult, AvatarRemoveResult, CloseReason, CloseResult, HistoryPage, RoomClosedEvent,
+from .room_types import (AttachResult, AvatarRemoveResult, ChecklistResult, RetireResult, CloseReason, CloseResult, HistoryPage, RoomClosedEvent,
                          RoomEvent, RoomGapEvent, RoomLineEvent, RoomPage, RoomSpend, RoomStatus, RoomStatusEvent,
                          ReportPage, SendResult, SentResult, ShelfItem, ShelfPage, Team, TeamWriteResult, Trajectory)
 from .types import (Attachment, Hello, SessionDeleteResult, SessionPage, SessionRenameResult, SessionStopResult,
@@ -115,6 +115,17 @@ def avatars_upsert_params(target: str, avatar_id: str, role: Any, display: Any, 
 
 def avatars_remove_params(target: str, avatar_id: str, if_revision: str | None) -> dict[str, Any]:
     return _if_revision({"target": team_target(target), "id": _string("id", avatar_id, 1, 64)}, if_revision)
+
+
+PRESETS = ("casual", "ultracode", "security")
+_TARGET_KINDS = ("branch", "new", "workspace")
+
+
+def preset_param(value: str) -> str:
+    """A `/ultra` preset id (unreleased: the adapter needs the `presets` feature)."""
+    if value not in PRESETS:
+        raise ValueError(f"preset must be one of {', '.join(PRESETS)}")
+    return value
 
 
 def _id_param(name: str, value: str) -> str:
@@ -418,6 +429,16 @@ class HostCalls:
         return RoomPage.from_wire(await self._call("room.list", _list_params(params, limit, cursor, 500),
                                                    mutation=False))
 
+    async def room_retire(self, parent_session_id: str, *, next_preset: str | None = None) -> RetireResult:
+        """Delete the `/ultra` room of a coding session for good: its shelf, lanes, plan, worktrees and unmerged
+        changes. This cannot be undone, so ask the user first, with No as the default. `next_preset` points the
+        chat at that preset (the next `room_open` opens it). Unreleased: needs the `presets` feature.
+        """
+        params: dict[str, Any] = {"parent_session_id": _id_param("parent_session_id", parent_session_id)}
+        if next_preset is not None:
+            params["next_preset"] = preset_param(next_preset)
+        return RetireResult.from_wire(await self._call("room.retire", params, mutation=True, feature="presets"))
+
     async def room_team_get(self) -> Team:
         """The template team (`~/.koma/room/`) every new room starts from."""
         return Team.from_wire(await self._call("room.team.get", {"target": "template"}, mutation=False,
@@ -580,6 +601,28 @@ class Room(HostCalls):
         if attachments:
             params["attachments"] = [a.to_wire() for a in attachments]
         return SendResult.from_wire(await self._request("room.send", params, mutation=True))
+
+    async def checklist(self) -> ChecklistResult:
+        """The room's checklist slots (empty for a preset without one). Unreleased: needs the `checklist` feature."""
+        return ChecklistResult.from_wire(await self._request("room.checklist", {}, mutation=False, feature="checklist"))
+
+    async def target_set(self, kind: str, *, name: str | None = None, from_branch: str | None = None,
+                         confirm_default_branch: bool = False) -> ChecklistResult:
+        """Fill the target-branch slot (`kind` is `branch`, `new` or `workspace`). Call it only on the user's explicit
+        choice, with No as the default; the room refuses code work while the slot is empty. A refusal is
+        `RemoteError` with `reason == "target_refused"`. Unreleased: needs the `checklist` feature.
+        """
+        if kind not in _TARGET_KINDS:
+            raise ValueError(f"kind must be one of {', '.join(_TARGET_KINDS)}")
+        target: dict[str, Any] = {"kind": kind}
+        if name is not None:
+            target["name"] = _text_param("name", name, 255)
+        if from_branch is not None:
+            target["from"] = _text_param("from_branch", from_branch, 255)
+        params: dict[str, Any] = {"target": target}
+        if confirm_default_branch:
+            params["confirm_default_branch"] = True
+        return ChecklistResult.from_wire(await self._request("room.target.set", params, mutation=True, feature="checklist"))
 
     async def interrupt(self) -> SentResult:
         """Stop every chat lane. Work lanes continue."""

@@ -571,6 +571,28 @@ pub fn ensure_room_daemon_running(
     })
 }
 
+/// [`ensure_room_daemon_running`] for an ultra room: `--kind ultra --preset <preset>`. Only the
+/// dev-gated `/ultra` path calls it; the secure room above is untouched.
+#[allow(dead_code)] // called by the gated /ultra entry and `koma ultra`
+pub fn ensure_ultra_room_daemon_running(
+    room_id: &str,
+    parent_id: &str,
+    workdir: &Path,
+    preset: &str,
+    wait: Duration,
+) -> Result<bool, RoomStartError> {
+    let log = room_start_log_path(room_id).map_err(RoomStartError::NotStarted)?;
+    let path = store::daemon_sock_path(room_id).map_err(RoomStartError::NotStarted)?;
+    ensure_room_daemon_at(&path, wait, || {
+        spawn_detached(ultra_daemon_command(&std::env::current_exe().context("cannot resolve current executable path")?, room_id, parent_id, workdir, preset), workdir, &log)
+    })
+}
+
+/// Stop the daemon of `session_id` without printing (`koma daemon kill`, quietly).
+pub fn stop_daemon_quiet(session_id: &str) {
+    let _ = stop_session_daemon(session_id, true);
+}
+
 /// Probe-then-spawn core of [`ensure_room_daemon_running`], keyed by an explicit socket
 /// path and spawner so it can run against a scratch socket.
 fn ensure_room_daemon_at(
@@ -603,8 +625,12 @@ fn ensure_room_daemon_at(
 /// reaped instead of lingering as a zombie.
 fn spawn_room_daemon(room_id: &str, parent_id: &str, workdir: &Path, log: &Path) -> Result<u32> {
     let exe = std::env::current_exe().context("cannot resolve current executable path")?;
+    spawn_detached(room_daemon_command(&exe, room_id, parent_id, workdir), workdir, log)
+}
+
+/// Detach and start a prepared room daemon command, with stderr in `log`.
+fn spawn_detached(mut cmd: Command, workdir: &Path, log: &Path) -> Result<u32> {
     let stderr = open_start_log(log)?;
-    let mut cmd = room_daemon_command(&exe, room_id, parent_id, workdir);
     cmd.stderr(Stdio::from(stderr));
 
     // SAFETY: `setsid()` is async-signal-safe and touches no Rust state; it runs only in
@@ -645,6 +671,24 @@ fn room_daemon_command(exe: &Path, room_id: &str, parent_id: &str, workdir: &Pat
         .arg(room_id)
         .arg("--kind")
         .arg("secure")
+        .env(ROOM_PARENT_ENV, parent_id)
+        .current_dir(workdir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null());
+    cmd
+}
+
+/// The ultra room daemon command: `exe --daemon --session <room_id> --kind ultra --preset
+/// <preset>`, with the same environment and current directory as [`room_daemon_command`].
+fn ultra_daemon_command(exe: &Path, room_id: &str, parent_id: &str, workdir: &Path, preset: &str) -> Command {
+    let mut cmd = Command::new(exe);
+    cmd.arg("--daemon")
+        .arg("--session")
+        .arg(room_id)
+        .arg("--kind")
+        .arg("ultra")
+        .arg("--preset")
+        .arg(preset)
         .env(ROOM_PARENT_ENV, parent_id)
         .current_dir(workdir)
         .stdin(Stdio::null())

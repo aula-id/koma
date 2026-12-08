@@ -46,6 +46,8 @@ fn sample_session_snapshot() -> SessionSnapshot {
             drss_active: true,
         }),
         plan_limits: None,
+        ultra: None,
+        main_is_plan: false,
         waiting: true,
         awaiting_approval: false,
         approval_reason: None,
@@ -162,6 +164,7 @@ fn sample_global_snapshot() -> GlobalSnapshot {
         mcp_servers: Vec::new(),
         mcp_project: None,
         oauth_conn_uuids: Vec::new(),
+        ultra_presets: Vec::new(),
         // Non-default sub-agent viewer + `$` panel state so the round-trip proves
         // these stage-3 global flags survive serialize -> deserialize.
         agent_viewer: Some(1),

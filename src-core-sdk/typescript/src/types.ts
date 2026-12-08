@@ -6,7 +6,7 @@ export type ConfigMethod = typeof CONFIG_METHODS[number];
 export const SESSION_METHODS = ['sessions.info', 'sessions.list', 'sessions.rename', 'sessions.delete', 'sessions.stop', 'sessions.transcript'] as const;
 export const USAGE_METHODS = ['usage.query'] as const;
 export const SKILL_METHODS = ['skills.list', 'skills.get', 'skills.read_file', 'skills.install', 'skills.remove', 'skills.create', 'skills.update'] as const;
-export const ROOM_METHODS = ['room.list', 'room.open', 'room.attach', 'room.close', 'room.send', 'room.interrupt', 'room.control', 'room.status', 'room.history', 'room.shelf.list', 'room.item', 'room.trajectory', 'room.reports', 'room.spend', 'room.team.get', 'room.models.set', 'room.avatars.upsert', 'room.avatars.remove'] as const;
+export const ROOM_METHODS = ['room.list', 'room.open', 'room.attach', 'room.close', 'room.send', 'room.interrupt', 'room.control', 'room.status', 'room.history', 'room.shelf.list', 'room.item', 'room.trajectory', 'room.reports', 'room.spend', 'room.team.get', 'room.models.set', 'room.avatars.upsert', 'room.avatars.remove', 'room.retire', 'room.checklist', 'room.target.set'] as const;
 export type Method = V1Method | ConfigMethod | typeof SESSION_METHODS[number] | typeof USAGE_METHODS[number] | typeof SKILL_METHODS[number] | typeof ROOM_METHODS[number];
 /** Unknown values of an open enum-like string are kept verbatim; treat them as "other". */
 export type Open<T extends string> = T | (string & {});
@@ -172,6 +172,8 @@ export interface SessionRow {
   session_id: string; name: string | null; workdir: string | null; kind: Open<'coding' | 'room'>;
   created_at: number | null; updated_at: number | null; live: boolean; working: boolean | null; locked: boolean; bound: boolean;
   parent_session_id: string | null; room_session_id: string | null; room_live: boolean;
+  /** The `/ultra` preset of a room row. Present only when the adapter has the `presets` feature (unreleased). */
+  preset?: string | null;
 }
 export interface SessionsListParams { kind?: 'coding' | 'room' | 'all'; live?: boolean; limit?: number; cursor?: string }
 export interface SessionsListResult { sessions: SessionRow[]; next_cursor: string | null }
@@ -239,6 +241,8 @@ export type LineKind = Open<'chief' | 'lane_chat' | 'visible' | 'user' | 'shell'
 export interface RoomInfo {
   session_id: string; parent_session_id: string | null; parent_name: string | null; name: string | null; workdir: string | null;
   live: boolean; locked: boolean; bound: boolean; created_at: number | null; updated_at: number | null;
+  /** The `/ultra` preset the room runs. Present only when the adapter has the `presets` feature (unreleased). */
+  preset?: string | null;
 }
 export interface RoomLine {
   line_seq: number; kind: LineKind; author: string; display: string | null; alias: string | null; lane: Open<'chat' | 'work'> | null;
@@ -264,7 +268,18 @@ export interface AttachResult {
 }
 export interface RoomsListParams { parent_session_id?: string; live?: boolean; limit?: number; cursor?: string }
 export interface RoomsListResult { rooms: RoomInfo[]; next_cursor: string | null }
-export interface RoomOpenParams { parent_session_id: string; tail?: number; wait_ms?: number }
+export const ROOM_PRESETS = ['casual', 'ultracode', 'security'] as const;
+export type RoomPreset = typeof ROOM_PRESETS[number];
+/** `preset` is unreleased: an adapter without the `presets` feature refuses it. Without it, the chat's remembered preset opens. */
+export interface RoomOpenParams { parent_session_id: string; tail?: number; wait_ms?: number; preset?: RoomPreset }
+/** Delete the `/ultra` room of a coding session for good. Ask the user first, with No as the default. Unreleased (`presets`). */
+export interface RoomRetireParams { parent_session_id: string; next_preset?: RoomPreset }
+export interface RoomRetireResult { retired: true; room_session_id: string; preset: string; next_preset: string | null }
+/** One checklist slot as the room sent it (`slot`, `hard`, `value`, `set_by`, `locked_by`). */
+export interface ChecklistSlot { slot: string; hard: boolean; value?: { kind: string; name?: string; from?: string } | null; set_by?: string | null; locked_by?: string | null }
+export interface RoomChecklist { slots: ChecklistSlot[] }
+/** The target-branch answer: `kind` is `branch`, `new` or `workspace`. Call only on the user's explicit choice, with No as the default. Unreleased (`checklist`). */
+export interface RoomTargetParams { target: { kind: 'branch' | 'new' | 'workspace'; name?: string; from?: string }; confirm_default_branch?: boolean }
 export interface RoomAttachParams { session_id: string; tail?: number; wait_ms?: number }
 export interface RoomCloseParams { stop?: boolean }
 export interface RoomCloseResult { closed: true; stopped: boolean }
