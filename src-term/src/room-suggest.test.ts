@@ -59,3 +59,9 @@ test("/screen offers its four views and a choice under it runs", () => {
   expect(classify("/screen TEAM")).toEqual({ kind: "screen", mode: "team" })
   expect(classify("/screen wide")).toEqual({ kind: "unknown", word: "/screen wide", near: "/screen combine" })
 })
+
+test("a screen command with an extra word is its own kind, in any case", () => {
+  expect(classify("/status foo")).toEqual({ kind: "args", word: "/status" })
+  expect(classify("/STATUS now")).toEqual({ kind: "args", word: "/status" })
+  expect(classify("/STATUS")).toEqual({ kind: "message" })
+})

@@ -56,6 +56,12 @@ export class LocalUsageLane implements UsageLane {
   }
 }
 let nextUsageRequest = 0
+/** Identity of a result without the per-request id; collected_at counts at minute resolution, which is what the status row shows. */
+function payloadKey(result: UsageResponse | null): string {
+  if (!result) return ""
+  const { request_id: _id, collected_at, ...rest } = result
+  return JSON.stringify({ ...rest, collected_minute: Math.floor(collected_at / 60) })
+}
 
 export interface UsageState { result: UsageResponse | null; refreshing: boolean; error: string; missing: boolean }
 type Selection = Omit<UsageRequest, "version" | "request_id">
@@ -65,6 +71,7 @@ export class UsageReader {
   private selection: Selection | null = null
   private inflight = false
   private pending = false
+  private pendingExplicit = false
   private generation = 0
   private timer: ReturnType<typeof setInterval> | null = null
   private listeners = new Set<() => void>()
@@ -83,31 +90,43 @@ export class UsageReader {
     if (!selection) { this.pending = false; return }
     this.update({ result: this.cache.get(keyOf(selection)) ?? null, refreshing: false, error: "", missing: false })
     this.refresh()
-    this.timer = setInterval(() => this.refresh(), 1000)
+    this.timer = setInterval(() => this.run(false), 1000)
   }
-  refresh = () => {
+  /** Explicit refresh (the r key or the action): always shows the refreshing state. */
+  refresh = () => this.run(true)
+  private run(explicit: boolean) {
     if (!this.selection || this.disposed) return
-    if (this.inflight) { this.pending = true; return }
+    if (this.inflight) { this.pending = true; this.pendingExplicit ||= explicit; return }
     this.inflight = true
     this.pending = false
+    explicit ||= this.pendingExplicit
+    this.pendingExplicit = false
     const selection = this.selection
     const generation = this.generation
     const request: UsageRequest = { ...selection, version: 1, request_id: ++nextUsageRequest }
-    this.update({ ...this.state, refreshing: true })
+    // Background polls stay silent once a result exists; only the first load and explicit refreshes show it.
+    const quiet = !explicit && this.state.result !== null
+    if (!quiet) this.update({ ...this.state, refreshing: true })
     let timeout: ReturnType<typeof setTimeout>
     const expiry = new Promise<never>((_, reject) => { timeout = setTimeout(() => { this.lane.dispose(); reject(new Error("Usage reader timed out")) }, 5000) })
     Promise.race([this.lane.request(request), expiry]).then((result) => {
       if (generation !== this.generation || this.disposed) return
       if (result.version !== 1 || result.request_id !== request.request_id || keyOf(result) !== keyOf(selection)) throw new Error("Mismatched usage response")
       if (result.data) this.cache.set(keyOf(selection), result)
-      this.update({ result: result.data ? result : this.state.result, refreshing: false, error: result.error ?? "", missing: result.missing })
+      this.publish({ result: result.data ? result : this.state.result, refreshing: false, error: result.error ?? "", missing: result.missing })
     }).catch((error) => {
-      if (generation === this.generation && !this.disposed) this.update({ ...this.state, refreshing: false, error: String(error), missing: false })
+      if (generation === this.generation && !this.disposed) this.publish({ ...this.state, refreshing: false, error: String(error), missing: false })
     }).finally(() => {
       clearTimeout(timeout!)
       this.inflight = false
-      if (this.pending && this.selection && !this.disposed) this.refresh()
+      if (this.pending && this.selection && !this.disposed) this.run(false)
     })
+  }
+  /** Skip the store update when nothing a reader of the state could see has changed. */
+  private publish(next: UsageState) {
+    const a = this.state, b = next
+    if (a.refreshing === b.refreshing && a.error === b.error && a.missing === b.missing && payloadKey(a.result) === payloadKey(b.result)) return
+    this.update(next)
   }
   dispose() { this.select(null); this.disposed = true; this.lane.dispose(); this.listeners.clear() }
 }

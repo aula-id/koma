@@ -5,6 +5,9 @@ use crate::app::state::AppStateRest;
 use crate::controller::command;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+/// Maximum queued follow-ups while a turn runs (mirrors the daemon limit).
+const PENDING_STEER_LIMIT: usize = 5;
+
 /// If the input's current (last, whitespace-delimited) token is a file
 /// reference (`@...`), return the partial path after the `@`. The file palette
 /// is shown while this is `Some`.
@@ -178,9 +181,20 @@ pub fn handle_chat(rest: &mut AppStateRest, key: KeyEvent) -> Action {
         let count = rest.fg().subagents.len();
         if is_ctrl(&key, 'x') {
             let sel = rest.subagent_sel;
-            if let Some(sa) = rest.fg_mut().subagents.get_mut(sel) {
-                sa.abort.abort();
-                sa.status = crate::app::subagent::SubAgentStatus::Killed;
+            let running = rest.fg().subagents.get(sel).map(|sa| {
+                matches!(sa.status, crate::app::subagent::SubAgentStatus::Running)
+            });
+            match running {
+                Some(true) => {
+                    if let Some(sa) = rest.fg_mut().subagents.get_mut(sel) {
+                        sa.abort.abort();
+                        sa.status = crate::app::subagent::SubAgentStatus::Killed;
+                    }
+                }
+                Some(false) => {
+                    rest.fg_mut().status = "sub-agent already finished".into();
+                }
+                None => {}
             }
             return Action::None;
         }
@@ -504,6 +518,10 @@ pub fn handle_chat(rest: &mut AppStateRest, key: KeyEvent) -> Action {
                     // send). Leave the input intact (no `take_input`) so the typed
                     // command is preserved, and consume the keystroke as a no-op.
                     if rest.fg().waiting || rest.fg().awaiting_shell {
+                        if rest.fg().waiting {
+                            rest.fg_mut()
+                                .set_toast("Shell commands run when the turn ends".to_string());
+                        }
                         Action::None
                     } else {
                         let line = rest.take_input();
@@ -516,8 +534,10 @@ pub fn handle_chat(rest: &mut AppStateRest, key: KeyEvent) -> Action {
                         }
                     }
                 } else if !rest.fg().input.trim().is_empty() && !rest.fg().awaiting_shell {
-                    if rest.fg().waiting && rest.fg().pending_steer.len() >= 5 {
-                        rest.fg_mut().set_toast("5 pending allowed!".to_string());
+                    if rest.fg().waiting && rest.fg().pending_steer.len() >= PENDING_STEER_LIMIT {
+                        rest.fg_mut().set_toast(format!(
+                            "Queue full: {PENDING_STEER_LIMIT} follow-ups waiting"
+                        ));
                         Action::None
                     } else if rest.fg().session.is_none() {
                         Action::None
@@ -726,3 +746,99 @@ fn next_mode_for_backtab(
 #[cfg(test)]
 #[path = "chat_backtab_mode_tests.rs"]
 mod backtab_mode_tests;
+
+#[cfg(test)]
+mod ux_guard_tests {
+    use super::*;
+    use crate::app::subagent::{SubAgent, SubAgentStatus};
+
+    fn enter() -> KeyEvent {
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)
+    }
+
+    fn inert(status: SubAgentStatus) -> SubAgent {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let abort = rt.spawn(std::future::ready(())).abort_handle();
+        let (_tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (inject_tx, _i) = tokio::sync::mpsc::unbounded_channel();
+        let (approval_tx, _a) = tokio::sync::mpsc::unbounded_channel();
+        SubAgent {
+            id: 1,
+            agent_name: "a".into(),
+            label: "a".into(),
+            model_id: String::new(),
+            status,
+            abort,
+            rx,
+            inject_tx,
+            approval_tx,
+            pending_approval: None,
+            transcript: Vec::new(),
+            messages: Vec::new(),
+            live_text: String::new(),
+            tool_call_id: None,
+            detached: false,
+            nudged: false,
+            ext_owned: false,
+            usage_tokens_in: 0,
+            usage_tokens_out: 0,
+            usage_cost: 0.0,
+            sdlc_active_node_id: None,
+        }
+    }
+
+    #[test]
+    fn ctrl_x_on_a_finished_agent_changes_nothing() {
+        let mut rest = AppStateRest::default();
+        rest.fg_mut().subagents.push(inert(SubAgentStatus::Killed));
+        rest.subagents_open = true;
+        rest.subagent_sel = 0;
+        let key = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL);
+        let _ = handle_chat(&mut rest, key);
+        assert!(matches!(
+            rest.fg().subagents[0].status,
+            SubAgentStatus::Killed
+        ));
+        assert_eq!(rest.fg().status, "sub-agent already finished");
+    }
+
+    #[test]
+    fn ctrl_x_kills_a_running_agent() {
+        let mut rest = AppStateRest::default();
+        rest.fg_mut().subagents.push(inert(SubAgentStatus::Running));
+        rest.subagents_open = true;
+        rest.subagent_sel = 0;
+        let key = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL);
+        let _ = handle_chat(&mut rest, key);
+        assert!(matches!(
+            rest.fg().subagents[0].status,
+            SubAgentStatus::Killed
+        ));
+    }
+
+    #[test]
+    fn shell_command_during_a_turn_toasts_and_keeps_the_draft() {
+        let mut rest = AppStateRest::default();
+        rest.fg_mut().waiting = true;
+        rest.fg_mut().input = "!ls".into();
+        let a = handle_chat(&mut rest, enter());
+        assert!(matches!(a, Action::None));
+        assert_eq!(rest.fg().input, "!ls");
+        let msg = rest.fg().toast.as_ref().map(|t| t.0.clone());
+        assert_eq!(msg.as_deref(), Some("Shell commands run when the turn ends"));
+    }
+
+    #[test]
+    fn full_queue_toast_names_the_limit() {
+        let mut rest = AppStateRest::default();
+        rest.fg_mut().waiting = true;
+        rest.fg_mut().input = "more".into();
+        for i in 0..PENDING_STEER_LIMIT {
+            rest.fg_mut().pending_steer.push(format!("q{i}").into());
+        }
+        let a = handle_chat(&mut rest, enter());
+        assert!(matches!(a, Action::None));
+        let msg = rest.fg().toast.as_ref().map(|t| t.0.clone());
+        assert_eq!(msg.as_deref(), Some("Queue full: 5 follow-ups waiting"));
+    }
+}

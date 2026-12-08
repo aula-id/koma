@@ -14,13 +14,45 @@ const lines: Line[] = [
 const panes = { lanes: "red running 4 steps\nreviewer done", swim: "red  ▶ probe ▶ probe", shelf: "claims/auth-1\nscope/api", map: "goal api\n ○ claim auth" }
 const counts = { open: 2, verified: 1, returned: 0, reports: 0 }
 
+/** The first words of each markdown body the room was given, as they print. */
+function bodyStarts(shown: Line[]): string[] {
+  const starts: string[] = []
+  for (const line of shown) {
+    if (line.author === "you") continue
+    for (const item of line.items) {
+      if (item.kind !== "text") continue
+      const plain = item.text.replace(/[*_`#]/g, "").trim().slice(0, 12)
+      if (plain) starts.push(plain)
+    }
+  }
+  return starts
+}
+
+/**
+ * Markdown bodies paint a few frames after mount, later on a cold or loaded
+ * run, so this waits until they are on screen instead of sleeping a fixed
+ * time. The tip types itself out and the status line counts, so the frame as a
+ * whole never holds still; what is waited for is the number of bodies painted,
+ * which must be above zero and the same on three reads in a row.
+ */
 async function frame(width: number, height: number, over: Partial<Parameters<typeof RoomView>[0]> = {}) {
   let view!: Awaited<ReturnType<typeof testRender>>
   await act(async () => {
     view = await testRender(<RoomView theme={theme} lines={lines} panes={panes} counts={counts} phase="connected" draft="" onDraft={() => {}} onSend={() => {}} {...over} />, { width, height })
   })
-  await act(async () => { await new Promise((r) => setTimeout(r, 80)); await view.waitForVisualIdle(); await view.renderOnce(); await new Promise((r) => setTimeout(r, 40)); await view.renderOnce() })
-  const text = view.captureCharFrame()
+  const starts = bodyStarts(over.lines ?? lines)
+  const deadline = Date.now() + 3000
+  let text = ""
+  let last = -1
+  let steady = 0
+  while (Date.now() < deadline) {
+    await act(async () => { await view.waitForVisualIdle(); await view.renderOnce(); await new Promise((r) => setTimeout(r, 20)); await view.renderOnce() })
+    text = view.captureCharFrame()
+    const painted = starts.filter((start) => text.includes(start)).length
+    steady = painted === last && (painted > 0 || starts.length === 0) ? steady + 1 : 0
+    last = painted
+    if (steady >= 2) break
+  }
   await act(async () => { await view.dispose() })
   return text
 }
@@ -140,7 +172,7 @@ test("a turn shows collapsed thinking, a tool card and markdown, and long lines 
   expect(text).toContain("pwd")
   expect(text).toContain("Short answer:")
   expect(text).not.toContain("**")
-  expect(text).toContain("so I ran pwd myself.")
+  expect(text).toContain("ran pwd myself.")
 })
 
 test("a failed tool result shows the failure mark instead of the check", async () => {

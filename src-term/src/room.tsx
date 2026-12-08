@@ -1,5 +1,5 @@
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from "react"
-import { SyntaxStyle } from "@opentui/core"
+import { SyntaxStyle, type ScrollBoxRenderable } from "@opentui/core"
 import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/react"
 import { scrollbars, type Theme } from "./theme.ts"
 import { Action, Panel } from "./modes/bits.tsx"
@@ -10,8 +10,9 @@ import { syntaxStyles } from "./syntax.ts"
 import { capLines, forSide, mountedFrom, reduceLines, say, teamCount, userCount, type Item, type Line, type Screen } from "./room-turns.ts"
 import { saveScreen, savedScreen, splitLayout } from "./room-screen.ts"
 import { RoomLink, type EventInfo, type LaneInfo, type LaneRow, type ModelChoice, type RoomFrame } from "./room-link.ts"
-import { busySummary, eventCells, laneCells, laneHeader, phaseMark, standing } from "./room-status.ts"
+import { busySummary, clip, eventCells, laneCells, laneHeader, phaseMark, standing } from "./room-status.ts"
 import { classify } from "./room-suggest.ts"
+import { PALETTE_VISIBLE } from "./palette.ts"
 import { ModelPicker } from "./room-model.tsx"
 import { BrowseScreen, type BrowseData, type OpenItem } from "./room-browse.tsx"
 import { openRoom, stopRoom } from "./paths.ts"
@@ -132,7 +133,7 @@ export function RoomScreen({
     link.current?.sendUser(text)
   }
 
-  if (going || (!ready && !failed)) return <OpeningSplash theme={theme} />
+  if (going || (!ready && !failed)) return <OpeningSplash theme={theme} escBack={!going} />
 
   return (
     <RoomView
@@ -207,6 +208,9 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   onSetModel?: (avatar: string, lane: string, model: string) => void
 }) {
   const renderer = useRenderer()
+  const { width, height } = useTerminalDimensions()
+  // The mounted transcript scrollboxes, so paging keys reach them while the composer holds focus.
+  const scrollers = useRef(new Set<ScrollBoxRenderable>())
   const ownStyle = useMemo(() => syntaxStyle ?? SyntaxStyle.fromStyles(syntaxStyles(theme), renderer.nativeScene), [syntaxStyle, theme, renderer])
   useEffect(() => () => { if (!syntaxStyle) ownStyle.destroy() }, [syntaxStyle, ownStyle])
   // Same upkeep as the coding chat: a shorter mounted window when RSS runs high, and a sweep
@@ -219,6 +223,14 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   const options = popupView(draft, popup)
   const lastKey = useRef({ name: "", at: 0 })
   const lastEsc = useRef(0)
+  const cleared = useRef("")
+  const [escNotice, setEscNotice] = useState(false)
+  useEffect(() => { if (draft) cleared.current = "" }, [draft])
+  useEffect(() => {
+    if (!escNotice) return
+    const timer = setTimeout(() => setEscNotice(false), DOUBLE_ESC_MS)
+    return () => clearTimeout(timer)
+  }, [escNotice])
   // How much of each side was on screen last, to tell what arrived while the other side was shown.
   const seen = useRef({ team: 0, user: 0 })
 
@@ -228,13 +240,29 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
       if (full === "status" && (key.name === "escape" || key.name === "q")) setFull(null)
       return
     }
+    // With the suggestion popup open the transcript may be hidden; paging it would move the reading position unseen.
+    if (!options.open && scrollTranscript(key, scrollers.current, draft)) return
     if (key.name === "escape" && !options.open) {
       // One Esc interrupts. A second one right after clears the composer.
       const now = Date.now()
       const twice = now - lastEsc.current < DOUBLE_ESC_MS
       lastEsc.current = twice ? 0 : now
-      if (twice) onDraft("")
-      else onInterrupt()
+      if (twice) {
+        if (draft) cleared.current = draft
+        setEscNotice(false)
+        onDraft("")
+      } else {
+        onInterrupt()
+        setEscNotice(draft !== "")
+      }
+      return
+    }
+    // Up on an empty box brings back what a double Esc just cleared, once.
+    if (key.name === "up" && draft === "" && cleared.current && !options.open) {
+      key.preventDefault?.()
+      const back = cleared.current
+      cleared.current = ""
+      onDraft(back)
       return
     }
     if (!options.open) return
@@ -271,12 +299,16 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
       setHint(`screen: ${typed.mode}`)
       return
     }
+    if (typed.kind === "args") {
+      setHint(`${typed.word} takes no argument`)
+      return
+    }
     if (typed.kind === "unknown") {
       // A typo is kept in the box to fix, and is not sent as a message.
       setHint(typed.near ? `no command ${typed.word} - did you mean ${typed.near}?` : `no command ${typed.word}`)
       return
     }
-    const command = FULL_COMMANDS[text.trim()]
+    const command = FULL_COMMANDS[text.trim().toLowerCase()]
     if (command) {
       if (command === "model") onOpenModels()
       setFull(command)
@@ -309,8 +341,19 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   }
 
   const ready = phase === "connected"
+  // With the suggestion list open the composer takes most of a short screen; a transcript
+  // squeezed into one or two rows would paint messages over each other, so it waits.
+  const popupHeight = options.open ? PALETTE_VISIBLE + 2 : 0
+  const draftRows = Math.min(Math.max(1, Math.floor(height / 2) - 2), Math.max(1, draft.split("\n").length))
+  const composerRows = 1 + 1 + popupHeight + draftRows + 2 + 2
+  const roomy = !options.open || height - composerRows >= MIN_TRANSCRIPT_ROWS
+  // Hidden, not unmounted: the scroll position and every mounted card survive the popup opening.
   const body = (
-    <RoomBody screen={screen} lines={lines} theme={theme} syntaxStyle={ownStyle} reduced={pressure.reduced} />
+    <box flexDirection="column" flexGrow={1} flexBasis={0} minHeight={0} overflow="hidden">
+      <box flexDirection="column" flexGrow={1} flexBasis={0} minHeight={0} visible={roomy} overflow="hidden">
+        <RoomBody screen={screen} lines={lines} theme={theme} syntaxStyle={ownStyle} reduced={pressure.reduced} scrollers={scrollers.current} />
+      </box>
+    </box>
   )
   // The side the user is not watching: how much new there is, so a quiet-looking room is not mistaken for an idle one.
   const team = teamCount(lines)
@@ -320,7 +363,7 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   const hidden = screen === "user" ? Math.max(0, team - seen.current.team) : screen === "team" ? Math.max(0, yours - seen.current.user) : 0
   const mark = hidden > 0 ? ` · ${screen === "user" ? "team" : "you"} +${hidden}` : ""
   return (
-    <box flexDirection="column" flexGrow={1} backgroundColor={theme.bg} paddingLeft={2} paddingRight={2}>
+    <box flexDirection="column" flexGrow={1} backgroundColor={theme.bg}>
       <RoomLive.Provider value={working}>{body}</RoomLive.Provider>
       <RoomComposer
         theme={theme}
@@ -332,8 +375,15 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
         inserted={inserted}
         onPaste={onPaste}
         onPasteImage={onPasteImage}
-        footer={<box flexDirection="row" justifyContent="space-between"><Standings rows={panes.table ?? []} theme={theme} /><Ram tone={ramTone(pressure)} theme={theme} /></box>}
-        status={hint ? { text: hint, color: theme.warn } : flash ? { text: flash, color: theme.warn } : ready ? { text: `${tally(counts, true)}${mark}`, color: theme.success } : { text: phase, color: phase === "the room closed" ? theme.warn : theme.dim }}
+        footer={
+          <box flexDirection="row">
+            <box flexGrow={1} flexShrink={1} minWidth={0} overflow="hidden"><Standings rows={panes.table ?? []} theme={theme} room={width - 4 - 2 - RAM_COLS - 1} /></box>
+            <box width={1} flexShrink={0} />
+            <Ram tone={ramTone(pressure)} theme={theme} />
+          </box>
+        }
+        hint={hint ? { text: hint, color: theme.warn } : flash ? { text: flash, color: theme.warn } : null}
+        status={escNotice ? { text: "Esc again clears the draft", color: theme.warn } : ready ? { text: `${tally(counts, width - 4 >= 70)}${mark}`, color: theme.success } : { text: phase, color: phase === "the room closed" ? theme.warn : theme.dim }}
         popupOpen={options.open}
         popup={options.open ? (
           <SuggestPopup
@@ -357,7 +407,7 @@ const SPIN = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "�
  * words. A minion that is thinking shows the braille spinner in sky blue, a ready one a quiet circle,
  * and the rest keep their own shapes and colours (■ stopped, ‖ paused, ✕ failed).
  */
-function Standings({ rows, theme }: { rows: LaneInfo[]; theme: Theme }) {
+function Standings({ rows, theme, room = Infinity }: { rows: LaneInfo[]; theme: Theme; room?: number }) {
   const items = standing(rows)
   const busy = items.some((item) => item.spinning)
   const [tick, setTick] = useState(0)
@@ -368,24 +418,67 @@ function Standings({ rows, theme }: { rows: LaneInfo[]; theme: Theme }) {
   }, [busy])
   if (!items.length) return <text fg={theme.dim} wrapMode="none">starting the room…</text>
   const ink = { success: theme.success, info: theme.info, warn: theme.warn, error: theme.error, dim: theme.dim }
+  const shown = items.slice(0, standingsFit(items.map((item) => [...item.alias].length + 2), room))
+  const more = items.length - shown.length
   return (
     <text wrapMode="none" fg={theme.dim}>
-      {items.map((item, i) => (
+      {shown.map((item, i) => (
         <span key={item.name}>
           {i ? "   " : ""}
           <span fg={item.state === "ready" ? theme.dim : theme.fg}>{`${item.alias} `}</span>
           <span fg={ink[item.tone]}>{item.spinning ? SPIN[tick % SPIN.length] : item.glyph}</span>
         </span>
       ))}
+      {more > 0 ? <span fg={theme.dim}>{`   +${more}`}</span> : null}
     </text>
   )
+}
+
+/** Columns the RAM readout reserves: `RAM[1234mb]`. */
+const RAM_COLS = 11
+/** Rows the transcript needs before it is worth drawing next to an open suggestion list. */
+const MIN_TRANSCRIPT_ROWS = 3
+
+/** How many minions fit in `room` columns; when some are left out, `   +N` takes the end. */
+export function standingsFit(widths: number[], room: number): number {
+  const total = (count: number) => widths.slice(0, count).reduce((sum, w) => sum + w, 0) + Math.max(0, count - 1) * 3
+  if (total(widths.length) <= room) return widths.length
+  let count = widths.length - 1
+  while (count > 0 && total(count) + 3 + 2 + String(widths.length - count).length > room) count--
+  return count
 }
 
 export type FullView = "status" | "shelf" | "trajectory" | "report" | "model"
 const FULL_COMMANDS: Record<string, FullView> = { "/status": "status", "/shelf": "shelf", "/trajectory": "trajectory", "/report": "report", "/model": "model" }
 
+const PANELS = ["Lanes", "Goals and gates", "Activity"] as const
+/** Below this many rows the three panels become tabs. */
+const TAB_BELOW = 24
+
 function FullScreenView({ view, theme, panes, counts, phase, onBack }: { view: "status"; theme: Theme; panes: Panes; counts: Counts; phase: string; onBack: () => void }) {
-  const { width } = useTerminalDimensions()
+  const { width, height } = useTerminalDimensions()
+  const [focus, setFocus] = useState(0)
+  const laneBox = useRef<ScrollBoxRenderable | null>(null)
+  const goalBox = useRef<ScrollBoxRenderable | null>(null)
+  const eventBox = useRef<ScrollBoxRenderable | null>(null)
+  const tabs = height < TAB_BELOW
+  useKeyboard((key) => {
+    if (key.eventType === "release") return
+    if (key.name === "tab") {
+      if (typeof key.preventDefault === "function") key.preventDefault()
+      setFocus((current) => (current + (key.shift ? PANELS.length - 1 : 1)) % PANELS.length)
+      return
+    }
+    const box = [laneBox, goalBox, eventBox][focus]?.current
+    if (!box) return
+    const page = Math.max(1, box.viewport.height - 1)
+    if (key.name === "pageup") box.scrollBy(-page)
+    else if (key.name === "pagedown") box.scrollBy(page)
+    else if (key.name === "home") box.scrollTo(0)
+    else if (key.name === "end") box.scrollTo(box.scrollHeight)
+    else if (key.name === "up") box.scrollBy(-1)
+    else if (key.name === "down") box.scrollBy(1)
+  })
   const header = (
     <box flexDirection="row" justifyContent="space-between" flexShrink={0}>
       <text flexShrink={0}>
@@ -396,50 +489,70 @@ function FullScreenView({ view, theme, panes, counts, phase, onBack }: { view: "
       <Action label="Back (esc)" theme={theme} plain onPress={onBack} />
     </box>
   )
-  {
-    const table = panes.table ?? []
-    const events = panes.events ?? []
-    const nowMs = panes.nowMs ?? 0
-    const inner = Math.max(40, width - 8)
-    return (
-      <box flexDirection="column" flexGrow={1} backgroundColor={theme.bg} paddingLeft={2} paddingRight={2} paddingTop={1}>
-        {header}
-        <box flexDirection="column" flexGrow={1} flexBasis={0} minHeight={0} paddingTop={1}>
-          <Panel title="Lanes" hot={false} theme={theme} maxLines={Math.max(2, table.length + 1)} status={table.length ? busySummary(table) : phase === "connected" ? undefined : phase}>
-            {table.length === 0 ? <text fg={theme.dim} paddingLeft={1}>No lane has reported yet.</text> : (
-              <box flexDirection="column" paddingLeft={1}>
-                <text fg={theme.dim} wrapMode="none">{laneHeader(inner)}</text>
-                {table.map((row) => <LaneRowView key={`${row.avatar}-${row.lane}`} row={row} nowMs={nowMs} width={inner} theme={theme} />)}
-              </box>
-            )}
-          </Panel>
-          <Panel title="Goals and gates" hot={false} theme={theme} status={tally(counts, true)}>
-            <scrollbox flexGrow={1} flexBasis={0} minHeight={0} scrollY focusable={false} scrollbarOptions={scrollbars(theme)}>
-              {panes.map.trim()
-                ? panes.map.split("\n").map((row, i) => <text key={i} fg={theme.fg} wrapMode="none" paddingLeft={1}>{row || " "}</text>)
-                : <text fg={theme.dim} paddingLeft={1}>No goals yet. The Chief sets them when it hands work out.</text>}
-            </scrollbox>
-          </Panel>
-          <Panel title="Activity" hot={false} theme={theme}>
-            <scrollbox flexGrow={1} flexBasis={0} minHeight={0} scrollY focusable={false} scrollbarOptions={scrollbars(theme)}>
-              {events.length === 0
-                ? <text fg={theme.dim} paddingLeft={1}>Nothing has happened yet.</text>
-                : events.map((event, i) => {
-                    const cells = eventCells(event, nowMs)
-                    return (
-                      <text key={i} wrapMode="none" paddingLeft={1}>
-                        <span fg={theme.dim}>{`${cells.age}  `}</span>
-                        <span fg={authorInk(event.avatar, theme)}>{cells.avatar}</span>
-                        <span fg={theme.fg}>{` ${cells.marker} ${cells.label}`}</span>
-                      </text>
-                    )
-                  })}
-            </scrollbox>
-          </Panel>
+  const table = panes.table ?? []
+  const events = panes.events ?? []
+  const nowMs = panes.nowMs ?? 0
+  // The app root pads 4 columns; the panel takes its border (2) and one column of padding.
+  // Border (2), panel padding (2), the table indent (1) and the scrollbar column, so the age column survives when the rows overflow.
+  const inner = Math.max(40, width - 4 - 6)
+  // Header, the gap under it, the hint row and the top padding are not the panels'.
+  const avail = Math.max(3, height - 4 - (tabs ? 1 : 0))
+  const lanesRows = Math.max(2, Math.min(table.length + 1, Math.floor(avail / 2) - 2))
+  const lanes = (capped: boolean) => (
+    <Panel key="lanes" title="Lanes" hot={focus === 0} theme={theme} maxLines={capped ? lanesRows : undefined} status={table.length ? busySummary(table) : phase === "connected" ? undefined : phase}>
+      {table.length === 0 ? <text fg={theme.dim} paddingLeft={1}>No lane has reported yet.</text> : (
+        <box flexDirection="column" paddingLeft={1} flexGrow={1} minHeight={0}>
+          <text fg={theme.dim} wrapMode="none">{laneHeader(inner)}</text>
+          <scrollbox ref={laneBox} flexGrow={1} flexBasis={0} minHeight={0} scrollY focusable={false} scrollbarOptions={scrollbars(theme)}>
+            {table.map((row) => <LaneRowView key={`${row.avatar}-${row.lane}`} row={row} nowMs={nowMs} width={inner} theme={theme} />)}
+          </scrollbox>
         </box>
+      )}
+    </Panel>
+  )
+  const goals = (
+    <Panel key="goals" title="Goals and gates" hot={focus === 1} theme={theme} status={tally(counts, width - 4 >= 70)}>
+      <scrollbox ref={goalBox} flexGrow={1} flexBasis={0} minHeight={0} scrollY focusable={false} scrollbarOptions={scrollbars(theme)}>
+        {panes.map.trim()
+          ? panes.map.split("\n").map((row, i) => <text key={i} fg={theme.fg} wrapMode="none" paddingLeft={1}>{row || " "}</text>)
+          : <text fg={theme.dim} paddingLeft={1}>No goals yet. The Chief sets them when it hands work out.</text>}
+      </scrollbox>
+    </Panel>
+  )
+  const activity = (
+    <Panel key="activity" title="Activity" hot={focus === 2} theme={theme}>
+      <scrollbox ref={eventBox} flexGrow={1} flexBasis={0} minHeight={0} scrollY focusable={false} scrollbarOptions={scrollbars(theme)}>
+        {events.length === 0
+          ? <text fg={theme.dim} paddingLeft={1}>Nothing has happened yet.</text>
+          : events.map((event, i) => {
+              const cells = eventCells(event, nowMs)
+              return (
+                <text key={i} wrapMode="none" paddingLeft={1}>
+                  <span fg={theme.dim}>{`${cells.age}  `}</span>
+                  <span fg={authorInk(event.avatar, theme)}>{cells.avatar}</span>
+                  <span fg={theme.fg}>{` ${cells.marker} ${cells.label}`}</span>
+                </text>
+              )
+            })}
+      </scrollbox>
+    </Panel>
+  )
+  return (
+    <box flexDirection="column" flexGrow={1} backgroundColor={theme.bg} paddingTop={1}>
+      {header}
+      <box flexDirection="column" flexGrow={1} flexBasis={0} minHeight={0} paddingTop={1}>
+        {tabs ? (
+          <box flexDirection="row" height={1} flexShrink={0} gap={2}>
+            {PANELS.map((name, i) => (
+              <text key={name} fg={i === focus ? theme.accent : theme.dim} wrapMode="none" onMouseDown={() => setFocus(i)}>{i === focus ? `[${name}]` : ` ${name} `}</text>
+            ))}
+          </box>
+        ) : null}
+        {tabs ? [lanes(false), goals, activity][focus] : <>{lanes(true)}{goals}{activity}</>}
       </box>
-    )
-  }
+      <text fg={theme.dim} wrapMode="none" height={1} flexShrink={0}>{clip("tab panel · pgup/pgdn scroll · esc back", Math.max(1, width - 4))}</text>
+    </box>
+  )
 }
 
 function LaneRowView({ row, nowMs, width, theme }: { row: LaneInfo; nowMs: number; width: number; theme: Theme }) {
@@ -477,10 +590,17 @@ const RoomLive = createContext(false)
 const EMPTY = "Message the Chief to start. The Chief hands work to the specialists."
 
 /** One scrolling transcript. A message is a card; the newest are mounted and the rest wait above. */
-function Transcript({ lines, theme, syntaxStyle, reduced, empty }: { lines: Line[]; theme: Theme; syntaxStyle: SyntaxStyle; reduced: boolean; empty: string[] }) {
+function Transcript({ lines, theme, syntaxStyle, reduced, empty, scrollers }: { lines: Line[]; theme: Theme; syntaxStyle: SyntaxStyle; reduced: boolean; empty: string[]; scrollers?: Set<ScrollBoxRenderable> }) {
   const shown = mountedFrom(lines, reduced)
+  const box = useRef<ScrollBoxRenderable | null>(null)
+  useEffect(() => {
+    const mine = box.current
+    if (!scrollers || !mine) return
+    scrollers.add(mine)
+    return () => { scrollers.delete(mine) }
+  }, [scrollers])
   return (
-    <scrollbox flexGrow={1} flexBasis={0} minHeight={0} minWidth={0} scrollY stickyScroll stickyStart="bottom" focusable={false} scrollbarOptions={scrollbars(theme)}>
+    <scrollbox ref={box} flexGrow={1} flexBasis={0} minHeight={0} minWidth={0} scrollY stickyScroll stickyStart="bottom" focusable={false} scrollbarOptions={scrollbars(theme)}>
       {lines.length === 0 ? (
         <box flexDirection="column" paddingTop={1}>
           {empty.map((text) => <text key={text} fg={theme.dim}>{text}</text>)}
@@ -500,18 +620,18 @@ function Transcript({ lines, theme, syntaxStyle, reduced, empty }: { lines: Line
  * conversation, `team` is the team at work, and `split` shows both: side by side when the
  * terminal is wider than 80 columns, stacked when it is not, and one view when it is too short.
  */
-function RoomBody({ screen, lines, theme, syntaxStyle, reduced }: { screen: Screen; lines: Line[]; theme: Theme; syntaxStyle: SyntaxStyle; reduced: boolean }) {
+function RoomBody({ screen, lines, theme, syntaxStyle, reduced, scrollers }: { screen: Screen; lines: Line[]; theme: Theme; syntaxStyle: SyntaxStyle; reduced: boolean; scrollers: Set<ScrollBoxRenderable> }) {
   const { width, height } = useTerminalDimensions()
   const mine = useMemo(() => forSide(lines, "user"), [lines])
   const theirs = useMemo(() => forSide(lines, "team"), [lines])
   const start = [EMPTY, "@red talks to a specialist directly. /status, /shelf, /trajectory and /model open full screen. /screen picks what this view shows."]
-  if (screen === "user") return <Transcript lines={mine} theme={theme} syntaxStyle={syntaxStyle} reduced={reduced} empty={lines.length === 0 ? start : ["Nothing from you or the Chief yet."]} />
-  if (screen === "team") return <Transcript lines={theirs} theme={theme} syntaxStyle={syntaxStyle} reduced={reduced} empty={["The team has not started yet. Their dispatches, steps and results appear here."]} />
+  if (screen === "user") return <Transcript lines={mine} theme={theme} syntaxStyle={syntaxStyle} reduced={reduced} scrollers={scrollers} empty={lines.length === 0 ? start : ["Nothing from you or the Chief yet."]} />
+  if (screen === "team") return <Transcript lines={theirs} theme={theme} syntaxStyle={syntaxStyle} reduced={reduced} scrollers={scrollers} empty={["The team has not started yet. Their dispatches, steps and results appear here."]} />
   const layout = screen === "split" ? splitLayout(width, height) : { kind: "single" as const }
-  if (layout.kind === "single") return <Transcript lines={lines} theme={theme} syntaxStyle={syntaxStyle} reduced={reduced} empty={start} />
+  if (layout.kind === "single") return <Transcript lines={lines} theme={theme} syntaxStyle={syntaxStyle} reduced={reduced} scrollers={scrollers} empty={start} />
   const pane = (title: string, own: Line[], empty: string[]) => (
     <box flexGrow={1} flexBasis={0} minWidth={0} minHeight={0} border borderStyle="single" borderColor={theme.dim} title={title} titleColor={theme.dim} paddingLeft={1} paddingRight={1}>
-      <Transcript lines={own} theme={theme} syntaxStyle={syntaxStyle} reduced={reduced} empty={empty} />
+      <Transcript lines={own} theme={theme} syntaxStyle={syntaxStyle} reduced={reduced} scrollers={scrollers} empty={empty} />
     </box>
   )
   return (
@@ -552,6 +672,25 @@ function Piece({ item, theme, syntaxStyle }: { item: Item; theme: Theme; syntaxS
     return <ToolCard call={call} result={result} theme={theme} syntaxStyle={syntaxStyle} digest={toolDigest(item.name, item.args)} failed={item.result?.ok === false} live={live} />
   }
   return <MarkdownBody content={item.streaming ? item.text : prettyText(item.text)} syntaxStyle={syntaxStyle} fg={theme.fg} bg={theme.bg} streaming={item.streaming} />
+}
+
+/**
+ * Keyboard paging for the transcripts. PgUp/PgDn move a page less one row, Ctrl+Home and Ctrl+End
+ * jump to the ends, and End on an empty draft returns to the newest message and follows it again.
+ */
+function scrollTranscript(key: { name: string; ctrl?: boolean; preventDefault?: () => void }, boxes: Set<ScrollBoxRenderable>, draft: string): boolean {
+  const toEnd = (key.name === "end" && (key.ctrl || draft === ""))
+  const toStart = key.name === "home" && key.ctrl
+  if (key.name !== "pageup" && key.name !== "pagedown" && !toEnd && !toStart) return false
+  if (typeof key.preventDefault === "function") key.preventDefault()
+  for (const box of boxes) {
+    const page = Math.max(1, box.viewport.height - 1)
+    if (key.name === "pageup") box.scrollBy(-page)
+    else if (key.name === "pagedown") box.scrollBy(page)
+    else if (toStart) box.scrollTo(0)
+    else { box.scrollTo(box.scrollHeight); box.stickyScroll = true }
+  }
+  return true
 }
 
 /** Counts of the shelf by gate state; the narrow form keeps what decides the next step. */

@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { useKeyboard, useTerminalDimensions } from "@opentui/react"
 import type { Theme } from "./theme.ts"
 import { Choice } from "./chat.tsx"
@@ -19,7 +19,7 @@ export function ModelPicker({ theme, choices, lanes, notice, onSet, onBack }: {
   onSet: (avatar: string, lane: string, model: string) => void
   onBack: () => void
 }) {
-  const { height } = useTerminalDimensions()
+  const { height, width } = useTerminalDimensions()
   const team = minions(lanes)
   const [step, setStep] = useState<Step>("minion")
   const [at, setAt] = useState(0)
@@ -27,6 +27,8 @@ export function ModelPicker({ theme, choices, lanes, notice, onSet, onBack }: {
   const [lane, setLane] = useState("")
   const [query, setQuery] = useState("")
   const [done, setDone] = useState("")
+  // A refusal from the daemon outranks the success line of the choice it answers.
+  useEffect(() => { if (notice) setDone("") }, [notice])
 
   const minion = team.find((m) => m.avatar === who)
   const current = minion?.lanes.find((l) => l.lane === lane)?.model ?? ""
@@ -71,15 +73,16 @@ export function ModelPicker({ theme, choices, lanes, notice, onSet, onBack }: {
       setDone(`${minion?.display || who} · ${lane} → ${row.label}`)
       setStep("minion")
       setQuery("")
-      setAt(0)
+      setAt(Math.max(0, team.findIndex((m) => m.avatar === who)))
     }
   }
 
   useKeyboard((key) => {
     if (key.eventType === "release") return
     if (key.name === "escape") return back()
-    if (key.name === "up") return setAt((selected - 1 + Math.max(1, rows.length)) % Math.max(1, rows.length))
-    if (key.name === "down") return setAt((selected + 1) % Math.max(1, rows.length))
+    if (key.name === "q" && step !== "model" && !key.ctrl && !key.meta) return back()
+    if (key.name === "up") return setAt(Math.max(0, selected - 1))
+    if (key.name === "down") return setAt(Math.min(Math.max(0, rows.length - 1), selected + 1))
     if (key.name === "pageup") return setAt(Math.max(0, selected - visible + 1))
     if (key.name === "pagedown") return setAt(Math.min(Math.max(0, rows.length - 1), selected + visible - 1))
     // In the model step the search input owns Enter.
@@ -88,11 +91,11 @@ export function ModelPicker({ theme, choices, lanes, notice, onSet, onBack }: {
 
   const title = step === "minion" ? "Which minion" : step === "lane" ? `${minion?.display || who} · which lane` : `${minion?.display || who} · ${lane} model`
   const place = rows.length > visible ? ` · ${start + 1}-${start + shown.length} of ${rows.length}` : ""
-  const status = step === "model" ? `now: ${current}${place}` : (done || notice || place.slice(3)) || undefined
+  const status = step === "model" ? `now: ${current}${place}` : (notice || done || place.slice(3)) || undefined
 
   return (
     <box
-      flexDirection="column" flexGrow={1} backgroundColor={theme.bg} paddingLeft={2} paddingRight={2} paddingTop={1}
+      flexDirection="column" flexGrow={1} backgroundColor={theme.bg} paddingTop={1}
       onMouseScroll={(event: { scroll?: { direction?: string } }) => {
         const d = event.scroll?.direction
         if (d === "up") setAt(Math.max(0, selected - 3))
@@ -132,7 +135,26 @@ export function ModelPicker({ theme, choices, lanes, notice, onSet, onBack }: {
             <Choice key={`${row.key}-${start + index}`} label={row.label} detail={row.detail} theme={theme} selected={start + index === selected} onPress={() => choose(start + index)} />
           ))}
         </Panel>
+        <box height={1} flexShrink={0} paddingLeft={1}>
+          <text fg={theme.dim} wrapMode="none">{pickerHint(step === "model", Math.max(1, width - 5))}</text>
+        </box>
       </box>
     </box>
   )
+}
+
+/** The key hint, dropping segments by priority so it is never cut mid-word: search first, Esc last. */
+export function pickerHint(search: boolean, room: number): string {
+  const full = search
+    ? ["↑↓ move", "enter chooses", "type to search", "esc back"]
+    : ["↑↓ move", "enter chooses", "esc back"]
+  const order = search ? [2, 1, 0] : [1, 0]
+  const keep = [...full.keys()]
+  let text = full.join(" · ")
+  for (const drop of order) {
+    if ([...text].length <= room) return text
+    keep.splice(keep.indexOf(drop), 1)
+    text = keep.map((i) => full[i]).join(" · ")
+  }
+  return [...text].length <= room ? text : "esc back"
 }

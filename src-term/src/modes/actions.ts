@@ -18,6 +18,8 @@ export function replaceField(send: Send, field: string, value: string) {
 export function key(code: KeyWire["code"], mods = 0): KeyWire { return { code, mods } }
 export function button(label: string, code: KeyWire["code"], mods = 0): ActionDescriptor { return { label, key: key(code, mods) } }
 export const back = button("Back (esc)", "Esc")
+const quit = button("Quit (esc)", "Esc")
+const empty = (b: Record<string, unknown>, ...keys: string[]) => keys.some((k) => Array.isArray(b[k]) && (b[k] as unknown[]).length === 0)
 const enter = (label: string) => button(`${label} (enter)`, "Enter")
 const char = (label: string, c: string) => button(`${label} (${c})`, { Char: c })
 
@@ -25,7 +27,8 @@ const char = (label: string, c: string) => button(`${label} (${c})`, { Char: c }
 export function menuControls(name: string, b: Record<string, unknown>): ActionDescriptor[] {
   const mode = b.mode
   if (name === "Settings") {
-    if (b.search_editor) return [(b.search_editor as {confirmed?:boolean}).confirmed ? enter("Save") : enter("Choose provider"), button((b.search_editor as {confirmed?:boolean}).confirmed ? "Return to providers (esc)" : "Cancel (esc)", "Esc")]
+    if (b.search_editor) return (b.search_editor as {confirmed?:boolean}).confirmed ? [enter("Save"), button("Return to providers (esc)", "Esc")] : [enter("Choose provider"), button("Cancel (esc)", "Esc")]
+    if (b.picker) return [button("Enter directory (tab)", "Tab"), enter("Use directory"), button("Cancel (esc)", "Esc")]
     if (b.model_provider_cursor != null) return [enter("Choose provider"), button("Cancel chooser (esc)", "Esc")]
     if (b.model_editing || b.provider_editing) return [enter("Confirm field"), button("Browse fields (esc)", "Esc")]
     if (b.page === "model_form" || b.page === "provider_form") return [enter("Edit / choose"), button("Field (tab)", "Tab"), back]
@@ -34,15 +37,17 @@ export function menuControls(name: string, b: Record<string, unknown>): ActionDe
     if (b.page === "appearance") return [enter("Apply"), back]
     return [back]
   }
-  if (name === "KeyInput" && b.step === 0) return [enter(b.editing ? "Continue" : "Edit field"), button("Field (tab)", "Tab"), back]
+  if (name === "KeyInput" && b.step === 0) return [enter(b.editing ? "Continue" : "Edit field"), button("Field (tab)", "Tab"), b.editing ? button("Stop editing (esc)", "Esc") : b.first_run ? quit : back]
+  if (name === "Onboard") return [enter("Continue"), quit]
   if (name === "OnboardProvider" && b.step !== "model_select") return oauthControls((b.oauth_flow as {kind?:string})?.kind ?? "pick")
   if (mode === "delete_confirm" || mode === "uninstall_confirm") return [char(mode === "delete_confirm" ? "Delete" : "Uninstall", "y"), button("Cancel (esc)", "Esc")]
   if (name === "Agents" && b.editor) return b.editor_clear_confirm ? [char("Clear", "y"), char("Keep text", "n")] : [button("Done (esc)", "Esc"), button("Clear (ctrl+x)", { Char: "x" }, 2)]
-  if (b.tool_picker) return [char("Toggle", " "), enter("Done"), back]
+  if (b.tool_picker) return [button("Toggle (space)", { Char: " " }), { label: "type to filter", disabled: true }, enter("Done"), back]
   if (b.model_picker) return [enter("Choose"), back]
+  if (["Agents", "Mcp"].includes(name) && (mode === "create" || mode === "edit") && b.editing) return [enter("Done editing"), button("Stop editing (esc)", "Esc"), { label: "Save", action: "Save" }]
   if (["Agents", "Mcp"].includes(name)) return mode === "create" || mode === "edit"
     ? [enter("Edit / toggle"), { label: "Save (s)", action: "Save", primary: true }, back]
-    : [enter("Edit"), char("Delete", "d"), back]
+    : [{ ...enter("Edit"), disabled: empty(b, "agents", "servers") }, { ...char("Delete", "d"), disabled: empty(b, "agents", "servers") }, back]
   if (name === "Extensions") return mode === "detail" ? [enter("Open screen"), char("Global activation", "g"), char("On demand", "o"), char("Uninstall", "u"), back] : [enter("Details"), back]
   if (name === "ExtStore") return mode === "install_confirm" ? [ { ...char("Install", "y"), disabled: !!b.installing }, back ] : mode === "detail" ? [char("Install", "i"), back] : [enter("Details"), char("Refresh", "r"), back]
   if (name === "ExtScreen") return [{ ...enter("Select"), disabled: !!b.waiting }, back]
@@ -54,13 +59,15 @@ export function menuControls(name: string, b: Record<string, unknown>): ActionDe
   }
   if (name === "Remote") {
     const sub = String(b.sub)
+    if (sub.endsWith(":edit") && b.editing_field) return [enter("Done editing"), button("Stop editing (esc)", "Esc"), { label: "Save", action: "Save" }]
     if (sub.endsWith(":edit")) return [enter("Edit"), { label: "Save (s)", action: "Save", primary: true }, back]
     if (sub.startsWith("new:") || sub.startsWith("resume:")) return [enter(sub.startsWith("resume:") ? "Open" : "Connect"), back]
-    return [enter("Connect"), char("Edit", "e"), char("Delete", "d"), char("Import", "i"), back]
+    const none = empty(b, "hosts", "filtered")
+    return [{ ...enter("Connect"), disabled: none }, { ...char("Edit", "e"), disabled: none }, { ...char("Delete", "d"), disabled: none }, char("Import", "i"), back]
   }
-  if (name === "Notifications") return b.confirm_clear ? [char("Clear permanently", "y"), back] : [button("Scope (tab)", "Tab"), button("Severity (ctrl+f)", { Char: "f" }, 2), enter("Details / read"), button("Read all (ctrl+r)", { Char: "r" }, 2), button("Clear (ctrl+x)", { Char: "x" }, 2), back]
+  if (name === "Notifications") return b.confirm_clear ? [char("Clear permanently", "y"), button("Cancel (esc)", "Esc")] : [enter("Details / read"), button("Read all (ctrl+r)", { Char: "r" }, 2), button("Clear (ctrl+x)", { Char: "x" }, 2), back]
   if (name === "Usage") return [button("Scope (tab)", "Tab"), char("Today", "1"), char("Week", "2"), char("Year", "3"), char("Metric", "m"), back]
-  if (name === "SessionHub") return b.armed ? [enter("Confirm"), back] : [button("Switch (tab)", "Tab"), enter("Open"), button("Remove (ctrl+x)", { Char: "x" }, 2), back]
+  if (name === "SessionHub") return b.pending_kill || b.pending_delete ? [enter("Confirm"), button("Cancel (esc)", "Esc")] : [button("Switch (tab)", "Tab"), enter("Open"), button("Remove (ctrl+x)", { Char: "x" }, 2), back]
   if (name === "Help") return [enter("Run command"), back]
   if (name === "Effort") return [enter("Set effort"), back]
   if (name === "Attachments" && b.editor) return [button("Done (esc)", "Esc")]

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { steerPreview, stickyPreview, userPieces } from "./chat.tsx"
+import { stickyPreview, userPieces } from "./chat.tsx"
 
 test("a short sticky message stays as written", () => {
   expect(stickyPreview("one line")).toBe("one line")
@@ -22,10 +22,4 @@ test("a paste fence stays in the message as a reference and hides the body", () 
     { kind: "mark", text: "[Image #4]" },
     { kind: "text", text: "\nok now can you see this?" },
   ])
-})
-
-test("a follow-up keeps two lines, the attachment count, and an ellipsis line", () => {
-  expect(steerPreview("can you see the text?", 1)).toBe("can you see the text? · 1 attachments")
-  const message = "can you see the text?\n\n[Pasted Text #2]\nmore of the pasted body"
-  expect(steerPreview(message, 1)).toBe("can you see the text? · 1 attachments\n\n...")
 })

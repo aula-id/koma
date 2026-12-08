@@ -31,7 +31,7 @@ for(const [width,height] of [[50,24],[80,18],[100,40],[160,45]])for(const name o
   const renderer=useRenderer(),style=useMemo(()=>SyntaxStyle.fromStyles({},renderer.nativeScene),[renderer])
   const mode=menuModes.find(m=>Object.keys(m)[0]===name)
   let overlay:ReactNode=mode?<ModeSurface mode={mode} theme={theme} columns={width!} onMove={()=>{}} send={send}/>:null
-  if(name==="subagents")overlay=<SubagentPanel agents={[]} pending={[]} selected={0} theme={theme} wide={width!>=80} onMove={()=>{}}/>
+  if(name==="subagents")overlay=<SubagentPanel agents={[]} pending={[]} selected={0} theme={theme} onMove={()=>{}}/>
   return <Chat snap={snap} theme={theme} syntaxStyle={style} focused={false} send={send} sendTracked={async()=>"ack"} onFlushError={()=>{}} overlay={overlay} rewind={name==="rewind"?{entries:["Earlier message"],selected:0}:null} modalOverlay={name==="quit"?<QuitScreen state={{working:0,total:1,selected:2}} theme={theme} exiting={null} onPick={()=>{}}/>:null}/>
  }
  const view=await testRender(<Harness/>,{width,height})

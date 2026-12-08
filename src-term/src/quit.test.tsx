@@ -14,30 +14,31 @@ for (const [width, height] of [[50, 24], [80, 18], [100, 40], [160, 45]]) {
     for (const scope of ["session", "hub"] as const) {
       const picked: number[] = []
       const theme = themeFor("dark")
-      const view = await testRender(<box flexGrow={1} paddingLeft={2} paddingRight={2}><QuitScreen state={{ working: 2, total: 3, selected: 2 }} theme={theme} exiting={null} scope={scope} onPick={(index) => picked.push(index)} /></box>, { width, height })
+      const view = await testRender(<box flexGrow={1} paddingLeft={2} paddingRight={2}><QuitScreen state={{ working: 2, total: 3, selected: scope === "hub" ? 1 : 2 }} theme={theme} exiting={null} scope={scope} onPick={(index) => picked.push(index)} /></box>, { width, height })
       try {
         await act(async () => { await view.waitForVisualIdle() })
         const frame = view.captureCharFrame()
         expect(frame).not.toContain("Koma / Quit")
         expect(frame).toContain("╭─ Confirm exit")
-        expect(frame).toContain("Do you want to quit?")
+        expect(frame).toContain(scope === "hub" ? "Sessions keep running." : "Do you want to quit?")
         expect(frame).not.toContain("[ quit ]")
         expect(frame).not.toContain("a quit was requested")
-        expect(frame).toContain("Tab switch")
+        if (scope === "session") expect(frame).toContain("Tab switch")
         const readable = frame.replace(/[│\s]+/g, " ")
-        expect(readable).toContain(scope === "hub" ? "They will keep running." : "in-flight work will be lost.")
-        expect(frame).toContain(scope === "hub" ? "Back to sessions" : "Back to chat")
+        expect(readable).toContain(scope === "hub" ? "working" : "in-flight work will be lost.")
+        expect(frame).toContain(scope === "hub" ? "Close this terminal" : "Back to chat")
         const lines = frame.split("\n")
         const bottom = lines.findIndex((line) => line.includes("╰"))
-        expect(bottom).toBe(9)
+        if (scope === "hub") expect(bottom).toBe(3)
+        else expect(bottom).toBe(9)
         const spans = view.captureSpans().lines.flatMap((line) => line.spans)
         expect(spans.some((s) => s.text.includes("Cancel") && rgbToHex(s.fg).toLowerCase() === theme.accent)).toBe(true)
         expect(spans.some((s) => s.text.includes("(esc)") && rgbToHex(s.fg).toLowerCase() === theme.dim)).toBe(true)
-        for (const label of ["Quit (k)", "Detach (d)", "Cancel (esc)"]) {
+        for (const label of scope === "hub" ? ["Close (enter)", "Cancel (esc)"] : ["Quit (k)", "Detach (d)", "Cancel (esc)"]) {
           const y = lines.findIndex((line) => line.includes(label))
           await act(async () => { await view.mockMouse.click(lines[y]!.indexOf(label) + 1, y) })
         }
-        expect(picked).toEqual([0, 1, 2])
+        expect(picked).toEqual(scope === "hub" ? [0, 1] : [0, 1, 2])
       } finally { await act(async () => { await view.dispose() }) }
     }
   })

@@ -182,6 +182,11 @@ pub fn handle_key_input(form: &mut KeyInputForm, rest: &mut AppStateRest, key: K
                 }
             } else {
                 // Model step (non-OpenRouter plain text): finish if non-empty.
+                // With a blank endpoint, typing goes to the search query, so
+                // fall back to it as the model id (same as the omnisearch branch).
+                if form.model.trim().is_empty() && !form.query.trim().is_empty() {
+                    form.model = form.query.trim().to_string();
+                }
                 if form.can_finish() {
                     Action::SaveCreds {
                         endpoint: form.endpoint.trim().to_string(),
@@ -203,5 +208,41 @@ pub fn handle_key_input(form: &mut KeyInputForm, rest: &mut AppStateRest, key: K
             Action::None
         }
         _ => Action::None,
+    }
+}
+
+#[cfg(test)]
+mod blank_endpoint_tests {
+    use super::*;
+
+    #[test]
+    fn enter_on_blank_endpoint_uses_the_typed_query_as_model() {
+        let mut form = KeyInputForm::new();
+        form.endpoint = String::new();
+        form.api_key = "k".into();
+        form.step = 1;
+        form.query = " my-model ".into();
+        let mut rest = AppStateRest::default();
+        let key = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        let action = handle_key_input(&mut form, &mut rest, key);
+        match action {
+            Action::SaveCreds { model, .. } => assert_eq!(model, "my-model"),
+            _ => panic!("expected SaveCreds"),
+        }
+    }
+
+    #[test]
+    fn enter_with_nothing_typed_still_requires_a_model() {
+        let mut form = KeyInputForm::new();
+        form.endpoint = String::new();
+        form.api_key = "k".into();
+        form.step = 1;
+        let mut rest = AppStateRest::default();
+        let key = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        assert!(matches!(
+            handle_key_input(&mut form, &mut rest, key),
+            Action::None
+        ));
+        assert_eq!(rest.fg().status, "model required");
     }
 }

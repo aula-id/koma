@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, parse, resolve } from "node:path"
-import { act } from "react"
+import { act, useState } from "react"
 import { testRender } from "@opentui/react/test-utils"
 import { addDirArgument, directoryToList, guideFolders, lastSep, listChildFolders } from "./dirs.ts"
 import { FolderGuide } from "./dirs.tsx"
@@ -74,6 +74,47 @@ test("a directory guide lists folders inside the typed path and skips files", as
       await act(async () => { await view.dispose() })
     }
   } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("the folder guide keeps the previous listing until the new one arrives", async () => {
+  const root = mkdtempSync(join(tmpdir(), "koma-adddir-stay-"))
+  const project = join(root, "Project")
+  mkdirSync(join(project, "src"), { recursive: true })
+  mkdirSync(join(project, "notes"), { recursive: true })
+  const theme = themeFor("forest")
+  let setDraft: (value: string) => void = () => {}
+  function Harness() {
+    const [draft, update] = useState(`/adddir ${project}/s`)
+    setDraft = update
+    return <FolderGuide draft={draft} cwd={root} theme={theme} />
+  }
+  const view = await testRender(<Harness />, { width: 80, height: 16 })
+  try {
+    for (let i = 0; i < 40 && !view.captureCharFrame().includes("src"); i++) {
+      await act(async () => { await Bun.sleep(50) })
+      await act(async () => { await view.waitForVisualIdle() })
+    }
+    expect(view.captureCharFrame()).toContain("src")
+    // The argument changes; the old listing must stay on screen while the new one is read from disk.
+    await act(async () => {
+      setDraft(`/adddir ${project}/n`)
+      await view.waitForVisualIdle()
+    })
+    await act(async () => { await view.renderOnce() })
+    expect(view.captureCharFrame()).toContain("src")
+    expect(view.captureCharFrame()).not.toContain("notes")
+    let frame = ""
+    for (let i = 0; i < 40 && !frame.includes("notes"); i++) {
+      await act(async () => { await Bun.sleep(50) })
+      await act(async () => { await view.waitForVisualIdle() })
+      frame = view.captureCharFrame()
+    }
+    expect(frame).toContain("notes")
+    expect(frame).not.toContain("src")
+  } finally {
+    await act(async () => { await view.dispose() })
     rmSync(root, { recursive: true, force: true })
   }
 })

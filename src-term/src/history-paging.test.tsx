@@ -3,7 +3,7 @@ import { act, useEffect, useMemo, useState } from "react"
 import { SyntaxStyle, ScrollBoxRenderable } from "@opentui/core"
 import { useRenderer } from "@opentui/react"
 import { testRender } from "@opentui/react/test-utils"
-import { HistoryPane, type HistoryAccess } from "./chat.tsx"
+import { HistoryPane, type HistoryAccess, type HistoryPager } from "./chat.tsx"
 import { clipboard, type ClipboardDeps } from "./copy.ts"
 import { LOADED_BYTES, loadedBytes, messageSize, TOOL_PREVIEW_CHARS } from "./history.ts"
 import { decodeFrames, encodeFrame, type ChatMessage, type Snapshot } from "./protocol.ts"
@@ -205,13 +205,14 @@ async function paneWith(daemon: FakeDaemon, size = { width: 80, height: 24 }) {
     view: (id, view) => link.setView(id, view),
   }
   const latest: { current: (() => void) | null } = { current: null }
+  const pager: { current: HistoryPager | null } = { current: null }
   function Screen() {
     const [snap, setSnap] = useState<Snapshot | null>(current ?? link.snap)
     useEffect(() => { push = (next) => setSnap(next); return () => { push = () => {} } }, [])
     const renderer = useRenderer()
     const style = useMemo(() => SyntaxStyle.fromStyles({}, renderer.nativeScene), [renderer])
     const session = snap?.sessions[0]
-    return session ? <HistoryPane session={session} theme={themeFor("dark")} syntaxStyle={style} history={access} latestRef={latest} /> : null
+    return session ? <HistoryPane session={session} theme={themeFor("dark")} syntaxStyle={style} history={access} latestRef={latest} pagerRef={pager} /> : null
   }
   const view = await testRender(<Screen />, size)
   const idle = async (passes = 2) => {
@@ -223,7 +224,8 @@ async function paneWith(daemon: FakeDaemon, size = { width: 80, height: 24 }) {
   const loaded = () => loadedBytes(session())
   const detached = () => session().base + session().messages.length < session().total
   const shows = async (text: string) => {
-    for (let i = 0; i < 60 && !(await frame(view)).includes(text); i++) await idle(1)
+    // A body paints once the highlighter answers, which takes a while on a cold or loaded run.
+    for (const end = Date.now() + 3000; Date.now() < end && !(await frame(view)).includes(text);) await idle(1)
     return await frame(view)
   }
   /** One page up from the top of the mounted rows; returns how far the anchor row moved. */
@@ -241,7 +243,7 @@ async function paneWith(daemon: FakeDaemon, size = { width: 80, height: 24 }) {
     await act(async () => { box.scrollTo(box.scrollHeight); await view.mockMouse.scroll(box.x + 2, box.y + box.height - 3, "down") })
     await idle(3)
   }
-  return { link, view, box, idle, session, loaded, detached, shows, pageUp, pageDown, latest }
+  return { link, view, box, idle, session, loaded, detached, shows, pageUp, pageDown, latest, pager }
 }
 
 const saved: ClipboardDeps = { ...clipboard }
@@ -339,6 +341,67 @@ test("Latest from the first message returns to the tail in one step, and a rewin
     expect(rowBoxes(t.box).every((n) => Number(String(n.id).replace(/^\D+/, "")) < 150 * PER_TURN)).toBe(true)
     await act(async () => { daemon.append(1) })
     expect(await t.shows("Prompt 150.")).toContain("Prompt 150.")
+  } finally {
+    t.link.detach()
+    await act(async () => { await t.view.dispose() })
+  }
+}, 240_000)
+
+test("PgUp pages the transcript by keyboard and asks for the older page at the top; Latest returns", async () => {
+  const daemon = new FakeDaemon(300)
+  const t = await paneWith(daemon)
+  try {
+    expect(await t.shows("Prompt 299.")).toContain("Prompt 299.")
+    expect(await frame(t.view)).not.toContain("Latest \u2193 (end)")
+    const view = t.box.viewport.height
+    const top = t.box.scrollTop
+    await act(async () => { t.pager.current?.page(-1) })
+    await t.idle(2)
+    expect(t.box.scrollTop).toBe(top - (view - 1))
+    expect(t.box.stickyScroll).toBe(false)
+    expect(await frame(t.view)).toContain("Latest \u2193 (end)")
+    expect(daemon.pages).toBe(0)
+
+    // Keyboard paging reaches the first loaded row, then asks the daemon for the older page.
+    const base = t.session().base
+    for (let i = 0; i < 400 && daemon.pages === 0; i++) {
+      await act(async () => { t.pager.current?.page(-1) })
+      await t.idle(2)
+    }
+    expect(daemon.pages).toBeGreaterThan(0)
+    await t.idle(4)
+    expect(t.session().base).toBeLessThan(base)
+
+    await act(async () => { t.latest.current?.() })
+    await t.idle(4)
+    expect(t.box.stickyScroll).toBe(true)
+    expect(await t.shows("Prompt 299.")).toContain("Prompt 299.")
+    expect(await frame(t.view)).not.toContain("Latest \u2193 (end)")
+  } finally {
+    t.link.detach()
+    await act(async () => { await t.view.dispose() })
+  }
+}, 240_000)
+
+test("Latest asked while an older page is in flight runs once the page lands", async () => {
+  const daemon = new FakeDaemon(300)
+  const t = await paneWith(daemon)
+  try {
+    expect(await t.shows("Prompt 299.")).toContain("Prompt 299.")
+    daemon.holdPages = true
+    for (let i = 0; i < 400 && daemon.pages === 0; i++) {
+      await act(async () => { t.pager.current?.page(-1) })
+      await t.idle(1)
+    }
+    expect(daemon.pages).toBe(1)
+    await act(async () => { t.latest.current?.() })
+    await t.idle(2)
+    daemon.holdPages = false
+    await act(async () => { daemon.release() })
+    await t.idle(6)
+    expect(t.box.stickyScroll).toBe(true)
+    expect(await t.shows("Prompt 299.")).toContain("Prompt 299.")
+    expect(await frame(t.view)).not.toContain("Latest \u2193 (end)")
   } finally {
     t.link.detach()
     await act(async () => { await t.view.dispose() })
@@ -545,7 +608,8 @@ for (const size of [{ width: 80, height: 24 }, { width: 100, height: 70 }]) {
       // Still following the tail, at the bottom.
       expect(t.box.stickyScroll).toBe(true)
       expect(atBottom(t.box)).toBe(true)
-      expect(await frame(t.view)).toContain("Reply 301.")
+      // The body paints a few frames after the row mounts, so wait for it.
+      expect(await t.shows("Reply 301.")).toContain("Reply 301.")
       // Idle frames ask for nothing more.
       const pages = daemon.pages
       await t.idle(10)

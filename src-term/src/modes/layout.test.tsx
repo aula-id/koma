@@ -95,7 +95,7 @@ for (const [width, height] of [[50, 24], [80, 18], [100, 40]]) {
         if (body.quick_focus === "appearance") expect(frame).toContain("github dark")
         if (body.search_editor) {
           expect(frame).toContain("Tavily API key")
-          expect(frame).toContain("Save search provider")
+          expect(frame).toContain("Choose provider (enter)")
           expect(frame).not.toContain("type the key")
         }
         if (body.picker) expect(frame).toContain("Item 30")
@@ -121,10 +121,10 @@ test("active API-key input accepts paste and visible save submits", async () => 
     await act(async () => { await view.mockInput.pasteBracketedText("pasted-test-key") })
     expect(requests).toContainEqual({ MenuReplace: { field: "search_key", value: "pasted-test-key" } })
     const lines = view.captureCharFrame().split("\n")
-    const y = lines.findIndex((line) => line.includes("Save search provider"))
-    const x = lines[y]!.indexOf("Save search provider") + 3
+    const y = lines.findIndex((line) => line.includes("Save (enter)"))
+    const x = lines[y]!.indexOf("Save (enter)") + 3
     await act(async () => { await view.mockMouse.click(x, y) })
-    expect(requests).toContainEqual({ MenuAction: "Save" })
+    expect(requests).toContainEqual({ SendKey: { code: "Enter", mods: 0 } })
   } finally { await act(async () => { await view.dispose() }) }
 })
 
@@ -207,9 +207,11 @@ test("slash suggestions hide /select while clicks, arrows and direct execution s
         expect(requests).toEqual(Array.from({ length: 2 }, () => ({ SendKey: { code: "Down", mods: 0 } })))
         requests.length = 0
         const lines = view.captureCharFrame().split("\n")
-        const y = lines.findIndex((line) => line.includes("Run /help"))
-        await act(async () => { await view.mockMouse.click(lines[y]!.indexOf("/help") + 2, y) })
-        expect(requests).toEqual(Array.from({ length: 2 }, () => ({ SendKey: { code: "Down", mods: 0 } })))
+        // Steps count from the selection the daemon will have after the Downs already
+        // sent (/help), so a click on /settings goes back two rows over the hidden /select.
+        const y = lines.findIndex((line) => line.includes("Run /settings"))
+        await act(async () => { await view.mockMouse.click(lines[y]!.indexOf("/settings") + 2, y) })
+        expect(requests).toEqual(Array.from({ length: 2 }, () => ({ SendKey: { code: "Up", mods: 0 } })))
       }
     } finally { await act(async () => { await view.dispose() }) }
   }

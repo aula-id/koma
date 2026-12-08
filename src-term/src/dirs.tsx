@@ -21,11 +21,12 @@ export function FolderGuide({ draft, cwd, theme }: { draft: string; cwd: string;
     }, 40)
     return () => { dead = true; clearTimeout(timer) }
   }, [arg, cwd])
-  if (!arg || shown !== arg || !rows) return null
+  if (!arg || !rows) return null
   const room = Math.max(8, width - 6)
   const visible = rows.slice(0, FOLDER_GUIDE_ROWS)
   const more = rows.length - visible.length
-  const title = [...arg].length > room ? `${[...arg].slice(0, room - 1).join("")}…` : arg
+  const label = shown ?? arg
+  const title = [...label].length > room ? `${[...label].slice(0, room - 1).join("")}…` : label
   return (
     <box
       border

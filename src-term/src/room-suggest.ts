@@ -26,6 +26,9 @@ const COMMANDS: Suggestion[] = [
   { label: "/leave", detail: "back to the coding chat: /leave switch keeps the room running, /leave stop ends it", insert: "/leave" },
 ]
 
+/** Commands that open a screen and take no argument. */
+export const SCREEN_COMMANDS = ["/model", "/status", "/shelf", "/trajectory", "/report"]
+
 export const KNOWN_COMMANDS = COMMANDS.map((c) => c.label)
 
 /** What a line starting with a slash is. Anything else is a message for the Chief. */
@@ -33,6 +36,7 @@ export type Typed =
   | { kind: "message" }
   | { kind: "stop"; who: string }
   | { kind: "screen"; mode: "combine" | "split" | "user" | "team" }
+  | { kind: "args"; word: string }
   | { kind: "unknown"; word: string; near: string }
 
 function distance(a: string, b: string): number {
@@ -63,6 +67,7 @@ export function classify(text: string): Typed {
     return { kind: "unknown", word: rest[0] ? `/screen ${rest[0]}` : "/screen", near: "/screen combine" }
   }
   if (lower === "/stop") return { kind: "stop", who: (rest[0] ?? "all").replace(/^@/, "").toLowerCase() }
+  if (SCREEN_COMMANDS.includes(lower) && rest.length > 0) return { kind: "args", word: lower }
   if (KNOWN_COMMANDS.includes(lower)) return { kind: "message" }
   const near = KNOWN_COMMANDS.find((c) => c.startsWith(lower)) ?? KNOWN_COMMANDS.find((c) => distance(c, lower) <= 2) ?? ""
   return { kind: "unknown", word, near }

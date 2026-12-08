@@ -54,7 +54,7 @@ test("Sessions tabs show one pane and retain selection and History search", asyn
 for(const [width,height] of [[50,24],[80,18]])test(`hub exit overlay suspends underlying controls and preserves selection / ${width}×${height}`,async()=>{
  const list=spyOn(paths,"listSessions").mockResolvedValue({live:[{session_id:"live-fixture",name:"Active fixture",pwd:"/tmp",working:false}],history:[]})
  const opened:string[]=[];let show=()=>{}
- function Harness(){const [confirm,setConfirm]=useState(false);show=()=>setConfirm(true);return <Hub theme={themeFor("dark")} onOpen={id=>opened.push(id)} overlay={confirm?<QuitScreen scope="hub" state={{working:1,total:1,selected:2}} theme={themeFor("dark")} exiting={null} onPick={i=>{if(i===2)setConfirm(false)}}/>:null}/>}
+ function Harness(){const [confirm,setConfirm]=useState(false);show=()=>setConfirm(true);return <Hub theme={themeFor("dark")} onOpen={id=>opened.push(id)} overlay={confirm?<QuitScreen scope="hub" state={{working:1,total:1,selected:1}} theme={themeFor("dark")} exiting={null} onPick={i=>{if(i===1)setConfirm(false)}}/>:null}/>}
  const view=await testRender(<Harness/>,{width,height})
  const settle=async()=>{for(let n=0;n<3;n++)await act(async()=>{await view.waitForVisualIdle()})}
  try{

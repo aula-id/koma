@@ -213,6 +213,20 @@ for (const [width, height] of [[50, 24], [80, 18], [100, 40], [160, 45]]) {
   })
 }
 
+// MCP browse rows carry the server state as a badge, not a switch: toggling happens in the editor.
+test("MCP browse rows show the state badge without a switch glyph", async () => {
+  const view = await testRender(<ModeSurface mode={{ Mcp: { mode: "browse", servers: [{ name: "Example server", enabled: true }, { name: "Idle server", enabled: false }], list_sel: 0 } }} theme={themeFor("dark")} columns={80} onMove={() => {}} send={() => {}} />, { width: 80, height: 24 })
+  try {
+    for (let pass = 0; pass < 4; pass++) await act(async () => { await view.waitForVisualIdle() })
+    const lines = view.captureCharFrame().split("\n")
+    const on = lines.find((line) => line.includes("Example server"))!
+    const off = lines.find((line) => line.includes("Idle server"))!
+    expect(on).toContain("awaiting status")
+    expect(off).toContain("disabled")
+    for (const line of [on, off]) expect(line).not.toMatch(/\[━●\]|\[●─\]/)
+  } finally { await act(async () => { await view.dispose() }) }
+})
+
 test("all toggle families share the switch glyph and keep their selection handlers", async () => {
   const fixtures = [
     { mode: { Settings: { page: "model_form", model_modal: { role_picker: { checked: [true, false, false, false, false], cursor: 0 } } } }, label: "main", layout: "before" },
@@ -220,7 +234,6 @@ test("all toggle families share the switch glyph and keep their selection handle
     { mode: { Skill: { all: [{ name: "Example skill", description: "Skill description", is_active: true }], selected: 0 } }, label: "Example skill", layout: "before" },
     { mode: { Extensions: { mode: "use", rows: [{ name: "Example extension", active: true }], list_sel: 0 } }, label: "Example extension", layout: "before" },
     { mode: { Mcp: { mode: "edit", field: "enabled", draft_enabled: true, draft_transport: "stdio" } }, label: "enabled", layout: "right" },
-    { mode: { Mcp: { mode: "browse", servers: [{ name: "Example server", enabled: true }], list_sel: 0 } }, label: "Example server", layout: "right" },
   ]
   for (const fixture of fixtures) {
     const requests: unknown[] = []

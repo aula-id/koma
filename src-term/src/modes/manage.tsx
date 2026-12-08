@@ -4,6 +4,7 @@ import type { Theme } from "../theme.ts"
 import { Action, Document, FieldList, Lines, Note, OVERLAY_BODY, Panel, Paragraphs, Split, sendKey, type Line } from "./bits.tsx"
 
 import { editorFrom, TextEditor } from "./editor.tsx"
+import { useTerminalDimensions } from "@opentui/react"
 import { clip, flag, num, rec, rows, str, strings, type Rec } from "./read.ts"
 
 export function agentsView(body: MenuData["Agents"] & Rec, theme: Theme, wide: boolean, onMove: (index: number) => void, send: (request: unknown) => void) {
@@ -28,7 +29,7 @@ export function agentsView(body: MenuData["Agents"] & Rec, theme: Theme, wide: b
       detail: agentDraft(body, field),
     }))
     return {
-      title: `agents · ${mode}`,
+      title: mode === "edit" && agents[selected] ? <AgentTitle name={str(agents[selected]?.name)} source={str(agents[selected]?.source)} theme={theme} /> : `agents · ${mode}`,
       hint: body.editing ? "enter done editing · esc finish editing" : "↑↓ field · enter edit · s save · esc back",
       children: <box flexDirection="column" flexGrow={1} minHeight={0}>{mode === "create" ? <box flexDirection="row" flexShrink={0}><Action label="Session scope" primary={body.create_scope === "session"} theme={theme} onPress={() => send({ MenuSelect: { group: "scope", index: 0 } })} /><Action label="Global scope" primary={body.create_scope === "global"} theme={theme} onPress={() => send({ MenuSelect: { group: "scope", index: 1 } })} /></box> : null}<FieldList editing={flag(body.editing) || flag(body.editing_field)} rows={form} selected={Math.max(0, fields.indexOf(str(body.field)))} theme={theme} onPress={onMove} /></box>,
     }
@@ -57,8 +58,7 @@ export function mcpView(body: MenuData["Mcp"] & Rec, theme: Theme, wide: boolean
   const lines: Line[] = servers.map((row) => ({
     label: str(row.name),
     detail: str(row.transport),
-    toggle: flag(row.enabled),
-    badge: { text: errors[str(row.uuid)] ? str(errors[str(row.uuid)]) : Object.hasOwn(status, str(row.uuid)) ? `connected · ${num(status[str(row.uuid)])} tools` : flag(row.enabled) ? body.available === false ? "manager unavailable" : "awaiting status" : "disabled", role: errors[str(row.uuid)] ? "error" : Object.hasOwn(status, str(row.uuid)) ? "success" : "dim" },
+    badge: { text: errors[str(row.uuid)] ? "error" : Object.hasOwn(status, str(row.uuid)) ? `connected · ${num(status[str(row.uuid)])} tools` : flag(row.enabled) ? body.available === false ? "manager unavailable" : "awaiting status" : "disabled", role: errors[str(row.uuid)] ? "error" : Object.hasOwn(status, str(row.uuid)) ? "success" : flag(row.enabled) ? "info" : "dim" },
   }))
   if (mode === "delete_confirm") {
     return {
@@ -76,9 +76,12 @@ export function mcpView(body: MenuData["Mcp"] & Rec, theme: Theme, wide: boolean
       toggle: field === "enabled" ? flag(body.draft_enabled) : undefined,
     }))
     return {
-      title: `mcp · ${mode}`,
+      // The error rides in the header: the content box is height-capped for the fields and must not lose rows to it.
+      title: mode === "edit" && errors[str(servers[selected]?.uuid)]
+        ? <box flexDirection="column" flexShrink={0}><text fg={theme.accent}>{` Koma / mcp · ${mode}`}</text><ErrorNote name={str(servers[selected]?.name)} text={str(errors[str(servers[selected]?.uuid)])} theme={theme} /></box>
+        : `mcp · ${mode}`,
       hint: body.editing ? "enter done editing · esc finish editing" : "↑↓ field · enter edit · space toggle · s save · esc back",
-      children: <FieldList editing={flag(body.editing) || flag(body.editing_field)} rows={form} selected={Math.max(0, fields.indexOf(str(body.field)))} theme={theme} onPress={onMove} />,
+      children: <box flexDirection="column" flexGrow={1} minHeight={0}><FieldList editing={flag(body.editing) || flag(body.editing_field)} rows={form} selected={Math.max(0, fields.indexOf(str(body.field)))} theme={theme} onPress={(index) => { onMove(index); if (fields[index] === "enabled") send({ SendKey: { code: { Char: " " }, mods: 0 } }) }} /></box>,
     }
   }
   const current = servers[selected]
@@ -86,7 +89,7 @@ export function mcpView(body: MenuData["Mcp"] & Rec, theme: Theme, wide: boolean
   return {
     title: "mcp",
     hint: "↑↓ · enter edit · n new · d delete · esc close",
-    children: managementList("MCP servers", theme, lines, selected, onMove, <Action label="+ New (n)" theme={theme} onPress={() => sendKey(send, { Char: "n" })} />),
+    children: <box flexDirection="column" flexGrow={1} minHeight={0}>{managementList("MCP servers", theme, lines, selected, onMove, <Action label="+ New (n)" theme={theme} onPress={() => sendKey(send, { Char: "n" })} />)}<ErrorNote name={str(current?.name)} text={str(errors[str(current?.uuid)])} reserve={Object.keys(errors).length > 0} theme={theme} /></box>,
   }
 }
 
@@ -134,7 +137,7 @@ export function extensionsView(body: MenuData["Extensions"] & Rec, theme: Theme,
     children: (
       <box flexDirection="column" flexGrow={1} flexBasis={0} minHeight={0}>
         {str(body.error) ? <Note text={str(body.error)} theme={theme} color={theme.error} /> : null}
-        {mode === "detail" ? <Document theme={theme} target={`extension-screen-${num(body.screen_sel)}`}><text fg={theme.accent}>{str(current?.name)}</text>{detail.slice(0, detail.length - screens.length).map((line, index) => <text key={index} fg={theme.fg}>{line}</text>)}<text fg={theme.info}>Extension screens</text>{screens.length ? screens.map((screen, index) => <box id={`extension-screen-${index}`} key={str(screen.id)} height={1} onMouseDown={() => { onMove(index); sendKey(send, "Enter") }}><text fg={index === num(body.screen_sel) ? theme.accent : theme.fg}>{`${index === num(body.screen_sel) ? "›" : " "} ${str(screen.title)}`}</text></box>) : <text fg={theme.dim}>No terminal screens contributed.</text>}</Document> : <Lines rows={lines} selected={selected} theme={theme} onPress={onMove} />}
+        {mode === "detail" ? <Document theme={theme} target={`extension-screen-${num(body.screen_sel)}`}><text fg={theme.accent}>{str(current?.name)}</text>{detail.slice(0, detail.length - screens.length).map((line, index) => <text key={index} fg={theme.fg}>{line}</text>)}<text fg={theme.info}>Extension screens</text>{screens.length ? screens.map((screen, index) => <box id={`extension-screen-${index}`} key={str(screen.id)} height={1} onMouseDown={() => { onMove(index); sendKey(send, "Enter") }}><text fg={index === num(body.screen_sel) ? theme.accent : theme.fg}>{`${index === num(body.screen_sel) ? "›" : " "} ${str(screen.title)}`}</text></box>) : <text fg={theme.dim}>No terminal screens contributed.</text>}</Document> : <Panel title="Extensions" hot theme={theme}><Lines rows={lines} selected={selected} theme={theme} onPress={onMove} /></Panel>}
       </box>
     ),
   }
@@ -177,7 +180,7 @@ export function storeView(body: MenuData["ExtStore"] & Rec, theme: Theme, wide: 
   return {
     title: mode === "detail" ? "store · detail" : "store",
     hint: mode === "detail" ? "i install · esc back" : "↑↓ · enter detail · r refresh · esc close",
-    children: mode === "detail" ? <Document theme={theme}><text fg={theme.accent}>{str(list[selected]?.name)}</text>{detail.map((line, index) => <text key={index} fg={index === detail.length - 1 && body.detail_error ? theme.error : theme.fg}>{line}</text>)}</Document> : <box flexDirection="column" flexGrow={1} minHeight={0}>{body.error ? <Note text={str(body.error)} color={theme.error} theme={theme} /> : null}<Lines rows={lines} selected={selected} theme={theme} onPress={onMove} /></box>,
+    children: mode === "detail" ? <Document theme={theme}><text fg={theme.accent}>{str(list[selected]?.name)}</text>{detail.map((line, index) => <text key={index} fg={index === detail.length - 1 && body.detail_error ? theme.error : theme.fg}>{line}</text>)}</Document> : <box flexDirection="column" flexGrow={1} minHeight={0}>{body.error ? <Note text={str(body.error)} color={theme.error} theme={theme} /> : null}<Panel title="Store" hot theme={theme}>{body.loading && !list.length ? <text fg={theme.dim}> Loading catalogue…</text> : <Lines rows={lines} selected={selected} theme={theme} onPress={onMove} />}</Panel></box>,
   }
 }
 
@@ -299,7 +302,7 @@ function pickerView(title: string, picker: Rec, theme: Theme, onMove: (index: nu
     hint: checks ? "space toggle · type to filter · enter done · esc cancel" : "↑↓ · enter choose · esc cancel",
     children: (
       <box flexDirection="column" flexGrow={1} flexBasis={0} minHeight={0}>
-        {str(picker.filter) ? <Note text={str(picker.filter)} theme={theme} /> : null}
+        {str(picker.filter) ? <Note text={`Filter: ${str(picker.filter)}▮`} theme={theme} /> : null}
         <Lines rows={lines} selected={num(picker.cursor)} theme={theme} onPress={onMove} />
       </box>
     ),
@@ -347,4 +350,27 @@ function mcpDraft(body: Rec, field: string): string {
 
 function managementList(title: string, theme: Theme, lines: Line[], selected: number, onMove: (index: number) => void, actions: ReactNode) {
   return <Panel title={title} hot theme={theme} actions={actions}><Lines rows={lines} selected={selected} theme={theme} onPress={onMove} /></Panel>
+}
+
+function AgentTitle({ name, source, theme }: { name: string; source: string; theme: Theme }) {
+  const { width } = useTerminalDimensions()
+  const head = " Koma / agents · edit · "
+  const tail = source ? ` · ${source}` : ""
+  // Header rows are one line: shorten the name first, then drop the source.
+  const room = Math.max(1, width - head.length - 2)
+  const keep = name.length + tail.length <= room || room - tail.length >= 8
+  const shown = keep ? clip(name, Math.max(1, room - tail.length)) : clip(name, room)
+  return <text fg={theme.accent} wrapMode="none">{`${head}${shown}`}{keep ? <span fg={theme.dim}>{tail}</span> : null}</text>
+}
+
+function ErrorNote({ name, text, theme, reserve }: { name: string; text: string; theme: Theme; reserve?: boolean }) {
+  const { width } = useTerminalDimensions()
+  // With reserve the rows stay allocated (title plus four) so the list above never resizes as the selection moves.
+  if (!text) return reserve ? <box height={5} flexShrink={0} /> : null
+  return (
+    <box flexDirection="column" flexShrink={0} height={reserve ? 5 : undefined}>
+      <text fg={theme.error} wrapMode="none">{`${name || "server"} error`}</text>
+      <box flexShrink={0} maxHeight={4} overflow="hidden"><text fg={theme.error} wrapMode="word">{clip(text, 4 * Math.max(10, width - 8) - 8)}</text></box>
+    </box>
+  )
 }

@@ -1852,3 +1852,98 @@ fn history_window_client_gets_tail_window_epochs_and_history_pages() {
     );
     let _ = std::fs::remove_dir_all(&path);
 }
+
+/// A cursor-only `ReplaceInput` (the client moving the caret inside a recalled
+/// prompt) keeps history recall, so the next Up reaches the older entry. A real
+/// text change still leaves recall.
+#[test]
+fn cursor_only_replace_input_keeps_history_recall() {
+    use crate::app::state::HistoryRecallEntry;
+    let mut state = AppState::new(Mode::Chat);
+    let (mut client, rt) = ctx();
+    let h = rt.handle().clone();
+    let (mut hub, _runner_tx) = DaemonHub::new();
+    let (tx, _rx) = std::sync::mpsc::channel::<DaemonFrame>();
+    hub.handle_inbound(
+        HubInbound::Register {
+            client_id: 1,
+            frame_tx: tx,
+        },
+        &mut state,
+        &mut client,
+        &h,
+    );
+    let users: Vec<HistoryRecallEntry> = ["older", "newest\nsecond line"]
+        .iter()
+        .map(|text| HistoryRecallEntry {
+            content: (*text).to_string(),
+            attachments: Vec::new(),
+        })
+        .collect();
+    state.rest.fg_mut().history_prev(&users);
+    assert_eq!(state.rest.fg().input, "newest\nsecond line");
+    let replace = |hub: &mut DaemonHub, state: &mut AppState, client: &mut _, text: &str, cursor| {
+        hub.handle_inbound(
+            HubInbound::Request {
+                client_id: 1,
+                req: ClientRequest::ReplaceInput {
+                    text: text.to_string(),
+                    cursor,
+                },
+            },
+            state,
+            client,
+            &h,
+        );
+    };
+    replace(&mut hub, &mut state, &mut client, "newest\nsecond line", 2);
+    assert_eq!(state.rest.fg().hist_idx, Some(1), "cursor-only flush keeps recall");
+    assert_eq!(state.rest.fg().cursor, 2);
+    state.rest.fg_mut().history_prev(&users);
+    assert_eq!(state.rest.fg().input, "older", "the next Up reaches the older entry");
+    replace(&mut hub, &mut state, &mut client, "older!", 6);
+    assert_eq!(state.rest.fg().hist_idx, None, "a text change leaves recall");
+}
+
+/// A cursor-only `ReplaceInput` disarms a pending double-Esc, as any non-Esc key
+/// does. Esc, Left, Esc must not clear the draft: the client flushes the caret
+/// move before the second Esc and counts that Esc as a first press.
+#[test]
+fn cursor_only_replace_input_disarms_double_esc() {
+    let mut state = AppState::new(Mode::Chat);
+    let (mut client, rt) = ctx();
+    let h = rt.handle().clone();
+    let (mut hub, _runner_tx) = DaemonHub::new();
+    let (tx, _rx) = std::sync::mpsc::channel::<DaemonFrame>();
+    hub.handle_inbound(
+        HubInbound::Register {
+            client_id: 1,
+            frame_tx: tx,
+        },
+        &mut state,
+        &mut client,
+        &h,
+    );
+    let replace = |hub: &mut DaemonHub, state: &mut AppState, client: &mut _, text: &str, cursor| {
+        hub.handle_inbound(
+            HubInbound::Request {
+                client_id: 1,
+                req: ClientRequest::ReplaceInput {
+                    text: text.to_string(),
+                    cursor,
+                },
+            },
+            state,
+            client,
+            &h,
+        );
+    };
+    replace(&mut hub, &mut state, &mut client, "abc", 3);
+    state.rest.last_esc = Some(std::time::Instant::now());
+    replace(&mut hub, &mut state, &mut client, "abc", 3);
+    assert!(state.rest.last_esc.is_some(), "an unchanged flush keeps the Esc armed");
+    replace(&mut hub, &mut state, &mut client, "abc", 2);
+    assert!(state.rest.last_esc.is_none(), "a caret move disarms the double Esc");
+    assert_eq!(state.rest.fg().input, "abc");
+    assert_eq!(state.rest.fg().cursor, 2);
+}

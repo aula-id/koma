@@ -34,7 +34,7 @@ function warmPhase(raw: unknown): WarmPhase {
   return { phase: "pending", detail: "" }
 }
 
-export function OpeningSplash({ theme }: { theme: Theme }) {
+export function OpeningSplash({ theme, escBack = false }: { theme: Theme; escBack?: boolean }) {
   const tick = useSpinner()
   const [elapsed, setElapsed] = useState(0)
   useEffect(() => {
@@ -50,7 +50,7 @@ export function OpeningSplash({ theme }: { theme: Theme }) {
       </Center>
       <Center>
         <text>
-          <span fg={theme.accent}>{FRAMES[Number(tick)]} </span>
+          <span fg={theme.accent}>{tick} </span>
           <span fg={theme.fg}>opening session</span>
         </text>
       </Center>
@@ -59,7 +59,7 @@ export function OpeningSplash({ theme }: { theme: Theme }) {
           <text fg={theme.dim}>taking longer than expected…</text>
         </Center>
       ) : null}
-      <Footer theme={theme} text={`opening · ${(elapsed / 1000).toFixed(1)}s`} />
+      <Footer theme={theme} text={`opening · ${(elapsed / 1000).toFixed(1)}s${escBack ? " · esc to go back" : ""}`} />
     </Splash>
   )
 }

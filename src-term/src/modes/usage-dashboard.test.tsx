@@ -41,7 +41,7 @@ for (const [width, height] of [[50, 24], [80, 18], [100, 40], [160, 45]] as cons
         frames.push(`\n${scope}/${range} ${width}x${height}\n${frame}`)
         expect(frame).toContain("Summary")
         expect(frame).toContain("esc back")
-        expect(frame).toContain("Retry")
+        expect(frame).toContain("Refresh (r)")
         expect(frame).toContain("tokens")
         expect(frame).toContain("Global")
         expect(frame).not.toContain("NaN")

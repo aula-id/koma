@@ -12,6 +12,15 @@ export function money(value: number): string {
   return `$${value.toFixed(4)}`
 }
 
+/** Amounts that share a column share a precision: 4 decimals while the largest is under 100, else 2. Right-aligned. */
+export function moneyColumn(values: number[]): string[] {
+  const max = Math.max(0, ...values.map(v => Number.isFinite(v) ? Math.abs(v) : 0))
+  const digits = max >= 100 ? 2 : 4
+  const out = values.map(v => `$${(Number.isFinite(v) ? v : 0).toFixed(digits)}`)
+  const w = Math.max(0, ...out.map(o => o.length))
+  return out.map(o => o.padStart(w))
+}
+
 export function groupInt(value: number): string {
   const n = Math.round(value)
   const sign = n < 0 ? "-" : ""
@@ -79,9 +88,13 @@ export function foldPeriods(points: Period[], count: number): Period[] {
 export function UsageBoard({ body, theme, send = () => {} }: { body: Rec; theme: Theme; send?: (request: unknown) => void }) {
   const renderer = useRenderer()
   const ref = useRef<BoxRenderable | null>(null)
-  const [width, setWidth] = useState(renderer.width)
+  const [width, setWidth] = useState(Math.max(1, renderer.width - 4))
+  const [height, setHeight] = useState(renderer.height)
   useEffect(() => {
-    const read = () => { const next = Math.max(1, Math.floor(ref.current?.width ?? renderer.width)); setWidth(current => current === next ? current : next) }
+    const read = () => {
+      const next = Math.max(1, Math.floor(ref.current?.width ?? renderer.width)); setWidth(current => current === next ? current : next)
+      const rows = renderer.height; setHeight(current => current === rows ? current : rows)
+    }
     renderer.on("frame", read)
     return () => { renderer.off("frame", read) }
   }, [renderer])
@@ -103,6 +116,8 @@ export function UsageBoard({ body, theme, send = () => {} }: { body: Rec; theme:
     cost: models.reduce((s, r) => s + num(r.total_cost), 0), calls: num(data.session_calls),
     tokens_in: models.reduce((s, r) => s + num(r.tokens_in), 0), tokens_cached: models.reduce((s, r) => s + num(r.tokens_cached), 0), tokens_out: models.reduce((s, r) => s + num(r.tokens_out), 0),
   } : rec(data.totals)
+  const loading = !!context && !result
+  const loadingErr = loading && !!state.error
   const cost = num(totals.cost), calls = num(totals.calls), input = num(totals.tokens_in), cached = num(totals.tokens_cached), output = num(totals.tokens_out)
   const offset = result?.utc_offset ?? -new Date().getTimezoneOffset() * 60, now = result?.collected_at ?? Date.now() / 1000
   const midnight = Math.floor((now + offset) / 86400) * 86400 - offset
@@ -111,6 +126,7 @@ export function UsageBoard({ body, theme, send = () => {} }: { body: Rec; theme:
   const year = !session && range === "year", side = width >= 116 && !year, chartWidth = side ? Math.floor((width - 1) * .4) : width - 1
   const points = periods(heat, start, end, year || !session && range === "week" ? 86400 : 3600, offset, now)
   const series = session ? foldPeriods(points, chartWidth - 4) : points
+  const barRows = height < 22 ? 3 : 5
   const selectionKey = `${session}/${range}`
   const selections = useRef(new Map<string, number>())
   const [, redraw] = useState(0)
@@ -119,10 +135,19 @@ export function UsageBoard({ body, theme, send = () => {} }: { body: Rec; theme:
   if (selected < 0) selected = selectedAt != null && selectedAt < (series[0]?.start ?? 0) ? 0 : Math.max(0, series.findLastIndex(p => !p.future))
   const point = series[selected]
   if (point && selectedAt == null && (!context || result)) selections.current.set(selectionKey, point.start)
+  const wantScroll = useRef(true)
   const selectAt = (index: number) => {
     const p = series[Math.max(0, Math.min(series.length - 1, index))]
-    if (p) { selections.current.set(selectionKey, p.start); redraw(n => n + 1) }
+    if (p) { selections.current.set(selectionKey, p.start); wantScroll.current = true; redraw(n => n + 1) }
   }
+  const selectedWeekday = year && points[0] ? (selected + new Date((points[0].start + offset) * 1000).getUTCDay()) % 7 : 0
+  const anchorId = year ? `usage-day-${selectedWeekday}` : "usage-marker"
+  // Scroll only for the first load and for a selection the user made; layout shifts keep the reading position.
+  useEffect(() => {
+    if (loading || !wantScroll.current) return
+    wantScroll.current = false
+    scroll.current?.scrollChildIntoView(anchorId)
+  })
   useKeyboard(key => {
     if (suspended || key.eventType === "release") return
     const delta = key.name === "left" ? year ? -7 : -1 : key.name === "right" ? year ? 7 : 1 : year && key.name === "up" ? -1 : year && key.name === "down" ? 1 : 0
@@ -134,12 +159,15 @@ export function UsageBoard({ body, theme, send = () => {} }: { body: Rec; theme:
   })
   const key = (code: unknown) => { if (!suspended) send({ SendKey: { code, mods: 0 } }) }
   const role = rec(data.role_split), live = rec(body.session_totals)
-  const chart = <box border borderStyle="rounded" borderColor={theme.dim} title={` Activity / ${year ? "Year" : session ? "Session lifetime" : range} `} flexDirection="column" flexShrink={0} width={side ? chartWidth : "100%"} alignSelf="flex-start">
-    {year ? <Calendar points={points} offset={offset} width={chartWidth - 2} selected={selected} metric={metric} theme={theme} onSelect={selectAt} /> : <Bars points={series} selected={selected} offset={offset} width={chartWidth - 2} metric={metric} theme={theme} onSelect={selectAt} />}
+  const placeholder = (height: number, message?: string) => <box height={height} flexShrink={0} alignItems="center" justifyContent="center" flexDirection="column">
+    <text fg={theme.dim} wrapMode="none">{message ?? (loadingErr ? "Ledger unavailable" : "Loading ledger…")}</text>
   </box>
-  const table = <box border borderStyle="rounded" borderColor={theme.dim} title={` Models / ${models.length} `} flexDirection="column" flexGrow={side ? 1 : 0} flexShrink={0} minWidth={0}>
-    <ModelTable models={models} width={side ? width - chartWidth - 3 : width - 3} theme={theme} metric={metric} total={metric === "cost" ? cost : input + output} />
-    {!session ? <><text fg={theme.accent}>Roles · share of all recorded cost</text>{[["Main", "main"], ["Subagents", "sub"]].map(([label, roleKey]) => <text key={roleKey} fg={theme.fg} wrapMode="none">{`${label!.padEnd(10)} ${groupInt(num(role[`${roleKey}_calls`]))} calls  ${money(num(role[`${roleKey}_cost`]))}  ${pct(num(role[`${roleKey}_cost`]), cost)}`}</text>)}</> : null}
+  const chart = <box border borderStyle="rounded" borderColor={theme.dim} title={` Activity / ${year ? "Year" : session ? "Session lifetime" : range} `} flexDirection="column" flexShrink={0} width={side ? chartWidth : "100%"} alignSelf="flex-start">
+    {loading ? placeholder(year ? 9 : barRows + 2) : year ? <Calendar points={points} offset={offset} width={chartWidth - 2} selected={selected} metric={metric} theme={theme} onSelect={selectAt} /> : <Bars rows={barRows} points={series} selected={selected} offset={offset} width={chartWidth - 2} metric={metric} theme={theme} onSelect={selectAt} />}
+  </box>
+  const table = <box border borderStyle="rounded" borderColor={theme.dim} title={loading ? " Models / — " : ` Models / ${models.length} `} flexDirection="column" flexGrow={side ? 1 : 0} flexShrink={0} minWidth={0}>
+    {loading ? placeholder(4, "—") : <ModelTable models={models} width={side ? width - chartWidth - 3 : width - 3} theme={theme} metric={metric} total={metric === "cost" ? cost : input + output} />}
+    {!session && !loading ? <><text fg={theme.accent}>Roles · share of all recorded cost</text>{(() => { const amounts = moneyColumn([num(role.main_cost), num(role.sub_cost)]); return [["Main", "main"], ["Subagents", "sub"]].map(([label, roleKey], i) => <text key={roleKey} fg={theme.fg} wrapMode="none">{`${label!.padEnd(10)} ${groupInt(num(role[`${roleKey}_calls`]))} calls  ${amounts[i]}  ${pct(num(role[`${roleKey}_cost`]), cost)}`}</text>) })()}</> : null}
   </box>
   return <box ref={ref} flexDirection="column" flexGrow={1} flexBasis={0} minHeight={0} minWidth={0}>
     <box flexDirection="row" flexWrap="wrap" flexShrink={0}>
@@ -162,20 +190,20 @@ export function UsageBoard({ body, theme, send = () => {} }: { body: Rec; theme:
       <Action label="Back (esc)" disabled={suspended} theme={theme} onPress={() => key("Esc")} />
     </box>
     <box flexShrink={0} flexDirection="column">
-      <text fg={theme.accent}>{`Summary · recorded ${money(cost)} · ${groupInt(calls)} calls`}</text>
-      <text fg={theme.fg}>{`In ${groupInt(input)} · cached ${groupInt(cached)} (${pct(cached, input)}) · out ${groupInt(output)} · avg ${money(calls ? cost / calls : 0)}/call`}</text>
+      <text fg={theme.accent}>{loading ? "Summary · recorded — · — calls" : `Summary · recorded ${money(cost)} · ${groupInt(calls)} calls`}</text>
+      <text fg={theme.fg}>{loading ? "In — · cached — (—) · out — · avg —/call" : `In ${groupInt(input)} · cached ${groupInt(cached)} (${pct(cached, input)}) · out ${groupInt(output)} · avg ${money(calls ? cost / calls : 0)}/call`}</text>
       {session && body.session_totals ? <text fg={theme.dim}>{`Live session ${money(num(live.cost))} · ${groupInt(num(live.tokens_in) + num(live.tokens_out))} tokens · ledger updates after calls`}</text> : null}
     </box>
     <scrollbox ref={scroll} flexGrow={1} flexBasis={0} minHeight={0} scrollbarOptions={scrollbars(theme)}>
       <box flexDirection={side ? "row" : "column"} gap={0} flexShrink={0} minWidth={0}>{chart}{table}</box>
     </scrollbox>
     <box height={width < 75 ? 2 : 1} flexShrink={0} flexDirection="column">
-      <text fg={theme.fg} wrapMode="none">{point ? `${stamp(point.start, offset, year)} – ${stamp(point.end, offset, year)}${width >= 75 ? `  ${money(point.cost)} · ${groupInt(point.tokens)} tokens${point.future ? " · future" : ""}` : ""}` : "No recorded intervals"}</text>
-      {width < 75 ? <text fg={theme.fg} wrapMode="none">{point ? `${money(point.cost)} · ${groupInt(point.tokens)} tokens${point.future ? " · future" : ""}` : ""}</text> : null}
+      <text fg={theme.fg} wrapMode="none">{loading ? "—" : point ? `${stamp(point.start, offset, year)} – ${stamp(point.end, offset, year)}${width >= 75 ? `  ${money(point.cost)} · ${groupInt(point.tokens)} tokens${point.future ? " · future" : ""}` : ""}` : "No recorded intervals"}</text>
+      {width < 75 ? <text fg={theme.fg} wrapMode="none">{!loading && point ? `${money(point.cost)} · ${groupInt(point.tokens)} tokens${point.future ? " · future" : ""}` : ""}</text> : null}
     </box>
     <box height={1} flexShrink={0} flexDirection="row" justifyContent="space-between">
-      <text flexGrow={1} flexBasis={0} minWidth={0} fg={state.error ? theme.warn : theme.dim} wrapMode="none">{!context ? "Snapshot refresh · older peer" : state.error ? `${state.result ? "Stale · " : ""}${state.error}` : state.refreshing ? "Refreshing…" : result ? `Collected ${stamp(result.collected_at, offset, false)} · UTC${offset >= 0 ? "+" : "−"}${Math.floor(Math.abs(offset) / 3600)}:${String(Math.abs(offset) / 60 % 60).padStart(2, "0")}` : "Loading ledger…"}</text>
-      {context ? <Action label="Retry (r)" theme={theme} onPress={context.reader.refresh} /> : null}
+      <text flexGrow={1} flexBasis={0} minWidth={0} fg={state.error ? theme.warn : theme.dim} wrapMode="none">{!context ? "Snapshot refresh · older peer" : state.error ? `${state.result ? "Stale · " : ""}${state.error}` : !result ? "Loading ledger…" : state.refreshing ? "Refreshing…" : `Collected ${stamp(result.collected_at, offset, false)} · UTC${offset >= 0 ? "+" : "−"}${Math.floor(Math.abs(offset) / 3600)}:${String(Math.abs(offset) / 60 % 60).padStart(2, "0")}`}</text>
+      {context ? <Action label={state.error ? "Retry (r)" : "Refresh (r)"} theme={theme} onPress={context.reader.refresh} /> : null}
     </box>
   </box>
 }
@@ -186,25 +214,25 @@ export function heatLevels(values: number[]): number[] {
   const low = percentile(33), middle = percentile(66), high = percentile(90)
   return values.map(value => value <= 0 ? 0 : low >= high ? 2 : value <= low ? 1 : value <= middle ? 2 : value <= high ? 3 : 4)
 }
-function Bars({ points, selected, width, offset, metric, theme, onSelect }: { points: Period[]; selected: number; width: number; offset: number; metric: "cost" | "tokens"; theme: Theme; onSelect: (i: number) => void }) {
-  const values = points.map(p => p[metric]), cells = chartCells(values, 5), levels = heatLevels(values)
+function Bars({ rows, points, selected, width, offset, metric, theme, onSelect }: { rows: number; points: Period[]; selected: number; width: number; offset: number; metric: "cost" | "tokens"; theme: Theme; onSelect: (i: number) => void }) {
+  const values = points.map(p => p[metric]), cells = chartCells(values, rows), levels = heatLevels(values)
   const start = Math.floor(selected * width / Math.max(1, points.length))
   const end = Math.floor((selected + 1) * width / Math.max(1, points.length))
   const markerWidth = Math.min(3, Math.max(1, width))
   const markerStart = Math.max(0, Math.min(width - markerWidth, Math.floor((start + end - markerWidth) / 2)))
   return <box flexDirection="column" flexShrink={0}>
-    <box flexDirection="row" height={5} flexShrink={0}>{points.map((p, i) => {
+    <box flexDirection="row" height={rows} flexShrink={0}>{points.map((p, i) => {
       const cellWidth = Math.max(1, Math.floor((i + 1) * width / points.length) - Math.floor(i * width / points.length))
       const color = p.future ? theme.dim : theme.heat[levels[i]!]!
-      return <box key={p.start} width={cellWidth} height={5} flexDirection="column" onMouseDown={() => onSelect(i)}>
+      return <box key={p.start} width={cellWidth} height={rows} flexDirection="column" onMouseDown={() => onSelect(i)}>
         {cells[i]!.map((cell, row) => {
           const filled = !p.future && cell === "█"
-          const glyph = p.future ? row === 4 ? "·" : " " : cell === " " && row === 4 ? "▁" : cell
+          const glyph = p.future ? row === rows - 1 ? "·" : " " : cell === " " && row === rows - 1 ? "▁" : cell
           return <box key={row} height={1} flexShrink={0} backgroundColor={filled ? color : undefined}><text height={1} fg={color} bg={filled ? color : undefined}>{glyph.repeat(cellWidth)}</text></box>
         })}
       </box>
     })}</box>
-    <text height={1} fg={theme.accent} wrapMode="none">{points.length ? " ".repeat(markerStart) + "^".repeat(markerWidth) : ""}</text>
+    <text id="usage-marker" height={1} fg={theme.accent} wrapMode="none">{points.length ? " ".repeat(markerStart) + "^".repeat(markerWidth) : ""}</text>
     <box flexDirection="row" justifyContent="space-between"><text fg={theme.dim}>{points[0] ? stamp(points[0].start, offset, false) : "Empty"}</text><text fg={theme.dim}>{points.at(-1) ? stamp(points.at(-1)!.end, offset, false) : ""}</text></box>
   </box>
 }
@@ -232,15 +260,18 @@ function Calendar({ points, selected, width, offset, metric, theme, onSelect }: 
       months.push({ position, label: month })
     }
   }
+  let lastDrawn = -Infinity
   for (let i = 0; i < months.length; i++) {
     const { position, label } = months[i]!
     // Omit a cramped partial first month rather than merging two month names.
     if (i === 0 && months[1] && months[1].position - position < 4) continue
+    if (position - lastDrawn < 4) continue
+    lastDrawn = position
     for (let j = 0; j < 3 && position + j < labels.length; j++) labels[position + j] = label[j]!
   }
   return <box flexDirection="column" flexShrink={0}>
     <text fg={theme.dim} wrapMode="none">{`    ${labels.join("")}`}</text>
-    {Array.from({ length: 7 }, (_, day) => <box key={day} flexDirection="row" height={1} flexShrink={0}>
+    {Array.from({ length: 7 }, (_, day) => <box key={day} id={`usage-day-${day}`} flexDirection="row" height={1} flexShrink={0}>
       <text width={4} fg={theme.dim}>{["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][day]}</text>
       {Array.from({ length: visible }, (_, col) => {
         const index = (from + col) * 7 + day - weekday, p = points[index], cellWidth = widths[col]!
@@ -253,17 +284,18 @@ function Calendar({ points, selected, width, offset, metric, theme, onSelect }: 
 }
 export function ModelTable({ models, width, metric, total, theme }: { models: Rec[]; width: number; metric: "cost" | "tokens"; total: number; theme: Theme }) {
   const [selected, setSelected] = useState<string | null>(null), narrow = width < 85, nameWidth = Math.max(8, width - 69)
+  const costs = moneyColumn(models.map(r => num(r.total_cost)))
   return <box flexDirection="column" flexShrink={0} minWidth={0}>
     <text fg={theme.dim} wrapMode="none">{narrow ? "Model / Cost / Calls / Share · in / cached / out" : `${pad("Model", nameWidth)} ${pad("Cost", 11)} ${pad("Calls", 7)} ${pad("Input", 12)} ${pad("Cached", 12)} ${pad("Output", 12)} Share`}</text>
     {!models.length ? <text fg={theme.dim}>No model usage recorded.</text> : models.map((row, i) => {
       const name = str(row.model_id) || "unknown", value = metric === "cost" ? num(row.total_cost) : num(row.tokens_in) + num(row.tokens_out)
-      const amount = money(num(row.total_cost)), calls = groupInt(num(row.call_count)), share = pct(value, total)
+      const amount = costs[i]!, calls = groupInt(num(row.call_count)), share = pct(value, total)
       const narrowRoom = Math.max(4, width - amount.length - calls.length - share.length - 3)
       const narrowName = pad(name, narrowRoom)
       // The whole name is shown under a selected row only when the row had to cut it short; otherwise selecting moves nothing.
       const clipped = Bun.stringWidth(name) > (narrow ? narrowRoom : nameWidth)
       return <box key={`${name}/${i}`} flexDirection="column" flexShrink={0} backgroundColor={name === selected ? theme.selBg : undefined} onMouseDown={() => setSelected(name)}>
-        <text fg={name === selected ? theme.selFg : theme.fg} wrapMode="none" selectable>{narrow ? `${narrowName} ${amount} ${calls} ${share}` : `${pad(name, nameWidth)} ${pad(money(num(row.total_cost)), 11)} ${pad(groupInt(num(row.call_count)), 7)} ${pad(groupInt(num(row.tokens_in)), 12)} ${pad(groupInt(num(row.tokens_cached)), 12)} ${pad(groupInt(num(row.tokens_out)), 12)} ${pct(value, total)}`}</text>
+        <text fg={name === selected ? theme.selFg : theme.fg} wrapMode="none" selectable>{narrow ? `${narrowName} ${amount} ${calls} ${share}` : `${pad(name, nameWidth)} ${amount.padStart(11)} ${pad(groupInt(num(row.call_count)), 7)} ${pad(groupInt(num(row.tokens_in)), 12)} ${pad(groupInt(num(row.tokens_cached)), 12)} ${pad(groupInt(num(row.tokens_out)), 12)} ${pct(value, total)}`}</text>
         {narrow ? <text fg={theme.dim} wrapMode="none">{`in ${groupInt(num(row.tokens_in))}  cache ${groupInt(num(row.tokens_cached))}  out ${groupInt(num(row.tokens_out))}`}</text> : null}
         {name === selected && clipped ? <text fg={theme.selFg} wrapMode="word" selectable>{name}</text> : null}
       </box>

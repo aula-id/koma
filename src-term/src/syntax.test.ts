@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from "bun:test"
+import { afterAll, beforeAll, expect, test } from "bun:test"
 import {
   holdSyntax,
   markdownHighlighter,
@@ -17,6 +17,12 @@ const until = async (done: () => boolean, ms = 5000) => {
     await Bun.sleep(10)
   }
 }
+
+// Every test file shares one process, and a file that rendered markdown before
+// this one can leave the highlighter running.
+beforeAll(async () => {
+  for (const end = Date.now() + 5000; syntaxClientStarted() && Date.now() < end; await Bun.sleep(10)) await releaseSyntaxClient()
+})
 
 afterAll(async () => {
   setSyntaxIdleMs(60_000)

@@ -1,7 +1,9 @@
+import { useRef } from "react"
+import { useTerminalDimensions } from "@opentui/react"
 import { select, replaceField } from "./actions.ts"
 import type { MenuData } from "./data.ts"
 import type { Theme } from "../theme.ts"
-import { Action, Document, InputField, Lines, Note, OVERLAY_BODY, Panel, Paragraphs, sendKey, type Line } from "./bits.tsx"
+import { Action, Document, InputField, Lines, Note, OVERLAY_BODY, Panel, Paragraphs, sendKey, useBodyHeight, type Line } from "./bits.tsx"
 import { editorFrom, TextEditor } from "./editor.tsx"
 import { clip, flag, num, rec, rows, str, strings, type Rec } from "./read.ts"
 import { UsageBoard } from "./usage.tsx"
@@ -65,14 +67,14 @@ export function modelView(body: Rec, theme: Theme, onMove: (index: number) => vo
     corner: searchable ? undefined : settingsShortcuts(theme, send),
     children: <box flexGrow={1} flexBasis={0} minHeight={0} flexDirection="column">
       {searchable ? <InputField key={`${sub}:${str(body.role) || str(body.agent_name)}`} field="query" label="Search models" value={str(body.query)} placeholder="Name, model ID, or provider" active theme={theme} onChange={value => replaceField(send, "query", value)} /> : null}
-      <Lines rows={lines} selected={num(body.cursor)} theme={theme} visible={OVERLAY_BODY - (searchable ? 3 : 0)} onPress={visibleIndex => {
+      {searchable && str(body.query) && !lines.length ? <text fg={theme.dim}> No models match</text> : <Lines rows={lines} selected={num(body.cursor)} theme={theme} visible={OVERLAY_BODY - (searchable ? 3 : 0)} onPress={visibleIndex => {
         const index=indices[visibleIndex]
         if(index == null) return
         const row=options[index]
         const id=Array.isArray(row) ? row[0] == null ? "__inherit__" : str(row[0]) : undefined
         select(send, index, "models", id)
         send({SendKey:{code:"Enter",mods:0}})
-      }} />
+      }} />}
     </box>,
   }
 }
@@ -82,7 +84,8 @@ export function todoView(body: Rec, theme: Theme, wide: boolean, onMove: (index:
   const selected = num(body.selected)
   const lines: Line[] = items.map((row) => ({
     label: str(row.content) || "task",
-    detail: `${str(row.status)}  ${str(row.priority)}`,
+    split: true,
+    badge: { text: str(row.status), role: statusRole(str(row.status)) },
     dim: str(row.status) === "completed" || str(row.status) === "cancelled",
   }))
   const current = items[selected]
@@ -97,8 +100,9 @@ export function bashView(body: Rec, theme: Theme, wide: boolean, onMove: (index:
   const jobs = rows(body.jobs)
   const selected = num(body.selected)
   const lines: Line[] = jobs.map((row) => ({
-    label: clip(str(row.command), 40) || "job",
-    detail: str(row.status),
+    label: str(row.command) || "job",
+    split: true,
+    badge: { text: shortStatus(str(row.status)), role: statusRole(str(row.status)) },
     dim: !flag(row.running),
   }))
   const current = jobs[selected]
@@ -120,10 +124,21 @@ export function skillView(body: Rec, theme: Theme, onMove: (index: number) => vo
     const row = all[index] ?? {}
     return { label: str(row.name), toggle: flag(row.is_active), toggleLayout: "before" as const, detail: clip(str(row.description), 40) }
   })
+  const chip = str(body.chip) || "all"
+  const chips = ["all", "active"]
+  if (!chips.includes(chip)) chips.push(chip)
   return {
-    title: `skills · ${str(body.chip) || "all"}${str(body.query) ? ` · ${str(body.query)}` : ""}`,
-    hint: "type to search · ← → filter · enter toggle · esc close",
-    children: <Lines rows={lines} selected={num(body.selected)} theme={theme} visible={OVERLAY_BODY} onPress={onMove} />,
+    title: "skills",
+    hint: "type search · ←→ filter · enter · esc",
+    children: (
+      <box flexDirection="column" flexGrow={1} flexBasis={0} minHeight={0}>
+        <box height={1} flexShrink={0} paddingLeft={1}><text wrapMode="none"><span fg={theme.dim}>Search: </span><span fg={theme.fg}>{str(body.query)}</span><span fg={theme.accent}>▮</span></text></box>
+        <box height={1} flexShrink={0} paddingLeft={1} flexDirection="row">
+          {chips.map((name) => <box key={name} height={1} flexShrink={0} paddingRight={1}><text wrapMode="none" fg={name === chip ? theme.accent : theme.dim}>{name === chip ? `[${name}]` : name}</text></box>)}
+        </box>
+        <Lines rows={lines} selected={num(body.selected)} theme={theme} visible={OVERLAY_BODY - 2} onPress={onMove} />
+      </box>
+    ),
   }
 }
 
@@ -143,7 +158,7 @@ export function attachmentsView(body: Rec, theme: Theme, onMove: (index: number)
   }))
   return {
     title: "attachments",
-    hint: "↑↓ or j k · enter open · d remove · esc close",
+    hint: "↑↓ · enter open · d remove · esc",
     children: <Lines rows={lines} selected={num(body.selected)} theme={theme} visible={OVERLAY_BODY} onPress={onMove} />,
   }
 }
@@ -170,7 +185,70 @@ function notificationTime(value: unknown): string {
   return Number.isNaN(date.getTime()) ? str(value) : date.toLocaleString()
 }
 
+/** Short stamp such as `12/8, 12:13 AM`, for borders with little room. */
+function shortStamp(value: unknown): string {
+  const date = new Date(typeof value === "number" ? value : str(value))
+  return Number.isNaN(date.getTime()) ? str(value) : date.toLocaleString(undefined, { month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" })
+}
+
+/** Detail border title that always fits `room` columns: full stamp, then short stamp, with the source clipped. */
+export function detailTitle(timestamp: unknown, source: string, room: number): string {
+  const fits = (text: string) => [...text].length <= room
+  const stamps = [notificationTime(timestamp), shortStamp(timestamp)]
+  for (const stamp of stamps) {
+    const full = [stamp, source].filter(Boolean).join(" · ")
+    if (fits(full)) return full || "Details"
+  }
+  for (const stamp of stamps) {
+    const left = room - [...stamp].length - 3
+    if (source && left >= 8) return `${stamp} · ${clip(source, left)}`
+  }
+  const stamp = shortStamp(timestamp)
+  const left = room - 3 - [...relativeTime(timestamp)].length
+  const age = relativeTime(timestamp)
+  if (source && left >= 4) return `${age} · ${clip(source, left)}`
+  return clip(source || stamp || "Details", Math.max(1, room))
+}
+
+/** Short age such as `now`, `4m`, `3h`, `2d`. Unparseable stamps show nothing. */
+export function relativeTime(value: unknown, now = Date.now()): string {
+  const at = new Date(typeof value === "number" ? value : str(value)).getTime()
+  if (Number.isNaN(at)) return ""
+  const seconds = Math.max(0, Math.floor((now - at) / 1000))
+  if (seconds < 60) return "now"
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m`
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h`
+  return `${Math.floor(seconds / 86400)}d`
+}
+
+function severityRole(severity: string): "error" | "warn" | "success" | "info" {
+  return severity === "error" ? "error" : severity === "warn" ? "warn" : severity === "success" ? "success" : "info"
+}
+
+function shortStatus(status: string): string {
+  return status.startsWith("error") ? "error" : status
+}
+
+function statusRole(status: string): "success" | "warn" | "error" | "info" | "dim" {
+  if (status === "exit 0") return "success"
+  if (/^exit \d+$/.test(status) || status.startsWith("error:")) return "error"
+  if (status === "completed" || status === "done") return "success"
+  if (status === "in_progress" || status === "running") return "info"
+  if (status === "failed" || status === "error") return "error"
+  return "dim"
+}
+
 export function notificationsView(body: MenuData["Notifications"] & Rec, theme: Theme, onMove: (index: number) => void, send: (request: unknown) => void) {
+  return {
+    title: body.app ? "notifications · app" : "notifications",
+    hint: body.confirm_clear ? "y clear permanently · esc cancel" : "tab scope · enter details · ctrl+r mark all read · ctrl+x clear · esc back",
+    children: <NotificationsBody body={body} theme={theme} onMove={onMove} send={send} />,
+  }
+}
+
+function NotificationsBody({ body, theme, onMove, send }: { body: Rec; theme: Theme; onMove: (index: number) => void; send: (request: unknown) => void }) {
+  const { height: terminalRows } = useTerminalDimensions()
+  const { ref, width } = useBodyHeight(1)
   const query = str(body.query).toLowerCase()
   const all = rows(body.entries)
   const filtered = all.filter((row) => {
@@ -179,51 +257,96 @@ export function notificationsView(body: MenuData["Notifications"] & Rec, theme: 
     return `${str(row.message)} ${str(row.source)} ${str(row.severity)}`.toLowerCase().includes(query)
   })
   const lines: Line[] = filtered.map((row) => ({
-    label: clip(str(row.message), 64),
-    detail: `${notificationTime(row.timestamp)} · ${str(row.source)}`,
-    badge: { text: `${flag(row.read) ? "read" : "unread"} · ${str(row.severity)}`, role: str(row.severity) === "error" ? "error" : str(row.severity) === "warn" ? "warn" : str(row.severity) === "success" ? "success" : "info" },
+    label: str(row.message).split("\n")[0] ?? "",
+    split: true,
+    detail: relativeTime(row.timestamp),
+    badge: { text: `${flag(row.read) ? "read" : "unread"} · ${str(row.severity)}`, role: severityRole(str(row.severity)) },
     dim: flag(row.read),
   }))
   const selected = num(body.cursor)
   const current = filtered[selected]
-  return {
-    title: body.app ? "notifications · app" : "notifications",
-    hint: body.confirm_clear ? "y clear permanently · esc cancel" : "tab scope · enter details · ctrl+r mark all read · ctrl+x clear · esc back",
-    children: (
-      <box flexDirection="column" flexGrow={1} flexBasis={0} minHeight={0}>
-        {body.confirm_clear ? <Note text="Clear notifications in this scope permanently?" theme={theme} color={theme.warn} /> : <InputField field="query" label="Search notifications" value={str(body.query)} placeholder="Search messages, sources, or severity" active theme={theme} />}
-        {str(body.error) ? <Note text={str(body.error)} theme={theme} color={theme.error} /> : null}
+  const expanded = !!current && str(body.expanded) === str(current.id)
+  const unread = filtered.filter((row) => !flag(row.read)).length
+  const filtering = !!query || !!body.severity
+  const empty = filtering ? " No notifications match" : " No notifications yet"
+  // Polls re-send loading=true every couple of seconds; only the first load is announced.
+  const scope = body.app ? "app" : "session"
+  const seen = useRef({ scope, settled: false })
+  if (seen.current.scope !== scope) seen.current = { scope, settled: false }
+  if (!body.loading) seen.current.settled = true
+  const refreshing = !!body.loading && !seen.current.settled && all.length === 0
+  const compact = terminalRows < 22
+  return (
+    <box ref={ref} flexDirection="column" flexGrow={1} flexBasis={0} minHeight={0}>
+      {body.confirm_clear
+        ? <box height={3} flexShrink={0} border borderStyle="rounded" borderColor={theme.warn} flexDirection="column"><box height={1} paddingLeft={1}><text fg={theme.warn} wrapMode="none">Clear this scope permanently?</text></box></box>
+        : <InputField field="query" label="Search notifications" value={str(body.query)} placeholder="Search messages, sources, or severity" active theme={theme} />}
+      {str(body.error) ? <Note text={str(body.error)} theme={theme} color={theme.error} /> : null}
+      {expanded && compact ? null : (
         <box flexDirection="row" flexShrink={0} flexWrap="wrap">
           <Action label={body.app ? "App (tab)" : "Session (tab)"} theme={theme} onPress={()=>send({SendKey:{code:"Tab",mods:0}})} />
           <Action label={`Severity: ${str(body.severity) || "all"} (ctrl+f)`} theme={theme} onPress={()=>send({SendKey:{code:{Char:"f"},mods:2}})} />
         </box>
-        <Panel title={`Notifications · ${lines.length} · ${all.filter((row) => !flag(row.read)).length} unread`} hot={false} status={body.loading ? "Refreshing…" : undefined} theme={theme}>{!lines.length ? <Note text={body.loading ? "" : "No notifications match."} theme={theme} /> : <Lines rows={lines} selected={selected} theme={theme} onPress={onMove} />}</Panel>
-        {current && str(body.expanded) === str(current.id) ? <Panel title={str(current.source) || "Details"} hot={false} theme={theme}><Document theme={theme}><text fg={theme.dim}>{notificationTime(current.timestamp)}</text><text fg={theme.fg} selectable>{str(current.message)}</text></Document></Panel> : null}
-      </box>
-    ),
-  }
+      )}
+      <Panel title={`Notifications · ${lines.length} · ${unread} unread`} hot={false} maxLines={expanded ? Math.min(3, Math.max(1, lines.length)) : undefined} status={refreshing ? "Refreshing…" : undefined} theme={theme}>
+        {!lines.length ? <text fg={theme.dim}>{refreshing ? " Loading …" : empty}</text> : <Lines rows={lines} selected={selected} theme={theme} onPress={onMove} />}
+      </Panel>
+      {expanded && current ? (
+        <Panel title={detailTitle(current.timestamp, str(current.source), Math.max(8, width - 6))} hot={false} theme={theme}>
+          <Document theme={theme}><text fg={theme.fg} selectable>{str(current.message)}</text></Document>
+        </Panel>
+      ) : null}
+    </box>
+  )
 }
 
 export function usageView(body: MenuData["Usage"] & Rec, theme: Theme, _wide: boolean, send: (request: unknown) => void) {
   const session = body.view === "session"
   return {
     title: `Usage / ${session ? "Session / lifetime" : `Global / ${str(body.range) || "today"}`}`,
-    hint: <text fg={theme.dim}>tab scope · 1–3 range · m metric · arrows select · pgup/dn scroll · esc back</text>,
+    hint: <UsageHint session={session} theme={theme} />,
     children: <UsageBoard body={body} theme={theme} send={send} />,
   }
 }
 
-function side(wide: boolean, theme: Theme, lines: Line[], selected: number, onMove: (index: number) => void, detail: string[], rail = false) {
-  const list = <Lines rows={lines} selected={selected} theme={theme} visible={OVERLAY_BODY} rail={rail} onPress={onMove} />
-  const text = <Paragraphs lines={detail.slice(0, OVERLAY_BODY).map((line) => clip(line, 80))} theme={theme} />
+/** Hint segments in the order they are dropped when the row is too narrow; `tab` and `esc` go last. */
+export function usageHintText(session: boolean, inner: number): string {
+  const keep = ["tab scope", ...(session ? [] : ["1–3 range"]), "m metric", "←→ select", "pgup/dn", "home/end", "r refresh", "esc back"]
+  const drop = ["home/end", "pgup/dn", "←→ select", "r refresh", "1–3 range", "m metric"]
+  let parts = keep
+  for (const name of drop) {
+    if ([...parts.join(" · ")].length <= inner) break
+    parts = parts.filter((part) => part !== name)
+  }
+  return parts.join(" · ")
+}
+
+function UsageHint({ session, theme }: { session: boolean; theme: Theme }) {
+  const { ref, width } = useBodyHeight(1)
+  return <box ref={ref} height={1} flexShrink={0} paddingLeft={1}><text fg={theme.dim} wrapMode="none">{usageHintText(session, Math.max(1, width - 1))}</text></box>
+}
+
+function side(_wide: boolean, theme: Theme, lines: Line[], selected: number, onMove: (index: number) => void, detail: string[], rail = false) {
+  return <Side theme={theme} lines={lines} selected={selected} onMove={onMove} detail={detail} rail={rail} />
+}
+
+function Side({ theme, lines, selected, onMove, detail, rail }: { theme: Theme; lines: Line[]; selected: number; onMove: (index: number) => void; detail: string[]; rail: boolean }) {
+  const { ref, width: measured } = useBodyHeight(1)
+  const { width: terminal } = useTerminalDimensions()
+  // Before the first measurement the hook reports 80; the terminal bounds it so a narrow overlay never flashes the detail column.
+  const width = Math.min(measured, Math.max(1, terminal - 4))
+  const showDetail = width >= 60
+  const listWidth = Math.max(18, Math.min(60, Math.round(width * 0.45)))
   return (
-    <box flexDirection="row" flexGrow={1} minHeight={0}>
-      <box width={wide ? 28 : 18} flexGrow={1} minHeight={0} flexDirection="column">
-        {list}
+    <box ref={ref} flexDirection="row" flexGrow={1} minHeight={0}>
+      <box width={showDetail ? listWidth : undefined} flexGrow={showDetail ? 0 : 1} flexShrink={0} minHeight={0} flexDirection="column">
+        <Lines rows={lines} selected={selected} theme={theme} visible={OVERLAY_BODY} rail={rail} onPress={onMove} />
       </box>
-      <box flexGrow={1} paddingLeft={1}>
-        {text}
-      </box>
+      {showDetail ? (
+        <box flexGrow={1} flexBasis={0} minWidth={0} paddingLeft={1}>
+          <Paragraphs lines={detail.slice(0, OVERLAY_BODY).map((line) => clip(line, 80))} theme={theme} />
+        </box>
+      ) : null}
     </box>
   )
 }

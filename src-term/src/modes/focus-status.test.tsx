@@ -21,7 +21,6 @@ for(const mode of browsing) test(`highlighted field does not claim native focus 
  finally {await act(async()=>{await view.dispose()})}
 })
 const cases:[string,(loading:boolean)=>unknown,string,string][]=[
- ["notifications",loading=>({Notifications:{loading,cursor:0,entries:[{id:"one",message:"Stable notification",severity:"info",timestamp:1}]}}),"Stable notification","Refreshing…"],
  ["models",loading=>({Settings:{page:"model_form",model_loading:loading,model_fields:["name","provider","model","role","save","cancel"],model_modal:{name:"Stable model",field:0}}}),"Stable model","Loading models…"],
  ["store",loading=>({ExtStore:{mode:"browse",loading,rows:[{id:"one",name:"Stable catalogue entry"}]}}),"Stable catalogue entry","Loading catalogue…"],
  ["extension",loading=>({ExtScreen:{waiting:loading,screen:{title:"Stable extension",body:[{t:"menu",items:[{id:"one",label:"Stable menu entry"}]}]}}}),"Stable menu entry","Loading…"],
@@ -36,6 +35,28 @@ for(const [width,height] of [[50,24],[80,18],[100,40],[160,45]]) for(const [name
   expect(before.findIndex(l=>l.includes(label))).toBeGreaterThanOrEqual(0)
   expect(after.findIndex(l=>l.includes(label))).toBe(before.findIndex(l=>l.includes(label)))
   expect(after.join("\n")).toContain(status)
+ } finally {await act(async()=>{await view.dispose()})}
+})
+
+// Notifications are polled with loading=true every few seconds; only the first load of a scope
+// is announced, and later polls must neither show a status nor move the list.
+for(const [width,height] of [[50,24],[80,18],[100,40],[160,45]]) test(`notifications announce only the first load / ${width}×${height}`,async()=>{
+ const entries=[{id:"one",message:"Stable notification",severity:"info",timestamp:1}]
+ let set:(s:{loading:boolean,entries:unknown[]})=>void=()=>{}
+ function Harness(){const [state,setState]=useState<{loading:boolean,entries:unknown[]}>({loading:true,entries:[]});set=setState;return <ModeSurface mode={{Notifications:{loading:state.loading,cursor:0,entries:state.entries}}} theme={theme} columns={width!} onMove={()=>{}} send={()=>{}}/>}
+ const view=await testRender(<Harness/>,{width,height})
+ try {
+  await act(async()=>{await view.waitForVisualIdle()})
+  const first=view.captureCharFrame()
+  expect(first).toContain("Refreshing…");expect(first).toContain("Loading …")
+  await act(async()=>{set({loading:false,entries})});await act(async()=>{await view.waitForVisualIdle()})
+  const settled=view.captureCharFrame().split("\n")
+  expect(settled.join("\n")).not.toContain("Refreshing…")
+  const row=settled.findIndex(l=>l.includes("Stable notification"));expect(row).toBeGreaterThanOrEqual(0)
+  await act(async()=>{set({loading:true,entries})});await act(async()=>{await view.waitForVisualIdle()})
+  const polled=view.captureCharFrame().split("\n")
+  expect(polled.join("\n")).not.toContain("Refreshing…")
+  expect(polled.findIndex(l=>l.includes("Stable notification"))).toBe(row)
  } finally {await act(async()=>{await view.dispose()})}
 })
 

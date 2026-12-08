@@ -1,4 +1,4 @@
-/** Rows shown in the `/` and `@` palettes, including empty rows. */
+/** The most rows the `/` and `@` palettes show; short terminals and short lists show fewer. */
 export const PALETTE_VISIBLE = 8
 
 type Command = { name: string; desc: string }
@@ -32,4 +32,78 @@ export function paletteWindow(start: number, selected: number, length: number, v
   if (sel < next) next = sel
   else if (sel >= next + visible) next = sel - visible + 1
   return Math.max(0, Math.min(next, maxStart))
+}
+
+/** A palette move: a signed number of visible rows, `0` to snap onto a visible row, or an end. */
+export type PaletteMove = number | "home" | "end"
+
+/**
+ * The daemon `palette_sel` a move lands on, counted from `selected` (the selection the
+ * daemon will have once the steps already sent are applied). Command rows skip the
+ * hidden `/select`; file rows are a plain list. Both stop at the ends and never wrap.
+ */
+export function paletteTarget(commands: Command[], fileCount: number, selected: number, move: PaletteMove): number {
+  if (commands.length) {
+    const suggestions = commandSuggestions(commands, selected)
+    const rows = suggestions.rows
+    if (!rows.length) return selected
+    if (move === "home") return rows[0]!.sourceIndex
+    if (move === "end") return rows.at(-1)!.sourceIndex
+    if (move === 0) return rows[suggestions.selected]!.sourceIndex
+    const candidates = rows.filter((row) => move < 0 ? row.sourceIndex < selected : row.sourceIndex > selected)
+    if (!candidates.length) return selected
+    const steps = Math.min(Math.abs(move), candidates.length)
+    return (move < 0 ? candidates[candidates.length - steps] : candidates[steps - 1])!.sourceIndex
+  }
+  if (fileCount <= 0) return selected
+  const last = fileCount - 1
+  if (move === "home") return 0
+  if (move === "end") return last
+  return Math.max(0, Math.min(last, selected + move))
+}
+
+/**
+ * Terminal rows the chat composer, its chrome and a three-row transcript need besides
+ * the popup. The popup gives up rows below this so it never squeezes its neighbour.
+ */
+export const PALETTE_RESERVE = 13
+
+/** Rows the `/` and `@` popup may show at this terminal height: 3 to PALETTE_VISIBLE. */
+export function paletteRows(terminalHeight: number): number {
+  return Math.max(3, Math.min(PALETTE_VISIBLE, terminalHeight - PALETTE_RESERVE))
+}
+
+function cells(text: string): number {
+  return [...text].length
+}
+
+function cut(text: string, room: number, head: boolean): string {
+  const chars = [...text]
+  if (chars.length <= room) return text
+  if (room <= 0) return ""
+  if (room === 1) return "…"
+  return head ? `…${chars.slice(chars.length - (room - 1)).join("")}` : `${chars.slice(0, room - 1).join("")}…`
+}
+
+/** The share of a row the label keeps before its description is shortened. */
+const LABEL_MIN = 12
+const DETAIL_GAP = 2
+
+/**
+ * Fit a list row (label, then a dim description two cells after it) into `room` cells on one line.
+ * The description is shortened first; the label keeps at least LABEL_MIN cells. Paths lose their
+ * head (`…/dir/file.rs`), anything else its tail. A cut always ends (or starts) with an ellipsis.
+ */
+export function fitRow(label: string, detail: string, room: number, path = false): { label: string; detail: string } {
+  const flatLabel = label.replace(/[\n\t\r]/g, " ")
+  const flatDetail = detail.replace(/[\n\t\r]/g, " ")
+  if (room <= 0) return { label: "", detail: "" }
+  const labelCells = cells(flatLabel)
+  if (!flatDetail) return { label: cut(flatLabel, room, path), detail: "" }
+  if (labelCells + DETAIL_GAP + cells(flatDetail) <= room) return { label: flatLabel, detail: flatDetail }
+  const kept = Math.min(labelCells, Math.max(LABEL_MIN, room - DETAIL_GAP - 4))
+  const fittedLabel = cut(flatLabel, Math.min(room, kept), path)
+  const left = room - cells(fittedLabel) - DETAIL_GAP
+  // A description cut below four cells says nothing; drop it whole.
+  return { label: fittedLabel, detail: left >= 4 ? cut(flatDetail, left, false) : "" }
 }

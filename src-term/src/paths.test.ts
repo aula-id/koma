@@ -141,3 +141,20 @@ test("debugBinaryName adds .exe on win32 only", () => {
   expect(debugBinaryName("darwin")).toBe("koma")
   expect(debugBinaryName("linux")).toBe("koma")
 })
+
+test("kill and delete reject with stderr on a non-zero exit", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "koma bin "))
+  const bin = join(dir, "fake-koma")
+  writeFileSync(bin, "#!/bin/sh\necho \"no such session\" >&2\nexit 3\n", { mode: 0o755 })
+  const previous = process.env.KOMA_BIN
+  process.env.KOMA_BIN = bin
+  try {
+    const { killSession, deleteSession } = await import("./paths.ts")
+    await expect(killSession("abc")).rejects.toThrow("koma daemon kill failed: no such session")
+    await expect(deleteSession("abc")).rejects.toThrow("koma daemon delete failed: no such session")
+  } finally {
+    if (previous == null) delete process.env.KOMA_BIN
+    else process.env.KOMA_BIN = previous
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

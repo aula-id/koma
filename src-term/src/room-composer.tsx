@@ -4,6 +4,11 @@ import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/react"
 import { AttachmentPile, COMPOSER_KEYS, PALETTE_KEYS, Tips, promptMark } from "./chat.tsx"
 import type { Attachment } from "./protocol.ts"
 import type { Theme } from "./theme.ts"
+import { clip } from "./room-status.ts"
+import { setCaretChar } from "./caret.ts"
+
+/** Width of `Koma | secure room`. */
+const HEAD_LABEL = 18
 
 export const ROOM_TIPS = [
   "Message the Chief. It does quick work itself and hands long jobs to the specialists",
@@ -15,11 +20,15 @@ export const ROOM_TIPS = [
   "Tab completes a command or a name",
   "/status shows every lane, /shelf the findings, /trajectory the goals",
   "/model picks the model of each minion's lane",
-  "Esc stops what the Chief is saying; /stop red or /stop all cuts off the work",
-  "Ctrl+C asks before leaving the room",
+  "Ctrl+C or Esc stops what is being said; /leave goes back to the chat",
+  "/stop red or /stop all cuts off the work",
+  "Esc twice clears the draft; Up on the empty box brings it back",
 ]
 
 type Keys = { name: string; action: TextareaAction; ctrl?: boolean; shift?: boolean; meta?: boolean }[]
+
+const PLAIN_KEYS = COMPOSER_KEYS as Keys
+const POPUP_KEYS = [...COMPOSER_KEYS, ...PALETTE_KEYS] as Keys
 
 /**
  * The secure room's composer. It matches the coding chat's: a box that grows with the
@@ -41,6 +50,7 @@ export function RoomComposer({
   onPaste = () => {},
   onPasteImage = () => {},
   footer = null,
+  hint = null,
 }: {
   theme: Theme
   draft: string
@@ -58,6 +68,8 @@ export function RoomComposer({
   onPasteImage?: () => void
   /** One row under the box, such as who is thinking. */
   footer?: ReactNode
+  /** A message that needs the whole row (an unknown command, a refused paste). */
+  hint?: { text: string; color: string } | null
 }) {
   const { height, width } = useTerminalDimensions()
   const renderer = useRenderer()
@@ -103,7 +115,7 @@ export function RoomComposer({
     emitted.current = []
     if (!current || current.plainText === draft) return
     current.setText(draft)
-    current.cursorOffset = draft.length
+    setCaretChar(current, Infinity)
     setLines(Math.max(1, draft.split("\n").length))
   }, [draft])
 
@@ -120,18 +132,23 @@ export function RoomComposer({
     setWrapped((current) => current === count ? current : count)
   }, [draft, width])
 
-  const keys = (popupOpen ? [...COMPOSER_KEYS, ...PALETTE_KEYS] : COMPOSER_KEYS) as Keys
+  // The terminal width less the app's own padding, the row's padding, the label and the gap.
+  const headRoom = width - 4 - 2 - HEAD_LABEL - 1
+  const keys = popupOpen ? POPUP_KEYS : PLAIN_KEYS
   return (
     <box flexDirection="column" flexShrink={0}>
-      <box flexDirection="row" justifyContent="space-between" paddingLeft={1} paddingRight={1}>
+      <box flexDirection="row" paddingLeft={1} paddingRight={1}>
         <text flexShrink={0}>
           <span fg={theme.fg}>Koma</span>
           <span fg={theme.dim}> | </span>
           <span fg={theme.accent}>secure room</span>
         </text>
-        <text fg={status.color} wrapMode="none">{status.text}</text>
+        <box width={1} flexShrink={0} />
+        <box flexGrow={1} flexShrink={1} minWidth={0} overflow="hidden" flexDirection="row" justifyContent="flex-end">
+          <text fg={status.color} wrapMode="none">{headRoom > 0 ? clip(status.text, headRoom) : ""}</text>
+        </box>
       </box>
-      <Tips theme={theme} width={width} tips={ROOM_TIPS} />
+      {hint ? <box height={1} flexShrink={0} paddingLeft={1} paddingRight={1}><text fg={hint.color} wrapMode="none">{clip(hint.text, Math.max(1, width - 6))}</text></box> : <Tips theme={theme} width={width} tips={ROOM_TIPS} />}
       {chips.length ? <box flexShrink={0} paddingLeft={1} paddingRight={1}><AttachmentPile attachments={chips} theme={theme} /></box> : null}
       <box flexDirection="column" flexShrink={0}>{popup}</box>
       <box height={boxHeight} flexShrink={0}>

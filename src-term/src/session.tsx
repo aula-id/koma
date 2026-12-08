@@ -4,14 +4,14 @@ import { Action, Fullscreen, Note } from "./modes/bits.tsx"
 import type { SyntaxStyle } from "@opentui/core"
 import { useKeyboard, usePaste } from "@opentui/react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { Approval, approvalRequest, Chat, type HistoryAccess } from "./chat.tsx"
+import { Approval, approvalKeys, approvalRequest, Chat, type HistoryAccess } from "./chat.tsx"
 import { copyStream, copyText, type ClipboardStream } from "./copy.ts"
 import { PAGE_BYTES, PAGE_MESSAGES } from "./history.ts"
 import { useColumns } from "./columns.ts"
 import { forwardKey } from "./keys.ts"
 import { OpeningSplash, WarmingSplash, warmSplash } from "./loading.tsx"
-import { AgentViewer, agentAt, SubagentPanel } from "./modes/subagents.tsx"
-import { placeOf, selectedOf, wideEnough } from "./modes/place.ts"
+import { AgentViewer, agentAt, isRunning, SubagentPanel } from "./modes/subagents.tsx"
+import { placeOf, selectedOf } from "./modes/place.ts"
 import { nativeMenuInput } from "./modes/bits.tsx"
 import type { MenuAction } from "./modes/actions.ts"
 import { ModeSurface } from "./modes/surface.tsx"
@@ -88,6 +88,8 @@ export function SessionScreen({
   const linkRef = useRef<DaemonLink | null>(null)
   const formGuard = useRef(new FormGuard())
   const [leavePrompt, setLeavePrompt] = useState(false)
+  const [killArmed, setKillArmed] = useState<number | null>(null)
+  const killArmedRef = useRef<number | null>(null)
   const [leaveSelected, setLeaveSelected] = useState(0)
   const [pending, setPending] = useState(0)
   const snapRef = useRef<Snapshot | null>(null)
@@ -299,6 +301,9 @@ export function SessionScreen({
     return () => { ctrlC.current = () => {} }
   }, [ctrlC, interrupt])
 
+  const leaveStale = leavePrompt && snap != null && (!formGuard.current.canLeave(snap.global.mode) || !formGuard.current.dirty(snap.global.mode))
+  useEffect(() => { if (leaveStale) setLeavePrompt(false) }, [leaveStale])
+
   const theme = themeFor(snap?.global.palette ?? initialPalette)
   const session = snap ? foregroundSession(snap) : null
   const mode = snap ? modeName(snap.global.mode) : ""
@@ -309,10 +314,29 @@ export function SessionScreen({
   const subagents = !quit && Boolean(snap?.global.subagents_open) && place == null && rewind == null
   const viewer = !quit && snap?.global.agent_viewer != null && place == null && rewind == null
   const menuKeys = place != null || subagents || viewer
+  const subagentSel = snap?.global.subagent_sel ?? 0
+  useEffect(() => {
+    killArmedRef.current = null
+    setKillArmed(null)
+  }, [subagents, subagentSel])
   const chat = quit != null || mode === "Chat" || rewind != null || place === "overlay" || subagents
   const approval = Boolean(session?.awaiting_approval)
   const busy = Boolean(session && (session.working || session.waiting || session.streaming))
   const [exiting, setExiting] = useState<number | null>(null)
+  const dismissNotice = useCallback((noticeId: string) => setNotice((current) => current?.id === noticeId ? null : current), [])
+  // Validation text the daemon puts in `status` while a full-screen menu is open. The
+  // keyboard path has no other place for it, so it shows in a reserved row.
+  const fullName = snap && place === "full" ? mode : null
+  const statusBase = useRef<{ mode: string | null; status: string }>({ mode: null, status: "" })
+  if (statusBase.current.mode !== fullName) statusBase.current = { mode: fullName, status: snap?.global.status ?? "" }
+  const status = snap?.global.status ?? ""
+  const slot = pending
+    ? "Waiting for daemon\u2026"
+    : fullName != null && !busy && status !== "" && status !== statusBase.current.status && status !== notice?.text && !isProgressStatus(status)
+      ? status
+      : ""
+  const slotText = slot.length > columns ? slot.slice(0, Math.max(1, columns - 1)).trimEnd() + "\u2026" : slot
+  const slotColor = pending ? theme.info : ERROR_STATUS.test(slot) ? theme.warn : theme.dim
 
   function chooseQuit(index: number) {
     if (exiting != null) return
@@ -336,7 +360,10 @@ export function SessionScreen({
     if (!snap) return
     const from = selectedOf(snap.global.mode)
     const delta = index - from
-    if (delta === 0) return
+    if (delta === 0) {
+      if (["Effort", "Skill", "Attachments", "Help"].includes(modeName(snap.global.mode))) send({ SendKey: { code: "Enter", mods: 0 } })
+      return
+    }
     const code = delta > 0 ? "Down" : "Up"
     const steps = Math.min(Math.abs(delta), 40)
     for (let i = 0; i < steps; i++) send({ SendKey: { code, mods: 0 } })
@@ -371,10 +398,13 @@ export function SessionScreen({
       const plan = call?.function.name === "plan_ready" || call?.function.name === "mission_ready"
       if (session && (name === "y" || name === "n" || name === "escape" || plan && name === "a")) {
         send(approvalRequest(session, name === "escape" ? "n" : name))
+      } else if (!key.ctrl && !key.meta && APPROVAL_PASS.has(name)) {
+        // Scroll and button keys go to the card only; the composer and any screen under it never see them.
+        approvalKeys.current?.(name, Boolean(key.shift))
       }
       return
     }
-    if (leavePrompt) {
+    if (leavePrompt && !approval && !quit) {
       if (typeof key.preventDefault === "function") key.preventDefault()
       if (key.name === "escape") setLeavePrompt(false)
       else if (key.name === "tab") setLeaveSelected((n)=>(n+(key.shift?2:1))%3)
@@ -409,6 +439,10 @@ export function SessionScreen({
       } else if (key.name === "pagedown") {
         prevent()
         for (let i = 0; i < 10; i++) send({ SendKey: { code: "Down", mods: 0 } })
+      } else if (key.name === "home" || key.name === "end") {
+        prevent()
+        const code = key.name === "home" ? "Up" : "Down"
+        for (let i = 0; i < Math.min(200, rewind.entries.length); i++) send({ SendKey: { code, mods: 0 } })
       } else if (key.name === "escape") {
         prevent()
         send({ SendKey: { code: "Esc", mods: 0 } })
@@ -419,7 +453,36 @@ export function SessionScreen({
       return
     }
     if (menuKeys && phase === "live" && !quit) {
+      if (subagents && !viewer) {
+        const armedAt = killArmedRef.current
+        const arm = (value: number | null) => { killArmedRef.current = value; setKillArmed(value) }
+        const prevent = () => { if (typeof key.preventDefault === "function") key.preventDefault() }
+        const sel = snapRef.current?.global.subagent_sel ?? 0
+        const target = agentAt(foregroundSession(snapRef.current!)?.subagents, sel)
+        if (key.ctrl && key.name === "x") {
+          prevent()
+          if (armedAt == null && isRunning(target)) arm(sel)
+          else if (armedAt != null) arm(null)
+          return
+        }
+        if (armedAt != null && (armedAt !== sel || !isRunning(target))) arm(null)
+        else if (armedAt != null) {
+          if (key.name === "escape") { prevent(); arm(null); return }
+          if (key.name === "return" || key.name === "enter" || key.name === "y") {
+            prevent()
+            arm(null)
+            send({ SendKey: { code: { Char: "x" }, mods: 2 } })
+            return
+          }
+          arm(null)
+        }
+      }
       if (modeName(snapRef.current?.global.mode) === "Usage" && ["left", "right", "up", "down", "home", "end", "pageup", "pagedown", "r"].includes(key.name)) return
+      if (nativeMenuInput.listNavigation && modeName(snapRef.current?.global.mode) === "Model" && (key.name === "pageup" || key.name === "pagedown")) {
+        if (typeof key.preventDefault === "function") key.preventDefault()
+        for (let i = 0; i < 4; i++) send({ SendKey: { code: key.name === "pageup" ? "Up" : "Down", mods: 0 } })
+        return
+      }
       if (nativeMenuInput.current) {
         const navigation = ["escape", "tab", "return", "enter"].includes(key.name) || nativeMenuInput.multiline && key.ctrl && key.name === "x" || nativeMenuInput.listNavigation && (["up", "down"].includes(key.name) || key.ctrl && ["r", "x", "f"].includes(key.name))
         if (!navigation || nativeMenuInput.multiline && ["return", "enter", "tab"].includes(key.name)) return
@@ -431,8 +494,8 @@ export function SessionScreen({
     }
     if (quit && phase === "live") {
       if (exiting != null) return
-      if (key.name === "left" || key.name === "h") send({ SendKey: { code: "Left", mods: 0 } })
-      else if (key.name === "right" || key.name === "l") send({ SendKey: { code: "Right", mods: 0 } })
+      if (key.name === "left") send({ SendKey: { code: "Left", mods: 0 } })
+      else if (key.name === "right") send({ SendKey: { code: "Right", mods: 0 } })
       else if (key.name === "tab" && key.shift) send({ SendKey: { code: "BackTab", mods: 0 } })
       else if (key.name === "tab") send({ SendKey: { code: "Tab", mods: 0 } })
       else if (key.name === "k") chooseQuit(0)
@@ -453,7 +516,7 @@ export function SessionScreen({
     return <RoomScreen id={id} theme={theme} syntaxStyle={syntaxStyle} ctrlC={ctrlC} onLeave={() => { setRoom(false); setAttempt((n) => n + 1) }} />
   }
   if (phase === "connecting") {
-    return <OpeningSplash theme={theme} />
+    return <OpeningSplash theme={theme} escBack />
   }
   if (phase === "error") {
     return <SuspendedScreen error={error} theme={theme} onRestart={restart} onExit={suspendedExit} />
@@ -466,13 +529,13 @@ export function SessionScreen({
     return <Fullscreen title="Unsaved changes" theme={theme} hint={<box flexDirection="row"><Action label="Save (s)" primary={leaveSelected === 0} theme={theme} onPress={() => decideLeave("Save")} /><Action label="Discard (d)" primary={leaveSelected === 1} theme={theme} onPress={() => decideLeave({ Key: { code: "Esc", mods: 0 } })} /><Action label="Keep editing (esc)" primary={leaveSelected === 2} theme={theme} onPress={() => setLeavePrompt(false)} /></box>}><Note text="Save these changes before leaving?" color={theme.warn} theme={theme} /></Fullscreen>
   }
   if (place === "full") {
-    return <box flexDirection="column" flexGrow={1} minHeight={0}>{notice ? <Toast id={notice.id} kind={notice.kind ?? "error"} text={notice.text} theme={theme} onDismiss={() => setNotice((current) => current?.id === notice.id ? null : current)} /> : null}{pending ? <text fg={theme.info}>Waiting for daemon…</text> : null}<UsageContext.Provider value={usageReader && linkRef.current?.usageReader ? { reader: usageReader, session: id } : null}><ModeSurface mode={snap.global.mode} theme={theme} columns={columns} onMove={moveTo} disabled={approval} send={approval ? () => {} : send} /></UsageContext.Provider>{approval && session ? <Approval session={session} theme={theme} send={send} /> : null}</box>
+    return <box flexDirection="column" flexGrow={1} minHeight={0}><Notices snap={snap} notice={notice} theme={theme} onDismiss={dismissNotice} top={1} /><box height={1} flexShrink={0}>{slot ? <text wrapMode="none" fg={slotColor}>{slotText}</text> : null}</box><UsageContext.Provider value={usageReader && linkRef.current?.usageReader ? { reader: usageReader, session: id } : null}><ModeSurface mode={snap.global.mode} theme={theme} columns={columns} onMove={moveTo} disabled={approval} send={approval ? () => {} : send} /></UsageContext.Provider>{approval && session ? <Approval session={session} theme={theme} send={send} /> : null}</box>
   }
   if (viewer) {
-    return <box flexDirection="column" flexGrow={1} minHeight={0}><AgentViewer agent={agentAt(session?.subagents, snap.global.agent_viewer)} theme={theme} />{approval && session ? <Approval session={session} theme={theme} send={send} /> : null}</box>
+    return <box flexDirection="column" flexGrow={1} minHeight={0}><Notices snap={snap} notice={notice} theme={theme} onDismiss={dismissNotice} /><AgentViewer agent={agentAt(session?.subagents, snap.global.agent_viewer)} theme={theme} />{approval && session ? <Approval session={session} theme={theme} send={send} /> : null}</box>
   }
   if (!chat) {
-    return <box flexDirection="column" flexGrow={1} minHeight={0}>{notice ? <Toast id={notice.id} kind={notice.kind ?? "error"} text={notice.text} theme={theme} onDismiss={() => setNotice((current) => current?.id === notice.id ? null : current)} /> : null}<OtherMode name={mode} theme={theme} note="" />{approval && session ? <Approval session={session} theme={theme} send={send} /> : null}</box>
+    return <box flexDirection="column" flexGrow={1} minHeight={0}><Notices snap={snap} notice={notice} theme={theme} onDismiss={dismissNotice} /><OtherMode name={mode} theme={theme} note="" />{approval && session ? <Approval session={session} theme={theme} send={send} /> : null}</box>
   }
   const overlay = place === "overlay"
     ? <ModeSurface mode={snap.global.mode} theme={theme} columns={columns} onMove={moveTo} send={send} />
@@ -483,8 +546,9 @@ export function SessionScreen({
           pending={session?.pending_subagents ?? []}
           selected={snap.global.subagent_sel}
           theme={theme}
-          wide={wideEnough(columns)}
+          armed={killArmed != null && killArmed === snap.global.subagent_sel && isRunning(agentAt(session?.subagents, snap.global.subagent_sel))}
           onMove={(index) => {
+            if (index >= (session?.subagents ?? []).length) return
             const from = snap.global.subagent_sel
             const delta = index - from
             if (delta === 0) return
@@ -561,6 +625,31 @@ function transcriptOf(snap: Snapshot | null): string {
     .map((row) => row.content)
     .filter((text) => text.trim().length > 0)
     .join("\n\n")
+}
+
+/** Turn-progress text the daemon keeps in `status`; it is not validation. */
+/**
+ * Keys the approval card itself handles: scrolling its detail and moving or committing its
+ * highlighted button. Every other key is stopped by the approval branch.
+ */
+const APPROVAL_PASS: ReadonlySet<string> = new Set(["up", "down", "pageup", "pagedown", "home", "end", "tab", "left", "right", "return", "enter"])
+
+const ERROR_STATUS = /required|failed|cannot|can't|error|invalid|not found|unable|denied/i
+function isProgressStatus(text: string): boolean {
+  return text === "thinking" || text === "ready" || text.startsWith("running ") || text.startsWith("fetching")
+}
+
+/**
+ * The daemon toast and the local notice for screens that have no chat to hang them on.
+ * Drawn over the top rows (below `top`) so a notice never moves the content below it.
+ */
+function Notices({ snap, notice, theme, onDismiss, top = 0 }: { snap: Snapshot; notice: LocalNotice | null; theme: Theme; onDismiss: (id: string) => void; top?: number }) {
+  const toast = snap.global.toast
+  if (!toast && !notice) return null
+  return <box position="absolute" top={top} left={0} right={0} zIndex={50} flexDirection="column">
+    {toast ? <Toast key={`daemon:${snap.global.toast_event_id ?? toast.join(":")}`} id={snap.global.toast_event_id ?? toast.join(":")} kind={toast[0]} text={toast[1]} theme={theme} hidden={notice != null} /> : null}
+    {notice ? <Toast key={`local:${notice.id}`} id={notice.id} kind={notice.kind ?? "error"} text={notice.text} theme={theme} onDismiss={() => onDismiss(notice.id)} /> : null}
+  </box>
 }
 
 function OtherMode({ name, theme, note }: { name: string; theme: Theme; note: string }) {

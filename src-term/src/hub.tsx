@@ -1,5 +1,5 @@
-import { Action, Fullscreen, InputField, Lines, Note, Panel, nativeMenuInput, type Line } from "./modes/bits.tsx"
-import { useKeyboard } from "@opentui/react"
+import { Action, Fullscreen, InputField, InputSuspendedContext, Lines, Note, Panel, nativeMenuInput, type Line } from "./modes/bits.tsx"
+import { useKeyboard, useTerminalDimensions } from "@opentui/react"
 import { basename } from "node:path"
 import { useEffect, useRef, useState, type ReactNode } from "react"
 import { deleteSession, killSession, listSessions, type HistorySession, type LiveSession, type SessionsFile } from "./paths.ts"
@@ -9,8 +9,9 @@ const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", 
 
 type Pane = "cooking" | "history"
 
-export function Hub({ theme, onOpen, onBack, currentId, overlay }: { overlay?: ReactNode; theme: Theme; onOpen: (id: string) => void; onBack?: () => void; currentId?: string | null }) {
+export function Hub({ theme, onOpen, onBack, onQuit, currentId, overlay }: { overlay?: ReactNode; onQuit?: () => void; theme: Theme; onOpen: (id: string) => void; onBack?: () => void; currentId?: string | null }) {
   const disabled = Boolean(overlay)
+  const { width: columns, height: rows_ } = useTerminalDimensions()
   const liveIdentity = useRef<string | null>(null)
   const historyIdentity = useRef<string | null>(null)
   const queryRef = useRef("")
@@ -22,6 +23,7 @@ export function Hub({ theme, onOpen, onBack, currentId, overlay }: { overlay?: R
   const [historySel, setHistorySel] = useState(0)
   const [armed, setArmed] = useState<string | null>(null)
   const [tick, setTick] = useState(0)
+  const [actionError, setActionError] = useState("")
 
   useEffect(() => {
     let dead = false
@@ -31,7 +33,7 @@ export function Hub({ theme, onOpen, onBack, currentId, overlay }: { overlay?: R
           if (dead) return
           setRows(next)
           const needle=queryRef.current.toLowerCase().trim()
-          const live=next.live.filter((r)=>matches(needle,r.name,r.pwd,r.session_id))
+          const live=next.live
           const history=next.history.filter((r)=>matches(needle,r.name,r.pwd,r.session_id,r.dir_label))
           if (liveIdentity.current) setCookingSel(Math.max(0,live.findIndex((r)=>r.session_id===liveIdentity.current)+1))
           if (historyIdentity.current) setHistorySel(Math.max(0,history.findIndex((r)=>r.session_id===historyIdentity.current)))
@@ -44,16 +46,23 @@ export function Hub({ theme, onOpen, onBack, currentId, overlay }: { overlay?: R
     }
     load()
     const timer = setInterval(load, 2000)
-    const spin = setInterval(() => setTick((value) => value + 1), 80)
     return () => {
       dead = true
       clearInterval(timer)
-      clearInterval(spin)
     }
   }, [])
 
+  // Spinner frames only matter while a working badge is on screen.
+  const spinning = pane === "cooking" && rows.live.some((row) => row.working)
+  useEffect(() => {
+    if (!spinning) return
+    const spin = setInterval(() => setTick((value) => value + 1), 80)
+    return () => clearInterval(spin)
+  }, [spinning])
+
   const needle = query.trim().toLowerCase()
-  const live = rows.live.filter((row) => matches(needle, row.name, row.pwd, row.session_id))
+  // The search box lives on History, so the query never hides Cooking rows.
+  const live = rows.live
   const history = rows.history.filter((row) => matches(needle, row.name, row.pwd, row.session_id, row.dir_label))
   const cookingCount = live.length + 1
   const cookingIndex = Math.min(cookingSel, cookingCount - 1)
@@ -85,15 +94,35 @@ export function Hub({ theme, onOpen, onBack, currentId, overlay }: { overlay?: R
     if (!id) return
     if (armed === id) {
       setArmed(null)
-      void (pane === "cooking" ? killSession(id) : deleteSession(id)).then(() => listSessions().then(setRows)).catch((err: unknown) => setError(String(err)))
+      void (pane === "cooking" ? killSession(id) : deleteSession(id)).then(() => { setActionError(""); return listSessions().then(setRows) }).catch((err: unknown) => setActionError(err instanceof Error ? err.message : String(err)))
     } else setArmed(id)
+  }
+
+  /** Confirm only when the armed row is still the selected one; a stale arm is dropped. */
+  function confirmArmed() {
+    const id = pane === "cooking" ? live[cookingIndex - 1]?.session_id : history[historyIndex]?.session_id
+    if (id && id === armed) remove()
+    else setArmed(null)
   }
 
   useKeyboard((key) => {
     if (key.eventType === "release" || disabled) return
+    setActionError("")
+    if (armed) {
+      const enter = key.name === "return" || key.name === "enter"
+      if (key.ctrl && key.name === "c") { setArmed(null); return }
+      if (enter || (key.ctrl && key.name === "x")) { key.preventDefault(); confirmArmed(); return }
+      if (key.name === "escape") { key.preventDefault(); setArmed(null); return }
+      if (key.name === "up" || key.name === "down" || key.name === "tab") setArmed(null)
+      else { key.preventDefault(); return }
+    }
+    if (key.name === "q" && onQuit && !key.defaultPrevented && !key.ctrl && !key.meta && !nativeMenuInput.current) {
+      onQuit()
+      return
+    }
     if (key.name === "escape") {
       if (armed) setArmed(null)
-      else if (query) {setQuery("");nativeMenuInput.current?.setText("")}
+      else if (pane === "history" && query) {setQuery("");nativeMenuInput.current?.setText("")}
       else onBack?.()
       return
     }
@@ -112,9 +141,18 @@ export function Hub({ theme, onOpen, onBack, currentId, overlay }: { overlay?: R
       else setHistorySel((value) => Math.min(Math.max(history.length - 1, 0), value + 1))
       return
     }
+    const page = Math.max(1, rows_ - 14)
+    const step = key.name === "pageup" ? -page : key.name === "pagedown" ? page : key.name === "home" ? -Infinity : key.name === "end" ? Infinity : 0
+    if (step !== 0) {
+      key.preventDefault()
+      setArmed(null)
+      const move = (value: number, last: number) => Math.max(0, Math.min(last, value + step))
+      if (pane === "cooking") setCookingSel((value) => move(Math.min(value, cookingCount - 1), cookingCount - 1))
+      else setHistorySel((value) => move(Math.min(value, Math.max(history.length - 1, 0)), Math.max(history.length - 1, 0)))
+      return
+    }
     if (key.name === "return" || key.name === "enter") {
-      if (armed) remove()
-      else if (pane === "cooking") openCooking()
+      if (pane === "cooking") openCooking()
       else openHistory()
       return
     }
@@ -122,7 +160,7 @@ export function Hub({ theme, onOpen, onBack, currentId, overlay }: { overlay?: R
       remove()
       return
     }
-    if (nativeMenuInput.current) return
+    if (pane !== "history" || nativeMenuInput.current) return
     if (key.name === "backspace") {
       setQuery((value) => value.slice(0, -1))
       return
@@ -135,18 +173,37 @@ export function Hub({ theme, onOpen, onBack, currentId, overlay }: { overlay?: R
 
   const liveRows: Line[] = [{ label: "+ New session", color: "accent", split: true }, ...live.map((row): Line => ({ split: true, label: row.name || row.session_id.slice(0, 8), detail: `${basename(row.pwd)} · ${row.session_id.slice(0,8)}`, badge: { text: row.session_id === currentId ? "current" : row.working ? `${glyph} working` : "ready", role: row.working ? "success" : "info" } }))]
   const historyRows: Line[] = history.map((row) => ({ split: true, label: row.name || row.session_id.slice(0, 8), detail: `${row.dir_label || basename(row.pwd)} · ${age(row.updated_at)} · ${row.session_id.slice(0, 8)}` }))
+  // Footer segments drop by priority instead of wrapping: Quit, New session, Stop/Delete, Open go first;
+  // Switch and Back (esc) go last. The App root pads every screen by 2 columns on each side.
+  const stopLabel = pane === "cooking" ? "Stop (ctrl+x)" : "Delete (ctrl+x)"
+  const segments = [
+    { id: "switch", label: "Switch (tab)", drop: 5 },
+    { id: "open", label: "Open (enter)", drop: 2 },
+    { id: "new", label: "New session", drop: 3 },
+    { id: "stop", label: stopLabel, drop: 4 },
+    ...(onBack ? [{ id: "back", label: "Back (esc)", drop: 6 }] : []),
+    ...(onQuit && pane === "cooking" ? [{ id: "quit", label: "Quit (q)", drop: 1 }] : []),
+  ]
+  const room = columns - 4
+  const kept = new Set(segments.map((seg) => seg.id))
+  const width = () => segments.filter((seg) => kept.has(seg.id)).reduce((sum, seg) => sum + seg.label.length + 2, 0)
+  for (const seg of [...segments].sort((x, y) => x.drop - y.drop)) {
+    if (width() <= room) break
+    kept.delete(seg.id)
+  }
+  const show = (id: string) => kept.has(id)
   const target = [...live,...history].find((s)=>s.session_id===armed)
-  return <box flexDirection="column" flexGrow={1} minHeight={0}><Fullscreen title="Sessions" theme={theme} hint={<box flexDirection="column" flexShrink={0}>
+  return <box flexDirection="column" flexGrow={1} minHeight={0}><Fullscreen title={<box flexDirection="row" height={1}><text fg={theme.accent} wrapMode="none">{" Koma / Sessions"}</text>{actionError ? <text fg={theme.error} wrapMode="none">{`  ${actionError}`}</text> : null}</box>} theme={theme} hint={<box flexDirection="column" flexShrink={0}>
     {armed ? <Note text={`${pane === "cooking" ? "Stop" : "Delete"} ${target?.name || armed} (${armed})?`} color={theme.warn} theme={theme} /> : null}
-    <box flexDirection="row" flexWrap="wrap"><Action disabled={disabled} label="Switch (tab)" theme={theme} onPress={() => { setPane((current) => current === "cooking" ? "history" : "cooking"); setArmed(null) }} /><Action disabled={disabled} label={armed ? "Confirm (enter)" : "Open (enter)"} theme={theme} onPress={() => {if(armed)remove();else if(pane === "cooking")openCooking();else openHistory()}} /><Action disabled={disabled} label="New session" theme={theme} onPress={() => onOpen(crypto.randomUUID())} /><Action disabled={disabled} label={pane === "cooking" ? "Stop (ctrl+x)" : "Delete (ctrl+x)"} theme={theme} onPress={remove} />{onBack ? <Action disabled={disabled} label="Back (esc)" theme={theme} onPress={onBack} /> : null}</box>
+    <box flexDirection="row" flexWrap="wrap">{armed ? <><Action disabled={disabled} label="Confirm (enter)" theme={theme} onPress={confirmArmed} /><Action disabled={disabled} label="Cancel (esc)" theme={theme} onPress={() => setArmed(null)} /></> : <>{show("switch") ? <Action disabled={disabled} label="Switch (tab)" theme={theme} onPress={() => { setPane((current) => current === "cooking" ? "history" : "cooking"); setArmed(null) }} /> : null}{show("open") ? <Action disabled={disabled} label="Open (enter)" theme={theme} onPress={() => {if(pane === "cooking")openCooking();else openHistory()}} /> : null}{show("new") ? <Action disabled={disabled} label="New session" theme={theme} onPress={() => onOpen(crypto.randomUUID())} /> : null}{show("stop") ? <Action disabled={disabled} label={stopLabel} theme={theme} onPress={remove} /> : null}{show("back") ? <Action disabled={disabled} label="Back (esc)" theme={theme} onPress={onBack!} /> : null}{show("quit") ? <Action disabled={disabled} label="Quit (q)" theme={theme} onPress={onQuit!} /> : null}</>}</box>
   </box>}>
     <box flexDirection="row" flexShrink={0}><Action disabled={disabled} label="Cooking" primary={pane==="cooking"} theme={theme} onPress={()=>{setPane("cooking");setArmed(null)}} /><Action disabled={disabled} label="History" primary={pane==="history"} theme={theme} onPress={()=>{setPane("history");setArmed(null)}} /></box>
     {error ? <Note text={error} color={theme.error} theme={theme} /> : null}
     <box flexDirection="column" flexGrow={1} flexBasis={0} minHeight={0}>
-      {pane === "cooking" ? <Panel key="cooking" title={`cooking · ${live.length}`} mark={0} hot theme={theme}><Lines rows={liveRows} selected={cookingIndex} theme={theme} onPress={(i)=>{if(!disabled){setCookingSel(i);setArmed(null)}}} /></Panel> :
+      {pane === "cooking" ? <Panel key="cooking" title={`cooking · ${live.length}`} mark={0} hot theme={theme}><Lines rows={liveRows} selected={cookingIndex} theme={theme} onPress={(i)=>{if(disabled)return;setArmed(null);if(i===0){onOpen(crypto.randomUUID());return};if(i===cookingIndex){const row=live[i-1];if(row)onOpen(row.session_id);return};setCookingSel(i)}} /></Panel> :
       <Panel key="history" title={`history · ${history.length}`} mark={0} hot theme={theme}>
-        <InputField label="Search sessions" value={query} active={!armed && !disabled} onChange={(value)=>{setQuery(value);setHistorySel(0);setCookingSel(0)}} theme={theme} />
-        <Lines rows={historyRows} selected={historyIndex} theme={theme} onPress={(i)=>{if(!disabled){setHistorySel(i);setArmed(null)}}} />
+        <InputSuspendedContext.Provider value={armed != null}><InputField label="Search sessions" placeholder="Name, folder or id" value={query} active={!disabled} onChange={(value)=>{setQuery(value);setHistorySel(0);setCookingSel(0)}} theme={theme} /></InputSuspendedContext.Provider>
+        {history.length === 0 && query ? <text fg={theme.dim}> No sessions match</text> : <Lines rows={historyRows} selected={historyIndex} theme={theme} onPress={(i)=>{if(disabled)return;setArmed(null);if(i===historyIndex){const row=history[i];if(row)onOpen(row.session_id);return};setHistorySel(i)}} />}
       </Panel>
       }
     </box>

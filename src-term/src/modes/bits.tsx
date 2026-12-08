@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react"
 import type { BoxRenderable, ScrollBoxRenderable, InputRenderable, TextareaRenderable } from "@opentui/core"
 import { useKeyboard, useRenderer } from "@opentui/react"
-import { composerIsAhead } from "../caret.ts"
+import { composerIsAhead, offsetOfChar, type CaretArea } from "../caret.ts"
 import { paletteWindow } from "../palette.ts"
 import { scrollbars, type Theme } from "../theme.ts"
 
@@ -55,6 +55,21 @@ export const OVERLAY_HEIGHT = 10
 /** List rows under the hint, inside that budget. */
 export const OVERLAY_BODY = 7
 
+/** Cut a hint that is wider than its row at the last ` · ` that fits, then mark the cut. */
+export function fitHint(hint: string, inner: number): string {
+  const chars = [...hint]
+  if (chars.length <= inner) return hint
+  let cut = -1
+  let at = hint.indexOf(" · ")
+  while (at >= 0) {
+    if ([...hint.slice(0, at)].length + 2 <= inner) cut = at
+    else break
+    at = hint.indexOf(" · ", at + 1)
+  }
+  if (cut >= 0) return `${hint.slice(0, cut)} …`
+  return inner <= 1 ? "…" : `${chars.slice(0, inner - 1).join("")}…`
+}
+
 export function Overlay({
   title,
   hint,
@@ -69,6 +84,7 @@ export function Overlay({
   /** Mixed-color label drawn in the top-right border. */
   corner?: ReactNode
 }) {
+  const { ref: hintRef, width: hintWidth } = useBodyHeight(1)
   const frame = (
     <box
       border
@@ -84,7 +100,7 @@ export function Overlay({
         {typeof title !== "string" ? title : null}
         {children}
       </box>
-      {typeof hint === "string" ? <text fg={theme.dim}>{` ${hint}`}</text> : hint}
+      {typeof hint === "string" ? <box ref={hintRef} height={1} flexShrink={0} paddingLeft={1}><text fg={theme.dim} wrapMode="none">{fitHint(hint, Math.max(1, hintWidth - 1))}</text></box> : hint}
     </box>
   )
   if (!corner) return frame
@@ -100,11 +116,27 @@ export type Line = { label: string; detail?: string; dim?: boolean; color?: keyo
 
 /** Title stays on the left. Cut it before it reaches the right-hand info. */
 export function fitAside(label: string, aside: string, width: number): string {
-  const room = Math.max(1, width - [...aside].length - (aside ? 1 : 0))
   const chars = [...label]
+  const minimum = Math.min(chars.length, Math.max(8, Math.floor(width * 0.4)))
+  const room = Math.max(1, minimum, width - [...aside].length - (aside ? 1 : 0))
+  if (width < minimum) return chars.length <= width ? label : width <= 1 ? "…" : `${chars.slice(0, width - 1).join("")}…`
   if (chars.length <= room) return label
   if (room <= 1) return "…"
   return `${chars.slice(0, room - 1).join("")}…`
+}
+
+/** Shorten the right-hand info from its tail: drop ` · ` segments, then ellipsize. */
+export function fitAsideText(aside: string, room: number): string {
+  if (room <= 0) return ""
+  let text = aside
+  while ([...text].length > room) {
+    const at = text.lastIndexOf(" · ")
+    if (at <= 0) break
+    text = text.slice(0, at)
+  }
+  const chars = [...text]
+  if (chars.length <= room) return text
+  return room <= 1 ? "…" : `${chars.slice(0, room - 1).join("")}…`
 }
 
 /** Shared on/off glyph for both toggle layouts; focus never changes its state color. */
@@ -155,16 +187,32 @@ export function Lines({
   const full = useContext(FullscreenContext)
   const { ref: boxRef, height: fitted, width } = useBodyHeight(visible ?? Math.max(1, rows.length))
   const indicator = full && rows.length > fitted && fitted > 2
+  const tagged = full && rows.length > fitted && fitted <= 2
   const slots = Math.max(1, fitted - (indicator ? 1 : 0))
   const startRef = useRef(0)
-  const start = selected < 0 ? 0 : paletteWindow(startRef.current, selected, rows.length, slots)
-  startRef.current = start
+  const selectedStart = selected < 0 ? 0 : paletteWindow(startRef.current, selected, rows.length, slots)
+  startRef.current = selectedStart
+  // The wheel scrolls the window only; the selection and onPress stay put.
+  const [wheelState, setWheelState] = useState({ selected, offset: 0 })
+  const wheelOffset = wheelState.selected === selected ? wheelState.offset : 0
+  const maxStart = Math.max(0, rows.length - slots)
+  const start = Math.max(0, Math.min(maxStart, selectedStart + wheelOffset))
+  const latest = useRef({ selected, selectedStart, offset: wheelOffset, maxStart })
+  latest.current = { selected, selectedStart, offset: wheelOffset, maxStart }
+  const onWheel = (event: { scroll?: { direction?: string } }) => {
+    const direction = event.scroll?.direction
+    const step = direction === "down" ? 1 : direction === "up" ? -1 : 0
+    if (!step) return
+    const now = latest.current
+    const next = Math.max(0, Math.min(now.maxStart, now.selectedStart + now.offset + step))
+    setWheelState({ selected: now.selected, offset: next - now.selectedStart })
+  }
   const window = rows.slice(start, start + slots)
-  const showRail = rail && rows.length > slots
+  const showRail = (rail || !full) && rows.length > slots
   const thumb = showRail ? Math.max(1, Math.min(slots, Math.round((slots / rows.length) * slots))) : 0
   const railOffset = showRail ? Math.round((start / Math.max(1, rows.length - slots)) * Math.max(0, slots - thumb)) : 0
   return (
-    <box ref={boxRef} flexDirection="column" flexGrow={1} flexBasis={0} flexShrink={1} minHeight={0} overflow="hidden">
+    <box ref={boxRef} flexDirection="column" flexGrow={1} flexBasis={0} flexShrink={1} minHeight={0} overflow="hidden" onMouseScroll={onWheel}>
       {rows.length === 0 ? <text fg={theme.dim}> Nothing here yet</text> : null}
       {window.map((row, index) => {
         const absolute = start + index
@@ -188,6 +236,7 @@ export function Lines({
           })}
         </box>
       ) : null}
+      {tagged ? <box position="absolute" right={1} bottom={0} height={1} backgroundColor={theme.bg} zIndex={1}><text fg={theme.dim} wrapMode="none">{`${start > 0 && start + slots >= rows.length ? "↑ " : ""}${Math.min(rows.length, start + slots)}/${rows.length}${start + slots < rows.length ? " ↓" : ""}`}</text></box> : null}
       <box position="absolute" left={0} bottom={0} width="100%" height={1} visible={indicator} backgroundColor={theme.bg} zIndex={1}>
         <text fg={theme.dim} wrapMode="none">{` ${start > 0 ? "↑ " : ""}${start + 1}–${Math.min(rows.length, start + slots)} / ${rows.length}${start + slots < rows.length ? " ↓" : ""}`}</text>
       </box>
@@ -215,7 +264,10 @@ function LineRow({
   const detailColor = row.color ? theme[row.color] as string : !full && on ? theme.success : theme.dim
   const marker = on ? full ? "› " : "● " : "  "
   const aside = [row.detail, row.badge?.text].filter(Boolean).join("  ")
-  const content = <><span fg={labelColor}>{row.split ? fitAside(row.label, aside, Math.max(1, width - 4)) : row.label}</span>
+  const inner = Math.max(1, width - 4)
+  const splitLabel = row.split ? fitAside(row.label, aside, inner) : row.label
+  const splitAside = row.split ? fitAsideText(aside, inner - [...splitLabel].length - 1) : aside
+  const content = <><span fg={labelColor}>{splitLabel}</span>
     {row.split ? null : row.badge ? <span fg={theme[row.badge.role]}>{`  ${row.badge.text}`}</span> : null}
     {row.split ? null : row.detail ? <span fg={detailColor}>{`  ${row.detail}`}</span> : null}
   </>
@@ -228,8 +280,8 @@ function LineRow({
         {row.toggleLayout !== "before" ? <box width={5} height={1} flexShrink={0} paddingLeft={1}><Toggle checked={row.toggle} theme={theme} /></box> : null}
       </> : row.split ? <>
         <text width={2} height={1} flexShrink={0} fg={on ? theme.accent : theme.dim}>{marker}</text>
-        <box flexGrow={1} flexBasis={0} minWidth={0} overflow="hidden"><text wrapMode="none" fg={labelColor}>{fitAside(row.label, aside, Math.max(1, width - 4))}</text></box>
-        {aside ? <text height={1} flexShrink={0} wrapMode="none"><span fg={detailColor}>{row.detail ?? ""}</span>{row.detail && row.badge ? <span fg={theme.dim}>{"  "}</span> : null}{row.badge ? <span fg={theme[row.badge.role]}>{row.badge.text}</span> : null}</text> : null}
+        <box flexGrow={1} flexBasis={0} minWidth={0} overflow="hidden"><text wrapMode="none" fg={labelColor}>{splitLabel}</text></box>
+        {splitAside && splitAside !== aside ? <text height={1} flexShrink={0} wrapMode="none" fg={detailColor}>{splitAside}</text> : aside ? <text height={1} flexShrink={0} wrapMode="none"><span fg={detailColor}>{row.detail ?? ""}</span>{row.detail && row.badge ? <span fg={theme.dim}>{"  "}</span> : null}{row.badge ? <span fg={theme[row.badge.role]}>{row.badge.text}</span> : null}</text> : null}
       </> : <text wrapMode="none"><span fg={on ? theme.accent : theme.dim}>{marker}</span>{content}</text>}
     </box>
   )
@@ -237,7 +289,7 @@ function LineRow({
 
 export function Note({ text, theme, color }: { text: string; theme: Theme; color?: string }) {
   if (!text) return null
-  return <text fg={color ?? theme.dim}>{text}</text>
+  return <box paddingLeft={1} paddingRight={1}><text fg={color ?? theme.dim}>{text}</text></box>
 }
 
 export function FieldList({
@@ -255,12 +307,17 @@ export function FieldList({
 }) {
   const full = useContext(FullscreenContext)
   const { ref, height, width } = useBodyHeight(12)
-  const start = paletteWindow(0, selected, rows.length, Math.max(1, Math.floor(height / 3)))
+  const slots = Math.max(1, Math.floor(height / 3))
+  const start = paletteWindow(0, selected, rows.length, slots)
+  const above = start
+  const below = Math.max(0, rows.length - start - slots)
   return (
     <box ref={ref} flexDirection="column" flexGrow={1} flexBasis={0} maxHeight={rows.length * 3} minHeight={0} overflow="hidden">
-      {rows.slice(start, start + Math.max(1, Math.floor(height / 3))).map((row, offset) => row.toggle != null
+      {rows.slice(start, start + slots).map((row, offset) => row.toggle != null
         ? <box key={start + offset} height={3} flexShrink={0} paddingTop={1} paddingBottom={1}><LineRow row={row} on={start + offset === selected} theme={theme} full={full} width={width} onPress={() => onPress(start + offset)} /></box>
         : <InputField key={start + offset} field={row.label} label={row.label} value={row.detail ?? ""} active={start + offset === selected} editing={editing && start + offset === selected} theme={theme} onPress={() => onPress(start + offset)} />)}
+      {above > 0 ? <box position="absolute" right={2} top={0} height={1} backgroundColor={theme.bg} zIndex={2}><text fg={theme.dim} wrapMode="none">{` ↑ ${above} more `}</text></box> : null}
+      {below > 0 ? <box position="absolute" right={2} top={slots * 3 - 1} height={1} backgroundColor={theme.bg} zIndex={2}><text fg={theme.dim} wrapMode="none">{` ↓ ${below} more `}</text></box> : null}
     </box>
   )
 }
@@ -363,7 +420,7 @@ export function InputField({ label, value, placeholder = "Not set", active = fal
 }) {
   const update = useContext(DraftContext)
   const { ref, width } = useBodyHeight(3)
-  if ((onChange || update && field) && editing) return <EditableField key={label} label={label} value={value} placeholder={placeholder} theme={theme} secret={secret} listNavigation={["query", "history_query", "Model", "directory"].includes(field ?? "")} syncExternal={field === "directory"} onChange={onChange ?? ((next) => update!(field!, next))} />
+  if ((onChange || update && field) && editing) return <EditableField key={label} label={label} value={value} placeholder={placeholder} theme={theme} secret={secret} digits={["Max turns", "Max out tokens"].includes(field ?? "")} listNavigation={["query", "history_query", "Model", "directory"].includes(field ?? "")} syncExternal={field === "directory"} onChange={onChange ?? ((next) => update!(field!, next))} />
   const chars = [...value]
   const capacity = Math.max(1, width - 5)
   const shown = editing && chars.length > capacity ? `…${chars.slice(-(capacity - 1)).join("")}` : value
@@ -392,7 +449,7 @@ export function Controls({ actions, theme, send }: { actions: ActionDescriptor[]
   </box>
 }
 
-function EditableField({ label, value, placeholder, secret, theme, onChange, listNavigation, syncExternal = false }: { label: string; value: string; placeholder: string; secret: boolean; theme: Theme; onChange: (value: string) => void; listNavigation: boolean; syncExternal?: boolean }) {
+function EditableField({ label, value, placeholder, secret, theme, onChange, listNavigation, syncExternal = false, digits = false }: { label: string; value: string; placeholder: string; secret: boolean; theme: Theme; onChange: (value: string) => void; listNavigation: boolean; syncExternal?: boolean; digits?: boolean }) {
   const contextDrafts = useContext(NativeDraftContext)
   const localDrafts = useRef(new Map<string, NativeDraft>())
   const drafts = contextDrafts ?? localDrafts.current
@@ -418,7 +475,7 @@ function EditableField({ label, value, placeholder, secret, theme, onChange, lis
     if (node && saved) {
       node.cursorOffset = saved.cursor
       if (saved.selection) node.setSelection(saved.selection.start, saved.selection.end)
-    }
+    } else if (node) node.cursorOffset = offsetOfChar(node as unknown as CaretArea, Infinity)
     nativeMenuInput.current = node
     nativeMenuInput.flush = () => {
       if (!node) return
@@ -448,14 +505,27 @@ function EditableField({ label, value, placeholder, secret, theme, onChange, lis
     if (composerIsAhead(local, value)) return
     lastSent.current = value
     node.setText(value)
-    node.cursorOffset = value.length
-    drafts.set(label, { text: value, cursor: value.length, selection: null })
+    const end = offsetOfChar(node as unknown as CaretArea, Infinity)
+    node.cursorOffset = end
+    drafts.set(label, { text: value, cursor: end, selection: null })
     setLength([...value].length)
   }, [syncExternal, value, label])
   return <box height={3} flexShrink={0} border borderStyle="rounded" borderColor={theme.accent} title={` ${label} `} titleColor={theme.accent} flexDirection="column">
     <box height={1} paddingLeft={1} paddingRight={1}>
-      <input ref={ref} flexGrow={1} focused={!suspended} keyBindings={[{ name: "a", ctrl: true, action: "select-all" }]} value={initial.current} placeholder={placeholder} textColor={secret ? theme.bg : theme.fg} focusedTextColor={secret ? theme.bg : theme.fg} backgroundColor={theme.bg} focusedBackgroundColor={theme.bg} cursorColor={theme.accent} onCursorChange={remember} onInput={(next: string) => { remember(); setLength([...next].length); emit(next) }} />
-      {secret ? <box position="absolute" left={0} top={0}><text fg={theme.fg}>{"•".repeat(Math.min(60, length))}</text></box> : null}
+      <input ref={ref} flexGrow={1} focused={!suspended} keyBindings={[{ name: "a", ctrl: true, action: "select-all" }]} value={initial.current} placeholder={placeholder} textColor={secret ? theme.bg : theme.fg} focusedTextColor={secret ? theme.bg : theme.fg} backgroundColor={theme.bg} focusedBackgroundColor={theme.bg} cursorColor={theme.accent} onCursorChange={remember} onInput={(next: string) => {
+        if (digits && /\D/.test(next)) {
+          const node = ref.current
+          const filtered = next.replace(/\D/g, "")
+          if (node) {
+            const before = node.cursorOffset
+            node.setText(filtered)
+            node.cursorOffset = Math.min(filtered.length, next.slice(0, before).replace(/\D/g, "").length)
+          }
+          next = filtered
+        }
+        remember(); setLength([...next].length); emit(next)
+      }} />
+      {secret ? <box position="absolute" left={1} top={0}><text fg={theme.fg}>{"•".repeat(Math.min(60, length))}</text></box> : null}
     </box>
   </box>
 }
@@ -497,11 +567,15 @@ export function SolidScrollBar({ source, theme }: { source: { current: ScrollBox
 export function Document({ children, target, theme }: { children: ReactNode; target?: string; theme?: Theme }) {
   const ref = useRef<ScrollBoxRenderable | null>(null)
   useKeyboard((key) => {
-    if (key.eventType === "release" || nativeMenuInput.current) return
+    if (key.eventType === "release") return
+    const native = nativeMenuInput.current
+    if (!native || !nativeMenuInput.multiline) {
+      if (key.name === "pageup") ref.current?.scrollBy(-1, "viewport")
+      if (key.name === "pagedown") ref.current?.scrollBy(1, "viewport")
+    }
+    if (native) return
     if (!target && key.name === "up") ref.current?.scrollBy(-1)
     if (!target && key.name === "down") ref.current?.scrollBy(1)
-    if (key.name === "pageup") ref.current?.scrollBy(-1, "viewport")
-    if (key.name === "pagedown") ref.current?.scrollBy(1, "viewport")
     if (!target && key.name === "home") ref.current?.scrollTo(0)
     if (!target && key.name === "end") ref.current?.scrollTo(ref.current.scrollHeight)
   })

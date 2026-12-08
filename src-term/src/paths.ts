@@ -139,24 +139,25 @@ export async function listSessions(): Promise<SessionsFile> {
   }
 }
 
-export async function killSession(sessionId: string): Promise<void> {
-  const proc = Bun.spawn([komaBin(), "daemon", "kill", "--session", sessionId], {
+/** Run `koma daemon <verb> --session <id>`; a non-zero exit rejects with stderr so the hub can show it. */
+async function runDaemonCommand(verb: "kill" | "delete", sessionId: string): Promise<void> {
+  const proc = Bun.spawn([komaBin(), "daemon", verb, "--session", sessionId], {
     stdout: "ignore",
     stderr: "pipe",
     stdin: "ignore",
     env: childEnv(),
   })
-  await proc.exited
+  const err = new Response(proc.stderr).text()
+  const code = await proc.exited
+  if (code !== 0) throw new Error(`koma daemon ${verb} failed: ${(await err).trim() || `exit ${code}`}`)
+}
+
+export async function killSession(sessionId: string): Promise<void> {
+  await runDaemonCommand("kill", sessionId)
 }
 
 export async function deleteSession(sessionId: string): Promise<void> {
-  const proc = Bun.spawn([komaBin(), "daemon", "delete", "--session", sessionId], {
-    stdout: "ignore",
-    stderr: "pipe",
-    stdin: "ignore",
-    env: childEnv(),
-  })
-  await proc.exited
+  await runDaemonCommand("delete", sessionId)
 }
 
 /** Sessions whose socket must not be filled by a coding daemon. */
