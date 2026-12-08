@@ -54,7 +54,7 @@ fn config(dir: &Path, max_sessions: usize, slots: &Path) -> RegistryConfig {
         format!("#!/bin/sh\nexec python3 {TESTDATA}/fake_claude.py \"$@\"\n"),
     )
     .unwrap();
-    #[cfg(unix)]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -277,7 +277,7 @@ async fn text_round_streams_tokens_usage_and_done() {
     assert!(frame.contains("<koma-mode>\nMODE: build"));
     assert!(frame.ends_with("hi"));
     // Config files are private.
-    #[cfg(unix)]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         use std::os::unix::fs::PermissionsExt;
         let sock = std::fs::read_dir(h.dir.join("run")).unwrap().flatten().find(|e| {

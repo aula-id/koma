@@ -50,20 +50,20 @@ pub fn main() -> anyhow::Result<()> {
         anyhow::bail!("usage: koma plan-mcp --sock <path>");
     };
     let token = std::env::var(TOKEN_ENV).unwrap_or_default();
-    #[cfg(unix)]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         run(&sock, &token, std::io::stdin(), std::io::stdout().lock())
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = (sock, token);
-        anyhow::bail!("{}", super::WINDOWS_UNSUPPORTED)
+        anyhow::bail!("{}", super::UNSUPPORTED_OS)
     }
 }
 
 /// Connect, hand-shake, and relay `input` → socket and socket → `output` until
 /// the socket closes (the daemon side ends the session) or `input` ends.
-#[cfg(unix)]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn run<I, O>(sock: &std::path::Path, token: &str, input: I, output: O) -> anyhow::Result<()>
 where
     I: std::io::Read + Send + 'static,

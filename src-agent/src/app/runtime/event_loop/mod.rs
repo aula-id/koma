@@ -4,7 +4,7 @@ pub(super) mod daemon;
 mod drains;
 mod global;
 mod sessions;
-#[cfg(all(test, unix))]
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod plan_loop_tests;
 
 use std::sync::Arc;

@@ -30,7 +30,7 @@ pub(crate) fn fake_config(dir: &Path) -> RegistryConfig {
         format!("#!/bin/sh\nexec python3 {TESTDATA}/fake_claude.py \"$@\"\n"),
     )
     .expect("write fake claude wrapper");
-    #[cfg(unix)]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755))

@@ -69,18 +69,24 @@ pub enum OAuthPick {
     /// Open the paste-token screen for that provider.
     Paste(OAuthProvider),
     /// "ClaudeAI (Plan)": run the claude CLI detect, then ensure the keyless
-    /// provider conn (`Action::ClaudeSubConnect`). Not an OAuth provider.
+    /// provider conn (`Action::ClaudeSubConnect`). Not an OAuth provider. No row
+    /// carries it off macOS and Linux.
+    #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
     ClaudeSub,
 }
 
 /// The ONE provider-picker table: row label + Enter action, in navigation order.
 /// Shared by the `/settings` OAuth picker, the onboarding wizard, both key
 /// handlers and the snapshot (`OAuthFlowSnapshot.options`), so indices can't drift.
-pub const OAUTH_PICKS: [(&str, OAuthPick); 9] = [
+///
+/// The "ClaudeAI (Plan)" row exists on macOS and Linux only
+/// ([`crate::service::claude_sub::SUPPORTED`]).
+pub const OAUTH_PICKS: [(&str, OAuthPick); 8 + crate::service::claude_sub::SUPPORTED as usize] = [
     ("Codex", OAuthPick::Start(OAuthProvider::Codex)),
     ("Kilo Code", OAuthPick::Start(OAuthProvider::Kilocode)),
     ("koma.run", OAuthPick::Start(OAuthProvider::KomaRun)),
     ("xAI", OAuthPick::Start(OAuthProvider::Xai)),
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     (crate::service::claude_sub::PICKER_LABEL, OAuthPick::ClaudeSub),
     (
         crate::service::claude_sub::CREDIT_LABEL,
@@ -132,6 +138,16 @@ mod picks_tests {
     use super::*;
 
     #[test]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    fn table_has_no_plan_row_off_macos_and_linux() {
+        assert!(OAUTH_PICKS.iter().all(|(_, p)| *p != OAuthPick::ClaudeSub));
+        assert!(OAUTH_OPTIONS.iter().all(|l| !l.starts_with("ClaudeAI (Plan)")));
+        let credit = OAUTH_OPTIONS.iter().position(|l| *l == "ClaudeAI (Credit)").unwrap();
+        assert_eq!(OAUTH_OPTIONS[credit - 1], "xAI");
+    }
+
+    #[test]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn table_lists_plan_before_credit_and_labels_match() {
         assert_eq!(OAUTH_OPTIONS.len(), OAUTH_PICKS.len());
         let plan = OAUTH_OPTIONS

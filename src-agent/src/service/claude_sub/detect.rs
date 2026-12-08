@@ -132,7 +132,7 @@ impl std::fmt::Display for DetectError {
                 f,
                 "The claude CLI is set up for {provider}, not your claude.ai plan. Run \"claude auth login\"."
             ),
-            DetectError::Unsupported => write!(f, "{}", super::WINDOWS_UNSUPPORTED),
+            DetectError::Unsupported => write!(f, "{}", super::UNSUPPORTED_OS),
             DetectError::Failed(why) => write!(f, "Could not run the claude CLI: {why}"),
         }
     }
@@ -181,11 +181,7 @@ pub fn locate_with(
 }
 
 fn bin_names() -> &'static [&'static str] {
-    if cfg!(windows) {
-        &["claude.exe", "claude.cmd"]
-    } else {
-        &["claude"]
-    }
+    &["claude"]
 }
 
 fn is_executable(p: &Path) -> bool {
@@ -195,12 +191,12 @@ fn is_executable(p: &Path) -> bool {
     if !meta.is_file() {
         return false;
     }
-    #[cfg(unix)]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         use std::os::unix::fs::PermissionsExt;
         meta.permissions().mode() & 0o111 != 0
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         true
     }
@@ -266,7 +262,7 @@ pub fn redact_emails(text: &str) -> String {
 
 /// Run the full detect flow against the located binary.
 pub async fn detect() -> Result<Detected, DetectError> {
-    if cfg!(windows) {
+    if !crate::service::claude_sub::SUPPORTED {
         return Err(DetectError::Unsupported);
     }
     let bin = locate_binary().ok_or(DetectError::NotFound)?;

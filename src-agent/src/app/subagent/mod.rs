@@ -33,7 +33,7 @@ pub mod event;
 pub mod spawn;
 #[cfg(test)]
 mod tool_deny_tests;
-#[cfg(all(test, unix))]
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod claude_sub_tests;
 pub(crate) mod usage_math;
 #[cfg(test)]

@@ -202,7 +202,7 @@ pub fn spawn(bin: &Path, argv: &[OsString], cwd: &Path) -> std::io::Result<tokio
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    #[cfg(unix)]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     cmd.process_group(0);
     super::env::apply_child_env(&mut cmd);
     cmd.spawn()
@@ -210,7 +210,7 @@ pub fn spawn(bin: &Path, argv: &[OsString], cwd: &Path) -> std::io::Result<tokio
 
 /// SIGKILL the whole process group `pgid` (the claude child, its MCP shim and
 /// anything else it started). Safe to call more than once.
-#[cfg(unix)]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn kill_group(pgid: u32) {
     let pgid = pgid as libc::pid_t;
     if pgid <= 1 {
@@ -222,5 +222,5 @@ pub fn kill_group(pgid: u32) {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn kill_group(_pgid: u32) {}

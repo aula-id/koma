@@ -134,7 +134,7 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     {
         let mut opts = std::fs::OpenOptions::new();
         opts.write(true).create(true).truncate(true);
-        #[cfg(unix)]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
             use std::os::unix::fs::OpenOptionsExt;
             opts.mode(0o600);

@@ -101,12 +101,16 @@ fn main() -> anyhow::Result<()> {
     }
     // `koma plan-mcp --sock <path>`: the stdio MCP shim the claude CLI starts for
     // "ClaudeAI (Plan)". Hidden plumbing; skips every app init and only relays bytes.
-    if std::env::args().nth(1).as_deref() == Some(service::claude_sub::shim::SUBCOMMAND) {
+    if service::claude_sub::SUPPORTED
+        && std::env::args().nth(1).as_deref() == Some(service::claude_sub::shim::SUBCOMMAND)
+    {
         return service::claude_sub::shim::main();
     }
     // `koma plan-overage [status|allow|stop|clear]`: the overage hard stop's way
     // out (lift a block, or opt in to continue on extra usage).
-    if std::env::args().nth(1).as_deref() == Some(service::claude_sub::OVERAGE_SUBCOMMAND) {
+    if service::claude_sub::SUPPORTED
+        && std::env::args().nth(1).as_deref() == Some(service::claude_sub::OVERAGE_SUBCOMMAND)
+    {
         let rest: Vec<String> = std::env::args().skip(2).collect();
         return service::claude_sub::limits::cli(&rest);
     }

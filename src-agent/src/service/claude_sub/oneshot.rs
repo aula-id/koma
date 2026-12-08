@@ -129,8 +129,8 @@ impl Drop for AbortOnDrop {
 /// Run one one-shot call. Errors are user-facing strings (the same messages as
 /// the session transport).
 pub async fn run(req: OneshotReq) -> Result<OneshotOut, String> {
-    if cfg!(windows) {
-        return Err(super::WINDOWS_UNSUPPORTED.to_string());
+    if !crate::service::claude_sub::SUPPORTED {
+        return Err(super::UNSUPPORTED_OS.to_string());
     }
     let Some(reg) = super::registry_for(ONESHOT_SCOPE) else {
         return Err("ClaudeAI (Plan) could not start its process registry.".into());

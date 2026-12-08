@@ -207,11 +207,15 @@ mod picker_tests {
     #[test]
     fn plan_and_credit_rows_dispatch_their_own_actions() {
         let mut s = OnboardProviderState::new();
-        s.oauth_flow = OAuthFlowState::Pick(row("ClaudeAI (Plan)"));
-        assert!(matches!(
-            handle_login(&mut s, key(KeyCode::Enter)),
-            Action::ClaudeSubConnect
-        ));
+        // The Plan row exists on macOS and Linux only.
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            s.oauth_flow = OAuthFlowState::Pick(row("ClaudeAI (Plan)"));
+            assert!(matches!(
+                handle_login(&mut s, key(KeyCode::Enter)),
+                Action::ClaudeSubConnect
+            ));
+        }
         s.oauth_flow = OAuthFlowState::Pick(row("ClaudeAI (Credit)"));
         assert!(matches!(
             handle_login(&mut s, key(KeyCode::Enter)),

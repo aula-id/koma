@@ -100,7 +100,7 @@ fn scratch(name: &str) -> PathBuf {
 
 use std::path::PathBuf;
 
-#[cfg(unix)]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn fake_claude(dir: &std::path::Path, version: &str, auth_json: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let bin = dir.join("claude");
@@ -118,7 +118,7 @@ fn fake_claude(dir: &std::path::Path, version: &str, auth_json: &str) -> PathBuf
     bin
 }
 
-#[cfg(unix)]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn locate_prefers_override_then_path_then_home() {
     let dir = scratch("locate");
@@ -153,7 +153,7 @@ fn locate_prefers_override_then_path_then_home() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-#[cfg(unix)]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[tokio::test]
 async fn detect_with_fake_cli_covers_each_outcome() {
     const OK: &str = r#"{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","subscriptionType":"max","email":"decoy@example.invalid","orgId":"org-decoy"}"#;
@@ -391,6 +391,7 @@ fn legacy_claude_oauth_conn_displays_as_credit() {
 }
 
 #[test]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn gui_provider_list_has_plan_before_credit() {
     let rows = crate::service::oauth::registry::oauth_providers();
     let plan = rows.iter().position(|(id, _, _)| *id == WIRE_ID).unwrap();

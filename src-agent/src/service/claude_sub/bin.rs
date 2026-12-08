@@ -43,7 +43,7 @@ impl BinCache {
     /// Resolve the binary: `over` (tests / registry config) or the normal lookup,
     /// then the full detect (version + signed-in plan), cached for [`TTL`].
     pub async fn resolve(&self, over: Option<&PathBuf>) -> Result<BinInfo, DetectError> {
-        if cfg!(windows) {
+        if !crate::service::claude_sub::SUPPORTED {
             return Err(DetectError::Unsupported);
         }
         if let Ok(slot) = self.slot.lock() {

@@ -1021,7 +1021,7 @@ fn check_claude_plan() -> CheckResult {
 
     let mut outcome = None;
     let mut timed_out = false;
-    if configured && !cfg!(windows) {
+    if configured && crate::service::claude_sub::SUPPORTED {
         if let Some(bin) = bin.clone() {
             let (tx, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
@@ -1095,8 +1095,8 @@ fn plan_report(p: PlanProbe) -> CheckResult {
 
     let (status, headline) = match (&p.bin, &p.outcome, p.timed_out) {
         (_, Some(Err(DetectError::Unsupported)), _) => {
-            details.push(claude_sub::WINDOWS_UNSUPPORTED.to_string());
-            (bad, format!("ClaudeAI (Plan) (not yet supported on this OS{mains})"))
+            details.push(claude_sub::UNSUPPORTED_OS.to_string());
+            (bad, format!("ClaudeAI (Plan) (macOS and Linux only{mains})"))
         }
         (None, _, _) => {
             details.push(DetectError::NotFound.to_string());
@@ -1189,7 +1189,7 @@ fn clean_token(s: &str) -> String {
 /// and one-shots alike), from one `ps` snapshot. `None` on Windows or when `ps`
 /// cannot run.
 fn live_claude_children() -> Option<usize> {
-    if cfg!(windows) {
+    if !crate::service::claude_sub::SUPPORTED {
         return Some(0);
     }
     let out = std::process::Command::new("ps")

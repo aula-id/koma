@@ -24,6 +24,10 @@
 //! [`ENDPOINT`]), like koma-free. It is never an OAuth connection, so the OAuth
 //! refresh daemon and the Credit path's code stay out of it.
 
+// Off macOS and Linux every entry point refuses (see `SUPPORTED`), so the
+// transport is compiled but unused there.
+#![cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
+
 pub mod bin;
 pub mod detect;
 pub mod env;
@@ -103,8 +107,13 @@ pub const IDLE_KILL_SECS: u64 = 600;
 pub const NO_CTX_ERROR: &str = "ClaudeAI (Plan) runs only in koma chat sessions and sub-agents. \
 Pick another model for this role or room.";
 
-/// Error for Windows, where the transport is compiled but gated off.
-pub const WINDOWS_UNSUPPORTED: &str = "ClaudeAI (Plan) is not yet supported on Windows.";
+/// "ClaudeAI (Plan)" runs on macOS and Linux only. Elsewhere (Windows) the picker
+/// has no Plan row, a Plan conn from a synced config is not usable, and every
+/// entry point refuses with [`UNSUPPORTED_OS`].
+pub const SUPPORTED: bool = cfg!(any(target_os = "macos", target_os = "linux"));
+
+/// Error on an OS where Plan is gated off (see [`SUPPORTED`]).
+pub const UNSUPPORTED_OS: &str = "ClaudeAI (Plan) is available only on macOS and Linux.";
 
 /// Whether this route/conn is the Plan transport.
 pub fn is_plan(api_type: ApiType) -> bool {
@@ -403,8 +412,8 @@ impl OpenRouterClient {
             ));
             return Ok(());
         }
-        if cfg!(windows) {
-            let _ = tx.send(StreamEvent::Error(WINDOWS_UNSUPPORTED.to_string()));
+        if !crate::service::claude_sub::SUPPORTED {
+            let _ = tx.send(StreamEvent::Error(UNSUPPORTED_OS.to_string()));
             return Ok(());
         }
         let Some(reg) = registry_for(&ctx.scope) else {
@@ -603,11 +612,11 @@ pub const OVERAGE_SUBCOMMAND: &str = "plan-overage";
 
 #[cfg(test)]
 mod tests;
-#[cfg(all(test, unix))]
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod transport_tests;
 #[cfg(test)]
 mod mcp_tests;
-#[cfg(all(test, unix))]
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 pub(crate) mod test_support;
-#[cfg(all(test, unix))]
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod oneshot_tests;

@@ -106,7 +106,7 @@ pub struct SlotGuard {
 /// Try to take one of `max` slot locks under `dir`.
 pub fn try_slot(dir: &Path, max: usize) -> Option<SlotGuard> {
     let _ = std::fs::create_dir_all(dir);
-    #[cfg(unix)]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         use std::os::fd::AsRawFd;
         use std::os::unix::fs::OpenOptionsExt;
@@ -129,7 +129,7 @@ pub fn try_slot(dir: &Path, max: usize) -> Option<SlotGuard> {
         }
         None
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = max;
         None
@@ -924,7 +924,7 @@ impl Registry {
 }
 
 /// Bind the 0600 Plan socket and spawn its accept loop (on the current runtime).
-#[cfg(unix)]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn bind_and_serve(
     path: PathBuf,
     tokens: Arc<Mutex<HashMap<String, Weak<Bridge>>>>,
@@ -960,7 +960,7 @@ fn bind_and_serve(
 /// Remove sockets, mcp configs (dead tokens) and temp prompts left by daemons
 /// that are gone. Names carry the owning pid: `plan-mcp-<pid>[-<seq>].*`,
 /// `claude-sub-<pid>-<seq>.md`.
-#[cfg(unix)]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn sweep_stale(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     let me = std::process::id();
@@ -980,16 +980,16 @@ fn sweep_stale(dir: &Path) {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn bind_and_serve(
     _path: PathBuf,
     _tokens: Arc<Mutex<HashMap<String, Weak<Bridge>>>>,
     _stop: Arc<tokio::sync::Notify>,
 ) -> Result<(), String> {
-    Err(super::WINDOWS_UNSUPPORTED.to_string())
+    Err(super::UNSUPPORTED_OS.to_string())
 }
 
-#[cfg(unix)]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 async fn handle_conn(
     stream: tokio::net::UnixStream,
     tokens: Arc<Mutex<HashMap<String, Weak<Bridge>>>>,

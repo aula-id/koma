@@ -163,14 +163,17 @@ pub fn oauth_providers() -> Vec<(&'static str, &'static str, &'static str)> {
         .iter()
         .position(|(id, _, _)| *id == OAuthProvider::ClaudeAI.wire_id())
         .unwrap_or(providers.len());
-    providers.insert(
-        credit,
-        (
-            crate::service::claude_sub::WIRE_ID,
-            crate::service::claude_sub::PICKER_LABEL,
-            "detect",
-        ),
-    );
+    // macOS and Linux only (`claude_sub::SUPPORTED`).
+    if crate::service::claude_sub::SUPPORTED {
+        providers.insert(
+            credit,
+            (
+                crate::service::claude_sub::WIRE_ID,
+                crate::service::claude_sub::PICKER_LABEL,
+                "detect",
+            ),
+        );
+    }
     providers.push(("codex_paste", "Codex paste", "paste"));
     providers.push(("commandcode_paste", "Command Code paste", "paste"));
     providers

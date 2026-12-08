@@ -993,7 +993,7 @@ fn hello_checks_protocol_and_token() {
     );
 }
 
-#[cfg(unix)]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn shim_relays_after_handshake_and_exits_on_close() {
     use std::io::{BufRead, BufReader, Write};
@@ -1024,7 +1024,7 @@ fn shim_relays_after_handshake_and_exits_on_close() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-#[cfg(unix)]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn shim_reports_a_refused_token() {
     use std::io::{BufRead, BufReader, Write};
@@ -1063,7 +1063,7 @@ impl std::io::Write for SharedBuf {
 
 // ─── Machine slots ───────────────────────────────────────────────────────────
 
-#[cfg(unix)]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn machine_slots_cap_and_release() {
     let dir = std::env::temp_dir().join(format!("koma-cs-slots-{}", rand::random::<u32>()));

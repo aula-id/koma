@@ -1179,6 +1179,16 @@ fn plan_config(model: &str) -> AppConfig {
 }
 
 #[test]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn plan_route_is_never_usable_off_macos_and_linux() {
+    let config = plan_config("sonnet");
+    let r = resolve_role(&config, &Settings::default(), ModelRole::Main).expect("resolves");
+    assert_eq!(r.api_type, ApiType::ClaudeSub);
+    assert!(!r.is_usable());
+}
+
+#[test]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn plan_route_is_keyless_and_usable() {
     let config = plan_config("sonnet");
     let settings = Settings {
@@ -1200,6 +1210,7 @@ fn plan_route_is_keyless_and_usable() {
 }
 
 #[test]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn plan_main_is_never_downgraded_to_koma_free() {
     let config = plan_config("opus");
     let settings = Settings::default();
@@ -1212,6 +1223,7 @@ fn plan_main_is_never_downgraded_to_koma_free() {
 }
 
 #[test]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn plan_route_has_no_credit_or_oauth_alternative() {
     // A Plan turn resolves to exactly one route: nothing in the config points a
     // fallback at the Credit (claude.ai OAuth) path or koma/apple.
@@ -1227,6 +1239,7 @@ fn plan_route_has_no_credit_or_oauth_alternative() {
 }
 
 #[test]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn background_roles_never_resolve_to_plan() {
     // Review #14: awareness, the SDLC historian and skill re-rank fall back to Main;
     // on a Plan Main they are skipped, never re-routed to a claude CLI one-shot.

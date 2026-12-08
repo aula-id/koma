@@ -96,11 +96,13 @@ impl Resolved {
     /// reaches Chat instead of being re-onboarded.
     ///
     /// A [`ApiType::ClaudeSub`] ("ClaudeAI (Plan)") route is keyless too: the user's
-    /// own claude CLI owns its login, so it is usable with an empty key. Without this,
+    /// own claude CLI owns its login, so it is usable with an empty key (on macOS and
+    /// Linux only: elsewhere a Plan conn from a synced config is never usable). Without this,
     /// `main_fallback_reason` would silently downgrade a Plan Main to koma-free.
     pub fn is_usable(&self) -> bool {
         !self.api_key.trim().is_empty()
-            || matches!(self.api_type, ApiType::KomaFree | ApiType::ClaudeSub)
+            || self.api_type == ApiType::KomaFree
+            || (self.api_type == ApiType::ClaudeSub && crate::service::claude_sub::SUPPORTED)
     }
 }
 

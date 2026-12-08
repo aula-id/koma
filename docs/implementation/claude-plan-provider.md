@@ -151,7 +151,11 @@ Each child inherits the daemon's environment with these changes:
   This is the one other Plan one-shot besides the Safeguard/TAC classifier:
   koma owns compaction (the child's own auto-compact is off), so it must be
   able to summarise a Plan session.
-- **Windows** builds compile the provider but report "not yet supported".
+- **macOS and Linux only** (`claude_sub::SUPPORTED`). On other OSes (Windows) the
+  picker and the web GUI list have no "ClaudeAI (Plan)" row, a Plan conn from a
+  synced config is never usable (Main falls back as for any unusable route), the
+  hidden `plan-mcp` / `plan-overage` commands are not dispatched, and every entry
+  point refuses with "ClaudeAI (Plan) is available only on macOS and Linux."
 
 ## Limits and overage
 
