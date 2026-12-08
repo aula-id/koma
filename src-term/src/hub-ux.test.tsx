@@ -1,6 +1,7 @@
 import { expect, spyOn, test } from "bun:test"
 import { act } from "react"
 import { testRender } from "@opentui/react/test-utils"
+import { rgbToHex } from "@opentui/core"
 import { Hub } from "./hub.tsx"
 import { QuitScreen, hubQuitStep } from "./quit.tsx"
 import { nativeMenuInput } from "./modes/bits.tsx"
@@ -101,7 +102,7 @@ test("hub exit dialog keeps at least four list rows at 80x18", async () => {
   try {
     await settle()
     const frame = view.captureCharFrame()
-    expect(frame).toContain("Close (enter)")
+    expect(frame).toContain("Close (c)")
     expect(frame).toContain("Cancel (esc)")
     expect(frame).not.toContain("Quit (k)")
     expect(frame).not.toContain("Detach (d)")
@@ -111,6 +112,14 @@ test("hub exit dialog keeps at least four list rows at 80x18", async () => {
     const lines = frame.split("\n")
     const top = lines.findIndex((l) => l.includes("Confirm exit")), bottom = lines.findIndex((l, i) => i > top && l.includes("╰"))
     expect(bottom - top + 1).toBeLessThanOrEqual(7)
+    // The modal owns focus: its frame is accent, the list panel behind it goes dim.
+    const theme = themeFor("dark")
+    const spanLines = view.captureSpans().lines
+    const colorAt = (y: number, ch: string) => { const span = spanLines[y]!.spans.find((s) => s.text.includes(ch)); return span ? rgbToHex(span.fg).toLowerCase() : "" }
+    expect(colorAt(top, "Confirm exit")).toBe(theme.accent)
+    expect(colorAt(top, "╭")).toBe(theme.accent)
+    const panel = lines.findIndex((l) => l.includes("Cooking ·"))
+    expect(colorAt(panel, "╭")).toBe(theme.dim)
   } finally { await act(async () => { await view.dispose() }); list.mockRestore() }
 })
 
@@ -167,7 +176,9 @@ test("hub exit dialog shows the key hint", async () => {
   try {
     await settle()
     const frame = view.captureCharFrame()
-    expect(frame).toContain("Enter select")
+    expect(frame).toContain("Move (←/→)")
+    expect(frame).not.toContain("Switch (tab)")
+    expect(frame).not.toContain("Tab switch")
     const lines = frame.split("\n")
     const top = lines.findIndex((l) => l.includes("Confirm exit")), bottom = lines.findIndex((l, i) => i > top && l.includes("╰"))
     expect(bottom - top + 1).toBeLessThanOrEqual(7)
@@ -202,8 +213,7 @@ const padded = (node: React.ReactNode) => <box flexGrow={1} flexDirection="colum
 
 test("padded 80x18 with Back and Quit: footer is one row and the list keeps four rows", async () => {
   const list = spyOn(paths, "listSessions").mockResolvedValue({ live: live(9), history })
-  const overlay = <QuitScreen scope="hub" state={{ working: 0, total: 9, selected: 0 }} theme={themeFor("dark")} exiting={null} onPick={() => {}} />
-  const { view, settle } = await mount(padded(<Hub theme={themeFor("dark")} onOpen={() => {}} onQuit={() => {}} onBack={() => {}} overlay={overlay} />), 80, 18)
+  const { view, settle } = await mount(padded(<Hub theme={themeFor("dark")} onOpen={() => {}} onQuit={() => {}} onBack={() => {}} />), 80, 18)
   try {
     await settle()
     const lines = view.captureCharFrame().split("\n")
@@ -221,7 +231,9 @@ test("padded 50 columns: footer drops segments instead of wrapping", async () =>
   try {
     await settle()
     const lines = view.captureCharFrame().split("\n")
-    const foot = lines.findIndex((l) => l.includes("Switch (tab)"))
+    // The new-session row is selected (no Open); Switch drops first, so Back anchors the footer row.
+    const foot = lines.findIndex((l) => l.includes("Back (esc)"))
+    expect(foot).toBeGreaterThan(0)
     expect(lines[foot]).toContain("Back (esc)")
     for (const word of ["Quit (q)", "Stop (ctrl+x)", "Open (enter)", "New session"]) {
       const at = lines.findIndex((l) => l.includes(word) && !/^\s*[+›]/.test(l.trim()) )
@@ -322,5 +334,28 @@ test("History shows its own placeholder and a no-match line", async () => {
     const frame = view.captureCharFrame()
     expect(frame).toContain("No sessions match")
     expect(frame).not.toContain("Nothing here yet")
+  } finally { await act(async () => { await view.dispose() }); list.mockRestore() }
+})
+
+test("ctrl+n opens a new session; the stop prompt shows the short id on the footer row", async () => {
+  const opened: string[] = []
+  const list = spyOn(paths, "listSessions").mockResolvedValue({ live: live(3), history })
+  const { view, settle } = await mount(padded(<Hub theme={themeFor("dark")} onOpen={(id) => opened.push(id)} onQuit={() => {}} onBack={() => {}} />), 100, 20)
+  try {
+    await settle()
+    let frame = view.captureCharFrame()
+    expect(frame).toContain("New session (ctrl+n)")
+    expect(frame).not.toContain("Stop (ctrl+x)")
+    expect(frame).not.toContain("Open (enter)")
+    expect(frame).toContain("Cooking · 3")
+    await act(async () => { view.mockInput.pressKey("n", { ctrl: true }) }); await settle()
+    expect(opened.length).toBe(1)
+    await act(async () => { view.mockInput.pressArrow("down") }); await settle()
+    expect(view.captureCharFrame()).toContain("Stop (ctrl+x)")
+    await act(async () => { view.mockInput.pressKey("x", { ctrl: true }) }); await settle()
+    frame = view.captureCharFrame()
+    const line = frame.split("\n").find((l) => l.includes("Confirm (enter)"))!
+    expect(line).toMatch(/Stop .*\([0-9a-z-]{1,8}\)\?/)
+    expect(line).toContain("Cancel (esc)")
   } finally { await act(async () => { await view.dispose() }); list.mockRestore() }
 })

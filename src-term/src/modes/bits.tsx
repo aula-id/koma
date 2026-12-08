@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useRef, useState, type ReactNode 
 import type { BoxRenderable, ScrollBoxRenderable, InputRenderable, TextareaRenderable } from "@opentui/core"
 import { useKeyboard, useRenderer } from "@opentui/react"
 import { composerIsAhead, offsetOfChar, type CaretArea } from "../caret.ts"
-import { paletteWindow } from "../palette.ts"
+import { labelColumn, padLabel, paletteWindow } from "../palette.ts"
 import { scrollbars, type Theme } from "../theme.ts"
 
 const FLUSH_CONTENT = { paddingLeft: 0, paddingRight: 0 } as const
@@ -16,6 +16,9 @@ export const DraftContext = createContext<((field: string, value: string) => voi
 export const nativeMenuInput: { current: TextareaRenderable | null; multiline: boolean; listNavigation: boolean; flush?: () => void } = { current: null, multiline: false, listNavigation: false }
 
 const FullscreenContext = createContext(false)
+
+/** True inside the fullscreen surface, where focus is a panel bar with accent text. */
+export function useFullscreen() { return useContext(FullscreenContext) }
 
 export function Fullscreen({
   title,
@@ -89,12 +92,12 @@ export function Overlay({
     <box
       border
       borderStyle="rounded"
-      borderColor={theme.dim}
+      borderColor={theme.accent}
       flexDirection="column"
       height={OVERLAY_HEIGHT}
       flexShrink={0}
       title={typeof title === "string" ? ` ${title} ` : undefined}
-      titleColor={theme.dim}
+      titleColor={theme.accent}
     >
       <box flexGrow={1} flexDirection="column">
         {typeof title !== "string" ? title : null}
@@ -112,7 +115,7 @@ export function Overlay({
   )
 }
 
-export type Line = { label: string; detail?: string; dim?: boolean; color?: keyof Theme; badge?: { text: string; role: "success" | "warn" | "error" | "info" | "dim" }; toggle?: boolean; toggleLayout?: "before" | "right"; split?: boolean }
+export type Line = { label: string; detail?: string; dim?: boolean; color?: keyof Theme; badge?: { text: string; role: "success" | "warn" | "error" | "info" | "dim" }; toggle?: boolean; radio?: boolean; toggleLayout?: "before" | "right" | "detail"; split?: boolean; /** Pad labels to one shared column and cut details with an ellipsis. */ aligned?: boolean }
 
 /** Title stays on the left. Cut it before it reaches the right-hand info. */
 export function fitAside(label: string, aside: string, width: number): string {
@@ -208,6 +211,7 @@ export function Lines({
     setWheelState({ selected: now.selected, offset: next - now.selectedStart })
   }
   const window = rows.slice(start, start + slots)
+  const column = rows[0]?.aligned ? labelColumn(rows.map((row) => row.label), Math.max(1, width - 4)) : 0
   const showRail = (rail || !full) && rows.length > slots
   const thumb = showRail ? Math.max(1, Math.min(slots, Math.round((slots / rows.length) * slots))) : 0
   const railOffset = showRail ? Math.round((start / Math.max(1, rows.length - slots)) * Math.max(0, slots - thumb)) : 0
@@ -224,6 +228,7 @@ export function Lines({
             theme={theme}
             full={full}
             width={width}
+            column={column}
             onPress={() => onPress(absolute)}
           />
         )
@@ -251,6 +256,7 @@ function LineRow({
   onPress,
   full,
   width,
+  column = 0,
 }: {
   row: Line
   on: boolean
@@ -258,31 +264,41 @@ function LineRow({
   onPress: () => void
   full: boolean
   width: number
+  column?: number
 }) {
   const [hot, setHot] = useState(false)
-  const labelColor = on || hot ? theme.accent : row.dim ? theme.dim : theme.fg
-  const detailColor = row.color ? theme[row.color] as string : !full && on ? theme.success : theme.dim
-  const marker = on ? full ? "› " : "● " : "  "
+  const bar = !full && on
+  const labelColor = bar ? theme.selFg : on || hot ? theme.accent : row.dim ? theme.dim : theme.fg
+  const detailColor = bar ? theme.selFg : row.color ? theme[row.color] as string : theme.dim
+  const markerColor = bar ? theme.selFg : on ? theme.accent : theme.dim
+  const marker = on ? "› " : "  "
+  const hasSwitch = row.toggle != null || row.radio != null
+  const switchCell = row.radio != null ? <text fg={row.radio ? theme.accent : theme.dim}>{row.radio ? "(●)" : "( )"}</text> : <Toggle checked={row.toggle === true} theme={theme} />
+  const inlineSwitch = row.toggleLayout === "detail" && row.toggle != null
   const aside = [row.detail, row.badge?.text].filter(Boolean).join("  ")
   const inner = Math.max(1, width - 4)
   const splitLabel = row.split ? fitAside(row.label, aside, inner) : row.label
   const splitAside = row.split ? fitAsideText(aside, inner - [...splitLabel].length - 1) : aside
-  const content = <><span fg={labelColor}>{splitLabel}</span>
+  const aligned = row.aligned && column > 0 && !row.split
+  const shownLabel = aligned ? padLabel(row.label, column) : splitLabel
+  const shownDetail = aligned && row.detail ? padLabel(row.detail, Math.max(1, inner - column - 2)).trimEnd() : row.detail
+  const content = <><span fg={labelColor}>{shownLabel}</span>
     {row.split ? null : row.badge ? <span fg={theme[row.badge.role]}>{`  ${row.badge.text}`}</span> : null}
-    {row.split ? null : row.detail ? <span fg={detailColor}>{`  ${row.detail}`}</span> : null}
+    {row.split ? null : row.detail ? <span fg={detailColor}>{`  ${shownDetail}`}</span> : null}
+    {inlineSwitch ? <span fg={row.toggle ? theme.success : theme.dim}>{`  ${row.toggle ? "[━●]" : "[●─]"}`}</span> : null}
   </>
   return (
-    <box width="100%" height={1} flexShrink={0} flexDirection={row.toggle != null || row.split ? "row" : "column"} backgroundColor={full ? on || hot ? theme.panel : theme.bg : undefined} paddingLeft={1} paddingRight={1} onMouseOver={() => setHot(true)} onMouseOut={() => setHot(false)} onMouseDown={onPress}>
-      {row.toggle != null ? <>
-        <text width={2} height={1} flexShrink={0} fg={on ? theme.accent : theme.dim}>{marker}</text>
-        {row.toggleLayout === "before" ? <box width={5} height={1} flexShrink={0}><Toggle checked={row.toggle} theme={theme} /></box> : null}
+    <box width="100%" height={1} flexShrink={0} flexDirection={hasSwitch || row.split ? "row" : "column"} backgroundColor={full ? on || hot ? theme.panel : theme.bg : bar ? theme.selBg : undefined} paddingLeft={1} paddingRight={1} onMouseOver={() => setHot(true)} onMouseOut={() => setHot(false)} onMouseDown={onPress}>
+      {hasSwitch ? <>
+        <text width={2} height={1} flexShrink={0} fg={markerColor}>{marker}</text>
+        {row.toggleLayout === "before" ? <box width={5} height={1} flexShrink={0}>{switchCell}</box> : null}
         <box flexGrow={1} flexBasis={0} minWidth={0} overflow="hidden"><text wrapMode="none">{content}</text></box>
-        {row.toggleLayout !== "before" ? <box width={5} height={1} flexShrink={0} paddingLeft={1}><Toggle checked={row.toggle} theme={theme} /></box> : null}
+        {row.toggleLayout !== "before" && !inlineSwitch ? <box width={5} height={1} flexShrink={0} paddingLeft={1}>{switchCell}</box> : null}
       </> : row.split ? <>
-        <text width={2} height={1} flexShrink={0} fg={on ? theme.accent : theme.dim}>{marker}</text>
+        <text width={2} height={1} flexShrink={0} fg={markerColor}>{marker}</text>
         <box flexGrow={1} flexBasis={0} minWidth={0} overflow="hidden"><text wrapMode="none" fg={labelColor}>{splitLabel}</text></box>
         {splitAside && splitAside !== aside ? <text height={1} flexShrink={0} wrapMode="none" fg={detailColor}>{splitAside}</text> : aside ? <text height={1} flexShrink={0} wrapMode="none"><span fg={detailColor}>{row.detail ?? ""}</span>{row.detail && row.badge ? <span fg={theme.dim}>{"  "}</span> : null}{row.badge ? <span fg={theme[row.badge.role]}>{row.badge.text}</span> : null}</text> : null}
-      </> : <text wrapMode="none"><span fg={on ? theme.accent : theme.dim}>{marker}</span>{content}</text>}
+      </> : <text wrapMode="none"><span fg={markerColor}>{marker}</span>{content}</text>}
     </box>
   )
 }
@@ -402,13 +418,15 @@ export function nudge(send: (request: unknown) => void, _from: number, to: numbe
   select(send, to)
 }
 
-export function Paragraphs({ lines, theme }: { lines: string[]; theme: Theme }) {
+export function Paragraphs({ lines, theme, clip = false }: { lines: string[]; theme: Theme; clip?: boolean }) {
   return (
     <scrollbox flexGrow={1} flexBasis={0} minHeight={0} scrollY focusable={false} scrollbarOptions={scrollbars(theme)} contentOptions={FLUSH_CONTENT}>
       {lines.map((line, index) => (
-        <text key={index} fg={theme.fg}>
-          {line || " "}
-        </text>
+        clip
+          ? <box key={index} height={1} minWidth={0} overflow="hidden"><text fg={theme.fg} wrapMode="none">{line || " "}</text></box>
+          : <text key={index} fg={theme.fg}>
+            {line || " "}
+          </text>
       ))}
     </scrollbox>
   )
@@ -437,7 +455,28 @@ export function Action({ label, theme, onPress, primary = false, disabled = fals
   const [hot, setHot] = useState(false)
   const full = useContext(FullscreenContext) || plain
   const shortcut = full ? /^(.*?)( \([^()]+\))$/.exec(label) : null
-  return <box height={1} flexShrink={0} paddingLeft={1} paddingRight={1} backgroundColor={!full && primary ? theme.selBg : hot ? theme.panel : undefined} onMouseOver={() => setHot(true)} onMouseOut={() => setHot(false)} onMouseDown={() => { if (!disabled) onPress() }}><text fg={disabled ? theme.dim : !full ? primary ? theme.selFg : theme.accent : primary || hot ? theme.accent : theme.fg}>{full ? shortcut ? <><span>{shortcut[1]}</span><span fg={theme.dim}>{shortcut[2]}</span></> : label : `[ ${label} ]`}</text></box>
+  return <box height={1} flexShrink={0} paddingLeft={1} paddingRight={1} backgroundColor={!full && primary ? theme.selBg : hot ? theme.panel : undefined} onMouseOver={() => setHot(true)} onMouseOut={() => setHot(false)} onMouseDown={() => { if (!disabled) onPress() }}><text fg={disabled ? (full && primary ? theme.accent : theme.dim) : !full ? primary ? theme.selFg : theme.accent : primary || hot ? theme.accent : theme.fg}>{full ? shortcut ? <><span>{shortcut[1]}</span><span fg={theme.dim}>{shortcut[2]}</span></> : label : `[ ${label} ]`}</text></box>
+}
+
+export type HintSegment = { id: string; label: string; drop: number }
+
+/**
+ * Ids of the footer segments that fit in `room` columns on one row. Segments go
+ * lowest `drop` first; each takes its label plus the Action's 2 columns of padding.
+ */
+export function fitSegments(segments: HintSegment[], room: number): Set<string> {
+  const kept = new Set(segments.map((seg) => seg.id))
+  const width = () => segments.reduce((sum, seg) => kept.has(seg.id) ? sum + seg.label.length + 2 : sum, 0)
+  for (const seg of [...segments].sort((x, y) => x.drop - y.drop)) {
+    if (width() <= room) break
+    kept.delete(seg.id)
+  }
+  return kept
+}
+
+/** Tab row above a session list (hub and remote picker): the active pane is primary. */
+export function PaneTabs<T extends string>({ tabs, active, theme, disabled = false, onPick }: { tabs: { id: T; label: string }[]; active: T; theme: Theme; disabled?: boolean; onPick: (id: T) => void }) {
+  return <box flexDirection="row" flexShrink={0}>{tabs.map((tab) => <Action key={tab.id} disabled={disabled} label={tab.label} primary={tab.id === active} theme={theme} onPress={() => onPick(tab.id)} />)}</box>
 }
 
 export function Controls({ actions, theme, send }: { actions: ActionDescriptor[]; theme: Theme; send: (request: unknown) => void }) {

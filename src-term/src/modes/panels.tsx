@@ -13,12 +13,12 @@ export function helpView(body: MenuData["Help"] & Rec, theme: Theme, onMove: (in
   const filtered = Array.isArray(body.filtered_idx) ? body.filtered_idx.map(num) : all.map((_, index) => index)
   const lines: Line[] = filtered.map((index) => {
     const row = all[index] ?? {}
-    return { label: str(row.key), detail: str(row.desc), dim: str(row.kind) === "keybinding" }
+    return { label: str(row.key), detail: str(row.desc), dim: str(row.kind) === "keybinding", aligned: true }
   })
   const update = Array.isArray(body.update) ? body.update : null
   return {
-    title: "help",
-    hint: "type to search · enter runs a command · esc back",
+    title: "Help",
+    hint: "Search (type) · Select (↑↓) · Back (esc)",
     children: (
       <box flexDirection="column" flexGrow={1} flexBasis={0} minHeight={0}>
         <InputField field="query" label="Search commands and shortcuts" value={str(body.query)} placeholder="Search help" active theme={theme} />
@@ -34,7 +34,7 @@ export function effortView(body: MenuData["Effort"] & Rec, theme: Theme, onMove:
   const note = str(body.note)
   return {
     title: "effort",
-    hint: "↑↓ · enter set · esc cancel",
+    hint: "Select (↑↓) · Set (enter) · Cancel (esc)",
     children: (
       <box flexDirection="column" flexGrow={1} flexBasis={0} minHeight={0}>
         <Lines rows={lines} selected={num(body.selected)} visible={OVERLAY_BODY - (note ? 1 : 0)} theme={theme} onPress={onMove} />
@@ -49,7 +49,7 @@ export function modelView(body: Rec, theme: Theme, onMove: (index: number) => vo
   if (sub === "help") {
     return {
       title: "model",
-      hint: "esc back",
+      hint: "Back (esc)",
       children: <Paragraphs lines={strings(body.lines).slice(0, 16)} theme={theme} />,
     }
   }
@@ -60,14 +60,17 @@ export function modelView(body: Rec, theme: Theme, onMove: (index: number) => vo
     if (Array.isArray(row)) return { label: str(row[1] ?? row[0]) }
     return { label: str(row) }
   })
+  const empty = searchable && lines.length === 0
+  const title = sub === "roles" ? "model · roles" : sub === "role_pick" ? `model · ${str(body.role)}` : sub === "agent_pick" ? `model · ${str(body.agent_name)}` : sub.replaceAll("_", " ")
+  const base = sub === "roles" ? "Select role (↑↓) · Open (enter) · Close (esc)" : `${str(body.note)} · Set (enter) · Back (esc)`.replace(/^ · /, "")
   return {
-    title: sub === "roles" ? "model · roles" : sub === "role_pick" ? `model · ${str(body.role)}` : sub === "agent_pick" ? `model · ${str(body.agent_name)}` : sub.replaceAll("_", " "),
-    hint: sub === "roles" ? "↑↓ choose role · enter open · esc close" : searchable ? "type search · ↑↓ · enter set · esc back" : `${str(body.note)} · enter set · esc back`.replace(/^ · /, ""),
-    // Letters belong to the search box once a model list is open.
-    corner: searchable ? undefined : settingsShortcuts(theme, send),
+    title,
+    // Letters belong to the search box once a model list is open, so the settings shortcuts go.
+    hint: searchable ? (empty ? "Search (type) · Back (esc)" : "Search (type) · Select (↑↓) · Set (enter) · Back (esc)") : <ShortcutHint base={base} title={title} theme={theme} />,
+    corner: searchable ? undefined : <SettingsShortcuts title={title} theme={theme} send={send} />,
     children: <box flexGrow={1} flexBasis={0} minHeight={0} flexDirection="column">
-      {searchable ? <InputField key={`${sub}:${str(body.role) || str(body.agent_name)}`} field="query" label="Search models" value={str(body.query)} placeholder="Name, model ID, or provider" active theme={theme} onChange={value => replaceField(send, "query", value)} /> : null}
-      {searchable && str(body.query) && !lines.length ? <text fg={theme.dim}> No models match</text> : <Lines rows={lines} selected={num(body.cursor)} theme={theme} visible={OVERLAY_BODY - (searchable ? 3 : 0)} onPress={visibleIndex => {
+      {searchable ? <box flexShrink={0} paddingLeft={1} paddingRight={1}><InputField key={`${sub}:${str(body.role) || str(body.agent_name)}`} field="query" label="Search models" value={str(body.query)} placeholder="Name, model ID, or provider" active theme={theme} onChange={value => replaceField(send, "query", value)} /></box> : null}
+      {searchable && str(body.query) && !lines.length ? <text fg={theme.dim}>{` No models match "${str(body.query)}"`}</text> : <Lines rows={lines} selected={num(body.cursor)} theme={theme} visible={OVERLAY_BODY - (searchable ? 3 : 0)} onPress={visibleIndex => {
         const index=indices[visibleIndex]
         if(index == null) return
         const row=options[index]
@@ -163,16 +166,49 @@ export function attachmentsView(body: Rec, theme: Theme, onMove: (index: number)
   }
 }
 
-/** Top-right jump from `/model` into settings. The trigger letter is the key. */
-function settingsShortcuts(theme: Theme, send: (request: unknown) => void) {
-  const words = [["provider", "p"], ["oauth", "o"], ["model", "m"]] as const
+/** Jumps from `/model` into Settings, in display order. The key is the one in brackets. */
+const SETTINGS_SHORTCUTS = [["Providers", "p"], ["OAuth", "o"], ["Models", "m"]] as const
+const SHORTCUT_TEXT = SETTINGS_SHORTCUTS.map(([label, key]) => `${label} (${key})`).join(" · ")
+
+/**
+ * True when the shortcuts fit in the top border next to `title`. The overlay is
+ * `columns - 4` wide; the border keeps its corners, the title's padding, and a gap.
+ */
+export function shortcutsFitCorner(columns: number, title: string): boolean {
+  const overlay = columns - 4
+  const used = 3 + [...title].length + 1 + 2 + 1 + [...SHORTCUT_TEXT].length + 1 + 2 + 1
+  return used <= overlay
+}
+
+/** Overlay hint for the role list. With no room in the corner the shortcuts join it and drop first. */
+export function shortcutHintText(base: string, cornerFits: boolean, inner: number): string {
+  const segments = base.split(" · ")
+  const close = segments.pop() ?? ""
+  let extras = cornerFits ? [] : SETTINGS_SHORTCUTS.map(([label, key]) => `${label} (${key})`)
+  const join = () => [...segments, ...extras, close].filter(Boolean).join(" · ")
+  while (extras.length && [...join()].length > inner) extras = extras.slice(0, -1)
+  while (segments.length && [...join()].length > inner) segments.pop()
+  return join()
+}
+
+function ShortcutHint({ base, title, theme }: { base: string; title: string; theme: Theme }) {
+  const { width: columns } = useTerminalDimensions()
+  const { ref, width } = useBodyHeight(1)
+  return <box ref={ref} height={1} flexShrink={0} paddingLeft={1}><text fg={theme.dim} wrapMode="none">{shortcutHintText(base, shortcutsFitCorner(columns, title), Math.max(1, width - 1))}</text></box>
+}
+
+/** Top-right jump from `/model` into settings, drawn as `Action (key)`. Hidden when it would cover the title. */
+function SettingsShortcuts({ title, theme, send }: { title: string; theme: Theme; send: (request: unknown) => void }) {
+  const { width: columns } = useTerminalDimensions()
+  // The corner slot still paints one cell; draw the border there so the frame stays whole.
+  if (!shortcutsFitCorner(columns, title)) return <text fg={theme.dim}>─</text>
   return (
     <box height={1} flexDirection="row" flexShrink={0} backgroundColor={theme.bg}>
       <text fg={theme.dim}> </text>
-      {words.map(([word, key], index) => (
+      {SETTINGS_SHORTCUTS.map(([label, key], index) => (
         <box key={key} height={1} flexDirection="row" flexShrink={0} onMouseDown={() => sendKey(send, { Char: key })}>
           {index > 0 ? <text fg={theme.dim}>{" · "}</text> : null}
-          <text wrapMode="none"><span fg={theme.accent}>{key}</span><span fg={theme.dim}>{word.slice(1)}</span></text>
+          <text wrapMode="none"><span fg={theme.fg}>{label}</span><span fg={theme.dim}>{` (${key})`}</span></text>
         </box>
       ))}
       <text fg={theme.dim}> </text>
@@ -304,26 +340,27 @@ export function usageView(body: MenuData["Usage"] & Rec, theme: Theme, _wide: bo
   const session = body.view === "session"
   return {
     title: `Usage / ${session ? "Session / lifetime" : `Global / ${str(body.range) || "today"}`}`,
-    hint: <UsageHint session={session} theme={theme} />,
+    hint: <UsageHint theme={theme} />,
     children: <UsageBoard body={body} theme={theme} send={send} />,
   }
 }
 
-/** Hint segments in the order they are dropped when the row is too narrow; `tab` and `esc` go last. */
-export function usageHintText(session: boolean, inner: number): string {
-  const keep = ["tab scope", ...(session ? [] : ["1–3 range"]), "m metric", "←→ select", "pgup/dn", "home/end", "r refresh", "esc back"]
-  const drop = ["home/end", "pgup/dn", "←→ select", "r refresh", "1–3 range", "m metric"]
-  let parts = keep
-  for (const name of drop) {
+/**
+ * Keys with no on-screen action. Scope, range, metric, refresh, and back are already
+ * buttons in the board, so they are not repeated. First/last drops first, Scroll stays.
+ */
+export function usageHintText(inner: number): string {
+  let parts = ["Select (←→)", "Scroll (pgup/pgdn)", "First/last (home/end)"]
+  for (const name of ["First/last (home/end)", "Select (←→)"]) {
     if ([...parts.join(" · ")].length <= inner) break
     parts = parts.filter((part) => part !== name)
   }
   return parts.join(" · ")
 }
 
-function UsageHint({ session, theme }: { session: boolean; theme: Theme }) {
+function UsageHint({ theme }: { theme: Theme }) {
   const { ref, width } = useBodyHeight(1)
-  return <box ref={ref} height={1} flexShrink={0} paddingLeft={1}><text fg={theme.dim} wrapMode="none">{usageHintText(session, Math.max(1, width - 1))}</text></box>
+  return <box ref={ref} height={1} flexShrink={0} paddingLeft={1}><text fg={theme.dim} wrapMode="none">{usageHintText(Math.max(1, width - 1))}</text></box>
 }
 
 function side(_wide: boolean, theme: Theme, lines: Line[], selected: number, onMove: (index: number) => void, detail: string[], rail = false) {

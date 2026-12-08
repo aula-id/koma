@@ -3,13 +3,13 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { act, useEffect, useMemo } from "react"
-import { SyntaxStyle } from "@opentui/core"
+import { SyntaxStyle, rgbToHex } from "@opentui/core"
 import { useRenderer } from "@opentui/react"
 import { testRender } from "@opentui/react/test-utils"
 import { RemoteScreen } from "./remote-screen.tsx"
 import { themeFor } from "./theme.ts"
 
-const FAKE = join(import.meta.dir, "remote-screen-fake.ts")
+const FAKE = join(import.meta.dir, "remote-screen.test-fixture.ts")
 const SESSIONS = { live: [{ session_id: "live-1111-aaaa", name: "Live one", pwd: "/srv/app" }, { session_id: "live-2222-bbbb", name: "Live two", pwd: "/srv/other" }], history: [{ session_id: "hist-9999-zzzz", name: "Old one", pwd: "/srv/old" }] }
 
 async function mk(env: Record<string, string> = {}, w = 80, h = 20) {
@@ -44,7 +44,7 @@ const withSessions = { ZZ_SESSIONS: JSON.stringify(SESSIONS) }
 test("empty host: the + New session row is selected and Enter loads directories", async () => {
   const t = await mk()
   try {
-    await t.until("live · 0")
+    await t.until("Cooking · 0")
     expect(t.view.captureCharFrame()).toContain("+ New session")
     await t.press(() => t.view.mockInput.pressEnter())
     await t.until("Remote working directory")
@@ -117,13 +117,13 @@ test("Esc in directories returns to the sessions list and does not leave the rem
     await toDirectories(t)
     expect(t.view.captureCharFrame()).toContain("Select folder (ctrl+s)")
     await t.press(() => t.view.mockInput.pressEscape(), 300)
-    await t.until("live · 2 sessions")
+    await t.until("Cooking · 2")
     expect(t.counts.home).toBe(0)
     expect(t.cmds()).toEqual([{ Directories: { path: "/" } }])
   } finally { await t.done() }
 })
 
-test("directories keys: Ctrl+S selects, Backspace on an empty path goes to Parent, Up/Down stay in the path field", async () => {
+test("directories keys: Ctrl+S selects, Backspace on an empty path goes to Parent, Down moves the folder highlight from the path field", async () => {
   const t = await mk(withSessions)
   try {
     await toDirectories(t)
@@ -133,12 +133,12 @@ test("directories keys: Ctrl+S selects, Backspace on an empty path goes to Paren
   const u = await mk(withSessions)
   try {
     await toDirectories(u)
-    // Path field has focus: Down must not move the list selection, so Enter on the
-    // unchanged path enters the first directory.
+    // Path field has focus: Down still moves the folder highlight, and Enter on the
+    // unchanged path enters the highlighted folder.
     await u.press(() => u.view.mockInput.pressArrow("down"))
     await u.press(() => u.view.mockInput.pressEnter())
-    await u.until("/alpha")
-    expect(u.cmds().at(-1)).toEqual({ Directories: { path: "/alpha" } })
+    await u.until("/beta")
+    expect(u.cmds().at(-1)).toEqual({ Directories: { path: "/beta" } })
   } finally { await u.done() }
   const b = await mk(withSessions)
   try {
@@ -158,7 +158,7 @@ test("Ctrl+C arms an exit confirmation; Esc cancels, Enter or a second Ctrl+C ex
     await t.until("Live one")
     await t.press(() => t.view.mockInput.pressCtrlC())
     expect(t.counts.exit).toBe(0)
-    expect(t.view.captureCharFrame()).toContain("Exit koma? Confirm (enter) · Cancel (esc)")
+    expect(t.view.captureCharFrame()).toContain("Exit koma?")
     await t.press(() => t.view.mockInput.pressEscape(), 300)
     await t.settle(500)
     expect(t.view.captureCharFrame()).not.toContain("Exit koma?")
@@ -195,7 +195,7 @@ test("mouse paths clear a stale arm: tab action, row click, and footer New sessi
     expect(t.view.captureCharFrame()).toContain("Stop Live one")
     await clickText(t, "Cancel (esc)")
     expect(t.view.captureCharFrame()).not.toContain("Stop Live one")
-    await clickText(t, "History (tab)")
+    await clickText(t, "History")
     await t.press(() => t.view.mockInput.pressEnter())
     expect(t.cmds()).toEqual([{ Open: { session_id: "hist-9999-zzzz", cwd: null } }])
   } finally { await t.done() }
@@ -215,13 +215,13 @@ test("mouse paths clear a stale arm: tab action, row click, and footer New sessi
     await d.press(() => d.view.mockInput.pressArrow("down"))
     await d.press(() => d.view.mockInput.pressKey("x", { ctrl: true }))
     await clickText(d, "Cancel (esc)")
-    await clickText(d, "New session", 1)
+    await clickText(d, "New session (ctrl+n)")
     await d.until("Remote working directory")
     await d.press(() => d.view.mockInput.pressEnter())
     expect(d.cmds()).toEqual([{ Directories: { path: "/" } }, { Directories: { path: "/alpha" } }])
     await d.until("/alpha")
     await d.press(() => d.view.mockInput.pressEscape(), 300)
-    await d.until("live · 2 sessions")
+    await d.until("Cooking · 2")
     expect(d.counts.home).toBe(0)
     expect(d.cmds().some((c) => "Kill" in c)).toBe(false)
   } finally { await d.done() }
@@ -245,7 +245,7 @@ test("a footer action clears the armed exit confirmation", async () => {
     await t.until("Live one")
     await t.press(() => t.view.mockInput.pressCtrlC())
     expect(t.view.captureCharFrame()).toContain("Exit koma?")
-    await clickText(t, "Cancel (esc)", 1)
+    await clickText(t, "Cancel (esc)")
     expect(t.view.captureCharFrame()).not.toContain("Exit koma?")
     await t.press(() => t.view.mockInput.pressEnter())
     expect(t.counts.exit).toBe(0)
@@ -260,14 +260,14 @@ test("the footer shows only Confirm/Cancel while the exit or kill confirmation i
     let f = t.view.captureCharFrame()
     expect(f).toContain("Confirm (enter)")
     expect(f).toContain("Cancel (esc)")
-    for (const s of ["Open (enter)", "New session (", "History (tab)", "Kill (ctrl+x)", "Back (esc)"]) expect(f).not.toContain(s)
+    for (const s of ["Open (enter)", "New session (", "Switch (tab)", "Stop (ctrl+x)", "Back (esc)"]) expect(f).not.toContain(s)
     await t.press(() => t.view.mockInput.pressEscape())
     await t.press(() => t.view.mockInput.pressArrow("down"))
     await t.press(() => t.view.mockInput.pressKey("x", { ctrl: true }))
     f = t.view.captureCharFrame()
-    expect(f).toContain("Confirm kill (enter)")
+    expect(f).toContain("Confirm (enter)")
     expect(f).toContain("Cancel (esc)")
-    for (const s of ["Open (enter)", "History (tab)", "Kill (ctrl+x)", "Back (esc)"]) expect(f).not.toContain(s)
+    for (const s of ["Open (enter)", "Switch (tab)", "Stop (ctrl+x)", "Back (esc)"]) expect(f).not.toContain(s)
     expect(t.cmds()).toEqual([])
   } finally { await t.done() }
 })
@@ -286,5 +286,107 @@ test("Enter in a directory with no subfolders reloads and never starts a session
     await t.press(() => t.view.mockInput.pressEnter())
     await t.settle(300)
     expect(t.cmds().some((c) => "Open" in c)).toBe(false)
+  } finally { await t.done() }
+})
+
+/** Top border rows of every box on screen, with whether the border uses the accent colour. */
+function accentBorders(t: Awaited<ReturnType<typeof mk>>) {
+  const accent = themeFor("dark").accent
+  const frame = t.view.captureSpans()
+  return frame.lines.map((line) => {
+    const corner = line.spans.find((span) => span.text.includes("╭"))
+    return corner ? { text: line.spans.map((span) => span.text).join(""), hot: rgbToHex(corner.fg).toLowerCase() === accent.toLowerCase() } : null
+  }).filter((row): row is { text: string; hot: boolean } => row !== null)
+}
+
+test("directory browser: exactly one box is accented, it follows Tab, and Down moves the highlight", async () => {
+  const t = await mk(withSessions, 80, 24)
+  try {
+    await toDirectories(t)
+    let boxes = accentBorders(t)
+    expect(boxes.map((b) => [b.text.includes("Remote working directory") ? "path" : b.text.includes("Directories") ? "list" : "?", b.hot])).toEqual([["path", true], ["list", false]])
+    const selectedRow = () => t.view.captureCharFrame().split("\n").find((l) => l.includes("›"))
+    expect(selectedRow()).toContain("/alpha")
+    await t.press(() => t.view.mockInput.pressArrow("down"))
+    expect(selectedRow()).toContain("/beta")
+    await t.press(() => t.view.mockInput.pressTab())
+    boxes = accentBorders(t)
+    expect(boxes.map((b) => b.hot)).toEqual([false, true])
+    await t.press(() => t.view.mockInput.pressArrow("down"))
+    expect(selectedRow()).toContain("/gamma")
+  } finally { await t.done() }
+})
+
+test("directory footer fits one row at 80 columns and drops Tab and Parent first", async () => {
+  const t = await mk(withSessions, 80, 24)
+  try {
+    await toDirectories(t)
+    const footer = () => t.view.captureCharFrame().split("\n").filter((l) => l.includes("(esc)"))
+    expect(footer()).toHaveLength(1)
+    expect(footer()[0]).toContain("Select folder (ctrl+s)")
+    expect(footer()[0]).toContain("Back (esc)")
+    expect(t.view.captureCharFrame()).not.toContain("(backspace)")
+    await t.press(() => t.view.mockInput.pressTab())
+    expect(footer()).toHaveLength(1)
+    expect(footer()[0]).toContain("Select folder (ctrl+s)")
+  } finally { await t.done() }
+  const w = await mk(withSessions, 120, 24)
+  try {
+    await toDirectories(w)
+    // At the root Parent goes nowhere; inside a folder with list focus it shows.
+    expect(w.view.captureCharFrame()).not.toContain("Parent (backspace)")
+    await w.press(() => w.view.mockInput.pressEnter())
+    await w.until("/alpha")
+    expect(w.view.captureCharFrame()).not.toContain("Parent (backspace)")
+    await w.press(() => w.view.mockInput.pressTab())
+    expect(w.view.captureCharFrame()).toContain("Parent (backspace)")
+  } finally { await w.done() }
+})
+
+test("clicking Open folder with list focus and an edited path does what Enter does", async () => {
+  const t = await mk(withSessions, 120, 24)
+  try {
+    await toDirectories(t)
+    await t.press(() => t.view.mockInput.typeText("/nowhere"))
+    await t.press(() => t.view.mockInput.pressTab())
+    await clickText(t, "Open folder (enter)")
+    await t.until("/alpha")
+    expect(t.cmds().at(-1)).toEqual({ Directories: { path: "/alpha" } })
+  } finally { await t.done() }
+})
+
+test("session picker matches the hub: tab row, titled box, right-aligned detail and badge", async () => {
+  const t = await mk(withSessions, 80, 20)
+  try {
+    await t.until("Live one")
+    const frame = t.view.captureCharFrame()
+    const lines = frame.split("\n")
+    expect(lines.some((l) => /Cooking\s+History/.test(l))).toBe(true)
+    expect(lines.some((l) => l.includes("╭") && l.includes("Cooking · 2"))).toBe(true)
+    const row = lines.find((l) => l.includes("Live one"))!
+    expect(row).toMatch(/│.*Live one\s{4,}\/srv\/app · live-111\s+ready │/)
+    expect(frame).toContain("Switch (tab)")
+    expect(frame).not.toContain("Kill")
+    await t.press(() => t.view.mockInput.pressArrow("down"))
+    expect(t.view.captureCharFrame()).toContain("Stop (ctrl+x)")
+    await t.press(() => t.view.mockInput.pressTab())
+    expect(t.view.captureCharFrame()).toContain("History · 1")
+    expect(t.view.captureCharFrame()).toContain("Delete (ctrl+x)")
+  } finally { await t.done() }
+})
+
+test("80 columns: the session footer keeps Open (enter) on one row for a live and a history row", async () => {
+  const t = await mk(withSessions, 80, 24)
+  try {
+    await t.until("Live one")
+    await t.press(() => t.view.mockInput.pressArrow("down"))
+    const footer = () => t.view.captureCharFrame().split("\n").filter((l) => l.includes("(esc)"))
+    expect(footer()).toHaveLength(1)
+    expect(footer()[0]).toContain("Open (enter)")
+    await t.press(() => t.view.mockInput.pressTab())
+    await t.until("Old one")
+    await t.press(() => t.view.mockInput.pressArrow("down"))
+    expect(footer()).toHaveLength(1)
+    expect(footer()[0]).toContain("Open (enter)")
   } finally { await t.done() }
 })

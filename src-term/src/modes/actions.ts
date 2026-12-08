@@ -68,7 +68,7 @@ export function menuControls(name: string, b: Record<string, unknown>): ActionDe
   if (name === "Notifications") return b.confirm_clear ? [char("Clear permanently", "y"), button("Cancel (esc)", "Esc")] : [enter("Details / read"), button("Read all (ctrl+r)", { Char: "r" }, 2), button("Clear (ctrl+x)", { Char: "x" }, 2), back]
   if (name === "Usage") return [button("Scope (tab)", "Tab"), char("Today", "1"), char("Week", "2"), char("Year", "3"), char("Metric", "m"), back]
   if (name === "SessionHub") return b.pending_kill || b.pending_delete ? [enter("Confirm"), button("Cancel (esc)", "Esc")] : [button("Switch (tab)", "Tab"), enter("Open"), button("Remove (ctrl+x)", { Char: "x" }, 2), back]
-  if (name === "Help") return [enter("Run command"), back]
+  if (name === "Help") return [helpEnter(b), back]
   if (name === "Effort") return [enter("Set effort"), back]
   if (name === "Attachments" && b.editor) return [button("Done (esc)", "Esc")]
   return [enter("Continue"), back]
@@ -92,6 +92,15 @@ export function identifiedSelection(name: string, body: Record<string, unknown>,
   else if (name === "ExtScreen") id = (b.screen as { body?: { t: string; items?: { id?: string }[] }[] } | null)?.body?.filter((n) => n.t === "menu").flatMap((n) => n.items?.filter((item) => item.id) ?? [])?.[i]?.id
   else if (name === "Remote" && String(b.sub).endsWith(":browse")) id = b.hosts?.[b.filtered?.[i] ?? i]?.id
   return { ...selection, group, id: selection.id ?? id }
+}
+
+/** Enter runs a highlighted command; on a keybinding row it only closes help, and with no rows it does nothing. */
+function helpEnter(b: Record<string, unknown>): ActionDescriptor {
+  const all = Array.isArray(b.all) ? b.all as { kind?: unknown }[] : []
+  const filtered = Array.isArray(b.filtered_idx) ? (b.filtered_idx as unknown[]).map(Number) : all.map((_, index) => index)
+  const row = all[filtered[Number(b.selected) || 0] ?? -1]
+  if (!row) return { ...enter("Run command"), disabled: true }
+  return enter(row.kind === "keybinding" ? "Close" : "Run command")
 }
 
 function oauthControls(kind: string): ActionDescriptor[] {

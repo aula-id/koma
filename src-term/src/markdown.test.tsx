@@ -154,3 +154,57 @@ test("a streaming body holds the highlighter",async()=>{
   expect(await releaseSyntaxClient()).toBe(true)
 })
 afterAll(()=>{writeFileSync(process.env.KOMA_CODE_PREVIEW_PATH??join(tmpdir(), "koma-code-frames.txt"),frames.join("\n\n"))})
+
+async function paint(content: string, streaming: boolean, width = 80, height = 30) {
+  let flip: (value: boolean) => void = () => {}
+  function Toggle() {
+    const [live, set] = useState(streaming)
+    flip = set
+    return <Body content={content} streaming={live} />
+  }
+  const view = await testRender(<Toggle />, { width, height })
+  const idle = async () => {
+    for (let i = 0; i < 3; i++) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)); await view.waitForVisualIdle() })
+    await settle(view)
+  }
+  await idle()
+  return { view, idle, rows: () => view.captureCharFrame().split("\n"), settleStream: async () => { await act(async () => { flip(false) }); await idle() } }
+}
+
+for (const [width, height] of [[80, 24], [120, 45]] as const) test(`a fence after a list gets the same blank row as the block after it, and no padding rows / ${width}x${height}`, async () => {
+  const content = "Callers:\n\n- src/frame.ts:40 - the idle loop\n- src/render.test.ts:9 - the test helper\n\n```rust\nfn settle() {}\n```\n\nDone."
+  const p = await paint(content, false, width, height)
+  try {
+    const rows = p.rows()
+    const item = rows.findIndex((row) => row.includes("the test helper"))
+    const top = rows.findIndex((row) => row.includes("┌"))
+    const bottom = rows.findIndex((row) => row.includes("└"))
+    const done = rows.findIndex((row) => row.includes("Done."))
+    expect(top).toBe(item + 2)
+    expect(rows[item + 1]!.trim()).toBe("")
+    // Border, code, border: no empty padding rows inside the frame.
+    expect(rows[top + 1]).toContain("fn settle()")
+    expect(bottom).toBe(top + 2)
+    expect(done).toBe(bottom + 2)
+    // A fence that opens the reply takes no blank row above it.
+    const first = await paint("```rust\nfn settle() {}\n```", false, width, height)
+    try { expect(first.rows()[0]).toContain("┌") } finally { await act(async () => { await first.view.dispose() }) }
+  } finally { await act(async () => { await p.view.dispose() }) }
+})
+
+test("settling a list and a fence after it changes glyphs, not columns or rows", async () => {
+  const content = "Plan:\n\n- first point\n- second point that is long enough to show where it wraps when the row is narrow\n\n1. one\n2. two\n\n```ts\nconst x = 1\n```\n\nDone."
+  const p = await paint(content, true, 50, 30)
+  try {
+    const streamed = p.rows()
+    await p.settleStream()
+    const settled = p.rows()
+    for (const text of ["first point", "second point", "one", "two", "const x = 1", "Done."]) {
+      const before = streamed.findIndex((row) => row.includes(text))
+      const after = settled.findIndex((row) => row.includes(text))
+      expect(before).toBeGreaterThanOrEqual(0)
+      expect(after).toBe(before)
+      expect(settled[after]!.indexOf(text)).toBe(streamed[before]!.indexOf(text))
+    }
+  } finally { await act(async () => { await p.view.dispose() }) }
+})

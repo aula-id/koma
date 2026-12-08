@@ -64,7 +64,7 @@ test("an error toast does not move the rows of a full-screen menu", async () => 
   const { transport, view, frame, settle } = await open({ mode: HELP })
   try {
     const before = frame()
-    const anchor = before.split("\n").find((line, i) => i > 2 && line.trim().length > 0)!.trim()
+    const anchor = before.split("\n").find((line, i) => i > 5 && line.trim().length > 0)!.trim()
     const row = rowOf(before, anchor)
     await settle(() => transport.snapshot({ mode: HELP, toast: ["error", "Something failed while saving the configuration file"], toast_event_id: "e1" }))
     const after = frame()
@@ -92,6 +92,17 @@ test("a validation status the menu raises is drawn in the reserved row and the c
     const after = frame()
     expect(after).toContain("api key required")
     expect(rowOf(after, anchor)).toBe(row)
+  } finally { await act(async () => { view.dispose() }) }
+})
+
+test("the status slot costs no row: a full-screen menu keeps its title on row 1 with or without a status", async () => {
+  const { transport, view, frame, settle } = await open({ mode: HELP, status: "" })
+  try {
+    const titleRow = (f: string) => f.split("\n").findIndex((line) => line.includes("Koma / Help"))
+    expect(titleRow(frame())).toBe(1)
+    await settle(() => transport.snapshot({ mode: HELP, status: "api key required" }))
+    expect(frame().split("\n")[0]).toContain("api key required")
+    expect(titleRow(frame())).toBe(1)
   } finally { await act(async () => { view.dispose() }) }
 })
 

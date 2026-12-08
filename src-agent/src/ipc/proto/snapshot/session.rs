@@ -207,6 +207,12 @@ pub struct SubAgentSnapshot {
     /// safe (empty when absent).
     #[serde(default)]
     pub live_text: String,
+    /// Newest non-empty line of the agent's report (live text, else its last assistant
+    /// message), capped at ~200 chars. Survives lean shaping for non-viewed agents so the
+    /// terminal panel's "Latest" row stays correct and survives the turn commit. Changes
+    /// once per line, not per token. Empty/absent for version-skewed peers.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub latest: String,
     /// Out-of-band, index-aligned reasoning for `messages` (mirrors
     /// `SessionSnapshot::committed_reasoning`). `ChatMessage::reasoning` is
     /// `#[serde(skip)]`, so the viewer's thinking blocks must ride this side

@@ -64,7 +64,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("/rename", "Rename the current session"),
     (
         "/select",
-        "Dump full history to terminal for native copy (viewport is already selectable)",
+        "Print the full history to the terminal for native copy",
     ),
     (
         "/notification",
@@ -80,22 +80,23 @@ pub const COMMANDS: &[(&str, &str)] = &[
 /// of the Help mode (the command half comes from [`COMMANDS`]). Lifted out of
 /// the old hardcoded help overlay so the help screen is fully data-driven.
 pub const KEYBINDINGS: &[(&str, &str)] = &[
-    ("Enter", "send message / run command"),
-    ("Tab", "complete the selected command"),
-    ("Ctrl+R", "resend the last message"),
-    ("Ctrl+E", "toggle internet mode (simple / full)"),
-    ("Ctrl+J", "insert a newline"),
-    ("Ctrl+V", "paste an image from the clipboard"),
-    ("Ctrl+P", "open staged attachments (pastes + images)"),
-    ("Alt+E", "edit nearest composer attachment chip"),
+    ("Enter", "Send message / run command"),
+    ("Tab", "Complete the selected command"),
+    ("Ctrl+R", "Resend the last message"),
+    ("Ctrl+E", "Toggle internet mode (simple / full)"),
+    ("Ctrl+J", "Insert a newline"),
+    ("Ctrl+V", "Paste an image from the clipboard"),
+    ("Ctrl+P", "Open staged attachments (pastes + images)"),
+    ("Alt+E", "Edit nearest composer attachment chip"),
     (
         "Ctrl+B",
-        "background blocking sub-agent(s) / FG bash job(s)",
+        "Background blocking sub-agent(s) / FG bash job(s)",
     ),
-    ("Ctrl+X", "kill the selected bash job / sub-agent"),
-    ("Esc", "interrupt while busy (kills still-blocking FG bash)"),
-    ("Esc Esc", "edit a previous message (rewind)"),
-    ("Up/Down/wheel", "scroll the transcript"),
+    ("Ctrl+X", "Kill the selected bash job / sub-agent"),
+    ("Esc", "Interrupt while busy (kills still-blocking FG bash)"),
+    ("Esc Esc", "Edit a previous message (rewind)"),
+    ("Up/Down", "Recall previous messages in the composer"),
+    ("PgUp/PgDn, wheel", "Scroll the transcript"),
 ];
 
 /// True while the user is still typing a command NAME: input starts with `/`

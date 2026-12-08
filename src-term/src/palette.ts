@@ -73,6 +73,11 @@ export function paletteRows(terminalHeight: number): number {
   return Math.max(3, Math.min(PALETTE_VISIBLE, terminalHeight - PALETTE_RESERVE))
 }
 
+/** Rows the popup shows for `count` matches: its content, capped by the terminal height. */
+export function paletteWindowRows(terminalHeight: number, count: number): number {
+  return Math.max(1, Math.min(paletteRows(terminalHeight), count))
+}
+
 function cells(text: string): number {
   return [...text].length
 }
@@ -83,6 +88,24 @@ function cut(text: string, room: number, head: boolean): string {
   if (room <= 0) return ""
   if (room === 1) return "…"
   return head ? `…${chars.slice(chars.length - (room - 1)).join("")}` : `${chars.slice(0, room - 1).join("")}…`
+}
+
+/** The widest share of a row the label column takes, so descriptions keep room. */
+const LABEL_SHARE = 0.4
+
+/**
+ * The label column for a window of rows: the widest label, capped at LABEL_SHARE of `room`
+ * (and never below LABEL_MIN), so every description starts in the same column.
+ */
+export function labelColumn(labels: string[], room: number): number {
+  const widest = labels.reduce((most, label) => Math.max(most, cells(label.replace(/[\n\t\r]/g, " "))), 0)
+  return Math.min(widest, Math.max(LABEL_MIN, Math.floor(room * LABEL_SHARE)))
+}
+
+/** A label cut to `width` cells (ellipsis on the side that carries less identity), padded to it. */
+export function padLabel(label: string, width: number, path = false): string {
+  const shown = cut(label.replace(/[\n\t\r]/g, " "), width, path)
+  return shown + " ".repeat(Math.max(0, width - cells(shown)))
 }
 
 /** The share of a row the label keeps before its description is shortened. */

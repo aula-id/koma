@@ -106,3 +106,19 @@ fn palette_hides_attach() {
     let matches = palette_matches("/att");
     assert!(matches.iter().all(|(n, _)| *n != "/attach"));
 }
+
+#[test]
+fn keybinding_descriptions_are_capitalized_like_commands() {
+    for (key, desc) in super::KEYBINDINGS {
+        let first = desc.chars().next().unwrap_or(' ');
+        assert!(first.is_uppercase(), "{key}: {desc}");
+    }
+}
+
+#[test]
+fn up_down_recalls_and_pages_scroll_in_the_keybinding_list() {
+    let find = |key: &str| super::KEYBINDINGS.iter().find(|(k, _)| *k == key).map(|(_, d)| *d);
+    assert_eq!(find("Up/Down"), Some("Recall previous messages in the composer"));
+    assert_eq!(find("PgUp/PgDn, wheel"), Some("Scroll the transcript"));
+    assert_eq!(find("Up/Down/wheel"), None);
+}

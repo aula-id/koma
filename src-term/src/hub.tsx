@@ -1,4 +1,4 @@
-import { Action, Fullscreen, InputField, InputSuspendedContext, Lines, Note, Panel, nativeMenuInput, type Line } from "./modes/bits.tsx"
+import { Action, Fullscreen, InputField, InputSuspendedContext, Lines, Note, PaneTabs, Panel, fitSegments, nativeMenuInput, type Line } from "./modes/bits.tsx"
 import { useKeyboard, useTerminalDimensions } from "@opentui/react"
 import { basename } from "node:path"
 import { useEffect, useRef, useState, type ReactNode } from "react"
@@ -8,6 +8,7 @@ import type { Theme } from "./theme.ts"
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
 
 type Pane = "cooking" | "history"
+const PANES: { id: Pane; label: string }[] = [{ id: "cooking", label: "Cooking" }, { id: "history", label: "History" }]
 
 export function Hub({ theme, onOpen, onBack, onQuit, currentId, overlay }: { overlay?: ReactNode; onQuit?: () => void; theme: Theme; onOpen: (id: string) => void; onBack?: () => void; currentId?: string | null }) {
   const disabled = Boolean(overlay)
@@ -156,6 +157,11 @@ export function Hub({ theme, onOpen, onBack, onQuit, currentId, overlay }: { ove
       else openHistory()
       return
     }
+    if (key.ctrl && key.name === "n") {
+      key.preventDefault()
+      onOpen(crypto.randomUUID())
+      return
+    }
     if (key.ctrl && key.name === "x") {
       remove()
       return
@@ -173,35 +179,29 @@ export function Hub({ theme, onOpen, onBack, onQuit, currentId, overlay }: { ove
 
   const liveRows: Line[] = [{ label: "+ New session", color: "accent", split: true }, ...live.map((row): Line => ({ split: true, label: row.name || row.session_id.slice(0, 8), detail: `${basename(row.pwd)} · ${row.session_id.slice(0,8)}`, badge: { text: row.session_id === currentId ? "current" : row.working ? `${glyph} working` : "ready", role: row.working ? "success" : "info" } }))]
   const historyRows: Line[] = history.map((row) => ({ split: true, label: row.name || row.session_id.slice(0, 8), detail: `${row.dir_label || basename(row.pwd)} · ${age(row.updated_at)} · ${row.session_id.slice(0, 8)}` }))
-  // Footer segments drop by priority instead of wrapping: Quit, New session, Stop/Delete, Open go first;
-  // Switch and Back (esc) go last. The App root pads every screen by 2 columns on each side.
+  // Footer segments drop by priority instead of wrapping: Quit, Switch, New session, Stop/Delete, Back go first;
+  // Open (enter), the main action, goes last. The App root pads every screen by 2 columns on each side.
   const stopLabel = pane === "cooking" ? "Stop (ctrl+x)" : "Delete (ctrl+x)"
+  const hasTarget = pane === "cooking" ? cookingIndex > 0 : history.length > 0
   const segments = [
-    { id: "switch", label: "Switch (tab)", drop: 5 },
-    { id: "open", label: "Open (enter)", drop: 2 },
-    { id: "new", label: "New session", drop: 3 },
-    { id: "stop", label: stopLabel, drop: 4 },
-    ...(onBack ? [{ id: "back", label: "Back (esc)", drop: 6 }] : []),
+    { id: "switch", label: "Switch (tab)", drop: 2 },
+    ...(hasTarget ? [{ id: "open", label: "Open (enter)", drop: 6 }] : []),
+    { id: "new", label: "New session (ctrl+n)", drop: 3 },
+    ...(hasTarget ? [{ id: "stop", label: stopLabel, drop: 4 }] : []),
+    ...(onBack ? [{ id: "back", label: "Back (esc)", drop: 5 }] : []),
     ...(onQuit && pane === "cooking" ? [{ id: "quit", label: "Quit (q)", drop: 1 }] : []),
   ]
-  const room = columns - 4
-  const kept = new Set(segments.map((seg) => seg.id))
-  const width = () => segments.filter((seg) => kept.has(seg.id)).reduce((sum, seg) => sum + seg.label.length + 2, 0)
-  for (const seg of [...segments].sort((x, y) => x.drop - y.drop)) {
-    if (width() <= room) break
-    kept.delete(seg.id)
-  }
+  const kept = fitSegments(segments, columns - 4)
   const show = (id: string) => kept.has(id)
   const target = [...live,...history].find((s)=>s.session_id===armed)
-  return <box flexDirection="column" flexGrow={1} minHeight={0}><Fullscreen title={<box flexDirection="row" height={1}><text fg={theme.accent} wrapMode="none">{" Koma / Sessions"}</text>{actionError ? <text fg={theme.error} wrapMode="none">{`  ${actionError}`}</text> : null}</box>} theme={theme} hint={<box flexDirection="column" flexShrink={0}>
-    {armed ? <Note text={`${pane === "cooking" ? "Stop" : "Delete"} ${target?.name || armed} (${armed})?`} color={theme.warn} theme={theme} /> : null}
-    <box flexDirection="row" flexWrap="wrap">{armed ? <><Action disabled={disabled} label="Confirm (enter)" theme={theme} onPress={confirmArmed} /><Action disabled={disabled} label="Cancel (esc)" theme={theme} onPress={() => setArmed(null)} /></> : <>{show("switch") ? <Action disabled={disabled} label="Switch (tab)" theme={theme} onPress={() => { setPane((current) => current === "cooking" ? "history" : "cooking"); setArmed(null) }} /> : null}{show("open") ? <Action disabled={disabled} label="Open (enter)" theme={theme} onPress={() => {if(pane === "cooking")openCooking();else openHistory()}} /> : null}{show("new") ? <Action disabled={disabled} label="New session" theme={theme} onPress={() => onOpen(crypto.randomUUID())} /> : null}{show("stop") ? <Action disabled={disabled} label={stopLabel} theme={theme} onPress={remove} /> : null}{show("back") ? <Action disabled={disabled} label="Back (esc)" theme={theme} onPress={onBack!} /> : null}{show("quit") ? <Action disabled={disabled} label="Quit (q)" theme={theme} onPress={onQuit!} /> : null}</>}</box>
+  return <box flexDirection="column" flexGrow={1} minHeight={0}><Fullscreen title={<box flexDirection="row" height={1}><text fg={theme.accent} wrapMode="none">{" Koma / Sessions"}</text>{actionError ? <text fg={theme.error} wrapMode="none">{`  ${actionError}`}</text> : null}</box>} theme={theme} hint={overlay ? undefined : <box flexDirection="column" flexShrink={0}>
+    <box flexDirection="row" flexWrap="wrap">{armed ? <><box paddingLeft={1} paddingRight={1}><text fg={theme.warn} wrapMode="none">{`${pane === "cooking" ? "Stop" : "Delete"} ${(target?.name || armed.slice(0, 8)).slice(0, 24)} (${armed.slice(0, 8)})?`}</text></box><Action disabled={disabled} label="Confirm (enter)" theme={theme} onPress={confirmArmed} /><Action disabled={disabled} label="Cancel (esc)" theme={theme} onPress={() => setArmed(null)} /></> : <>{show("switch") ? <Action disabled={disabled} label="Switch (tab)" theme={theme} onPress={() => { setPane((current) => current === "cooking" ? "history" : "cooking"); setArmed(null) }} /> : null}{show("open") ? <Action disabled={disabled} label="Open (enter)" theme={theme} onPress={() => {if(pane === "cooking")openCooking();else openHistory()}} /> : null}{show("new") ? <Action disabled={disabled} label="New session (ctrl+n)" theme={theme} onPress={() => onOpen(crypto.randomUUID())} /> : null}{show("stop") ? <Action disabled={disabled} label={stopLabel} theme={theme} onPress={remove} /> : null}{show("back") ? <Action disabled={disabled} label="Back (esc)" theme={theme} onPress={onBack!} /> : null}{show("quit") ? <Action disabled={disabled} label="Quit (q)" theme={theme} onPress={onQuit!} /> : null}</>}</box>
   </box>}>
-    <box flexDirection="row" flexShrink={0}><Action disabled={disabled} label="Cooking" primary={pane==="cooking"} theme={theme} onPress={()=>{setPane("cooking");setArmed(null)}} /><Action disabled={disabled} label="History" primary={pane==="history"} theme={theme} onPress={()=>{setPane("history");setArmed(null)}} /></box>
+    <PaneTabs<Pane> tabs={PANES} active={pane} disabled={disabled} theme={theme} onPick={(next)=>{setPane(next);setArmed(null)}} />
     {error ? <Note text={error} color={theme.error} theme={theme} /> : null}
     <box flexDirection="column" flexGrow={1} flexBasis={0} minHeight={0}>
-      {pane === "cooking" ? <Panel key="cooking" title={`cooking · ${live.length}`} mark={0} hot theme={theme}><Lines rows={liveRows} selected={cookingIndex} theme={theme} onPress={(i)=>{if(disabled)return;setArmed(null);if(i===0){onOpen(crypto.randomUUID());return};if(i===cookingIndex){const row=live[i-1];if(row)onOpen(row.session_id);return};setCookingSel(i)}} /></Panel> :
-      <Panel key="history" title={`history · ${history.length}`} mark={0} hot theme={theme}>
+      {pane === "cooking" ? <Panel key="cooking" title={`Cooking · ${live.length}`} hot={!disabled} theme={theme}><Lines rows={liveRows} selected={cookingIndex} theme={theme} onPress={(i)=>{if(disabled)return;setArmed(null);if(i===0){onOpen(crypto.randomUUID());return};if(i===cookingIndex){const row=live[i-1];if(row)onOpen(row.session_id);return};setCookingSel(i)}} /></Panel> :
+      <Panel key="history" title={`History · ${history.length}`} hot={!disabled} theme={theme}>
         <InputSuspendedContext.Provider value={armed != null}><InputField label="Search sessions" placeholder="Name, folder or id" value={query} active={!disabled} onChange={(value)=>{setQuery(value);setHistorySel(0);setCookingSel(0)}} theme={theme} /></InputSuspendedContext.Provider>
         {history.length === 0 && query ? <text fg={theme.dim}> No sessions match</text> : <Lines rows={historyRows} selected={historyIndex} theme={theme} onPress={(i)=>{if(disabled)return;setArmed(null);if(i===historyIndex){const row=history[i];if(row)onOpen(row.session_id);return};setHistorySel(i)}} />}
       </Panel>
@@ -215,7 +215,7 @@ function matches(needle: string, ...parts: string[]): boolean {
   return parts.some((part) => part.toLowerCase().includes(needle))
 }
 
-function age(seconds: number): string {
+export function age(seconds: number): string {
   if (!seconds) return ""
   const delta = Math.max(0, Math.floor(Date.now() / 1000) - seconds)
   if (delta < 60) return `${delta}s ago`

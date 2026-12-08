@@ -142,3 +142,16 @@ test("a field seeded with wide characters starts with the caret at the end", asy
     expect(node.cursorOffset).toBe(4)
   } finally { await act(async () => { await view.dispose() }) }
 })
+
+test("radio rows draw (●) / ( ) and overlay cursor rows get a selection bar with a chevron", async () => {
+  const dark = themeFor("dark")
+  const view = await testRender(<Lines rows={[{ label: "dark", radio: true }, { label: "light", radio: false }]} selected={1} theme={dark} visible={2} onPress={() => {}} />, { width: 40, height: 4 })
+  try {
+    await act(async () => { await view.waitForVisualIdle() })
+    const frame = view.captureCharFrame()
+    expect(frame).toContain("(●)")
+    expect(frame).toContain("( )")
+    expect(frame).not.toContain("[─●]")
+    expect(frame).toContain("› light")
+  } finally { await act(async () => { await view.dispose() }) }
+})

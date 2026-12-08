@@ -57,10 +57,10 @@ test("ctrl+x arms, enter confirms with exactly one kill", async () => {
   try {
     await press(() => view.mockInput.pressKey("x", { ctrl: true }))
     expect(transport.keys()).toEqual([])
-    expect((await shot(view))).toContain("kill Fixer? enter confirm · esc cancel")
+    expect((await shot(view))).toContain("Kill Fixer? Confirm (enter) · Cancel (esc)")
     await press(() => view.mockInput.pressKey("RETURN"))
     expect(transport.keys()).toEqual([ctrlX])
-    expect((await shot(view))).not.toContain("enter confirm")
+    expect((await shot(view))).not.toContain("Confirm (enter)")
   } finally { await act(async () => { await view.dispose() }) }
 })
 
@@ -72,7 +72,7 @@ test("esc cancels the arm, sends nothing and keeps the panel", async () => {
     expect(transport.keys()).toEqual([])
     const text = (await shot(view))
     expect(text).toContain("sub-agents")
-    expect(text).not.toContain("enter confirm")
+    expect(text).not.toContain("Confirm (enter)")
   } finally { await act(async () => { await view.dispose() }) }
 })
 
@@ -84,7 +84,7 @@ test("ctrl+x on a finished row does nothing; queued rows are not list rows", asy
     expect(transport.keys().filter((k) => JSON.stringify(k) === JSON.stringify(ctrlX))).toEqual([])
     const text = (await shot(view))
     expect(text).toContain("+1 queued")
-    expect(text).not.toContain("kill Fixer?")
+    expect(text).not.toContain("Kill Fixer?")
   } finally { await act(async () => { await view.dispose() }) }
 })
 
@@ -99,10 +99,10 @@ test("down while armed clears the arm and still moves the selection", async () =
   const { transport, view } = await open(two)
   try {
     await press(() => view.mockInput.pressKey("x", { ctrl: true }))
-    expect(await shot(view)).toContain("kill Fixer?")
+    expect(await shot(view)).toContain("Kill Fixer?")
     await press(() => view.mockInput.pressArrow("down"))
     expect(transport.keys()).toEqual([{ code: "Down", mods: 0 }])
-    expect(await shot(view)).not.toContain("enter confirm")
+    expect(await shot(view)).not.toContain("Confirm (enter)")
   } finally { await act(async () => { await view.dispose() }) }
 })
 
@@ -112,7 +112,7 @@ test("ctrl+x while armed clears the arm without sending", async () => {
     await press(() => view.mockInput.pressKey("x", { ctrl: true }))
     await press(() => view.mockInput.pressKey("x", { ctrl: true }))
     expect(transport.keys()).toEqual([])
-    expect(await shot(view)).not.toContain("enter confirm")
+    expect(await shot(view)).not.toContain("Confirm (enter)")
   } finally { await act(async () => { await view.dispose() }) }
 })
 
@@ -133,10 +133,10 @@ test("arm is dropped when the armed agent finishes; enter sends no kill", async 
   const { transport, view } = await open([{ id: 1, name: "a", label: "Fixer", status: "running" }])
   try {
     await press(() => view.mockInput.pressKey("x", { ctrl: true }))
-    expect((await shot(view))).toContain("enter confirm")
+    expect((await shot(view))).toContain("Confirm (enter)")
     transport.agents = [{ id: 1, name: "a", label: "Fixer", status: "done" }]
     await act(async () => { transport.snapshot(); await wait(100) })
-    expect((await shot(view))).not.toContain("enter confirm")
+    expect((await shot(view))).not.toContain("Confirm (enter)")
     await press(() => view.mockInput.pressKey("RETURN"))
     expect(transport.keys().filter((k) => JSON.stringify(k) === JSON.stringify(ctrlX))).toEqual([])
   } finally { await act(async () => { await view.dispose() }) }

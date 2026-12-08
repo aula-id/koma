@@ -122,7 +122,8 @@ test("steerRows leaves the transcript its minimum and never goes below zero", ()
 })
 
 test("the focused queue header drops hints whole and never cuts the count", () => {
-  expect(steerHeader(8, 5, true, 42)).toBe("queued follow-ups · 8 · +5 more · esc back")
+  expect(steerHeader(8, 5, true, 48)).toBe("queued follow-ups · 8 · +5 more · Back (esc)")
+  expect(steerHeader(8, 5, true, 42)).toBe("queued follow-ups · 8 · +5 more")
   expect(steerHeader(8, 5, true, 40)).toBe("queued follow-ups · 8 · +5 more")
   expect(steerHeader(8, 5, true, 36)).toBe("queued follow-ups · 8 · +5 more")
   expect(steerHeader(8, 5, true, 30)).toBe("queued · 8 · +5 more")
@@ -144,18 +145,20 @@ for (const [width, height] of SIZES) test(`the focused queue rule keeps its coun
     expect(rule).toBeDefined()
     expect(rule).toContain("+5 more")
     expect(rule).not.toContain("…")
-    expect(rule).toMatch(/(\+5 more|esc back) ─/)
+    expect(rule).toMatch(/(\+5 more|Back \(esc\)) ─/)
   } finally { await m.done() }
 })
 
 test("the queue title names the keys of its state and keeps the count", () => {
-  expect(steerHeader(2, 0, false, 80)).toBe("queued follow-ups · 2 · sent at the next step · ↑ select · ctrl+x clear all")
-  expect(steerHeader(2, 0, false, 48)).toBe("queued follow-ups · 2 · sent at the next step")
-  expect(steerHeader(2, 0, false, 40)).toBe("queued follow-ups · 2")
+  expect(steerHeader(2, 0, false, 80)).toBe("queued follow-ups · 2 · sent at the next step · Select (↑) · Clear all (ctrl+x)")
+  // The explanation drops first, so the keys stay at 80 columns.
+  expect(steerHeader(1, 0, false, 67)).toBe("queued follow-ups · 1 · Select (↑) · Clear all (ctrl+x)")
+  expect(steerHeader(2, 0, false, 48)).toBe("queued follow-ups · 2 · Select (↑)")
+  expect(steerHeader(2, 0, false, 30)).toBe("queued follow-ups · 2")
   expect(steerHeader(8, 5, false, 31)).toBe("queued follow-ups · 8 · +5 more")
-  expect(steerHeader(2, 0, true, 100)).toBe("queued follow-ups · 2 · ↑↓ select · enter edit · del remove · ctrl+x clear all · esc back")
-  expect(steerHeader(2, 0, true, 60)).toBe("queued follow-ups · 2 · ↑↓ select · del remove · esc back")
-  expect(steerHeader(2, 0, true, 45)).toBe("queued follow-ups · 2 · del remove · esc back")
+  expect(steerHeader(2, 0, true, 100)).toBe("queued follow-ups · 2 · Select (↑↓) · Edit (enter) · Remove (del) · Clear all (ctrl+x) · Back (esc)")
+  expect(steerHeader(2, 0, true, 60)).toBe("queued follow-ups · 2 · Remove (del) · Back (esc)")
+  expect(steerHeader(2, 0, true, 45)).toBe("queued follow-ups · 2 · Back (esc)")
   expect(steerLine("one", 1, 40)).toBe("one · 1 attachment")
   expect(steerLine("one", 2, 40)).toBe("one · 2 attachments")
   expect(steerLine("a long follow-up that will not fit", 1, 20)).toBe("a lo… · 1 attachment")
@@ -167,7 +170,7 @@ test("the focused queue keeps the highlighted follow-up in view", async () => {
     const rows = m.rows()
     expect(rows.find((row) => row.includes("●"))).toContain("follow up 4")
     expect(rows.find((row) => row.includes("queued follow-ups"))).toContain("+2 more")
-    expect(rows.find((row) => row.includes("queued follow-ups"))).toContain("esc back")
+    expect(rows.find((row) => row.includes("queued follow-ups"))).toContain("Back (esc)")
   } finally { await m.done() }
 })
 

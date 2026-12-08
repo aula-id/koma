@@ -2,6 +2,7 @@
 """Prepare or validate the complete, target-specific offline terminal payload."""
 import argparse
 import base64
+import fnmatch
 import hashlib
 import json
 import os
@@ -49,10 +50,20 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+TEST_PATTERNS = ('*.test.ts', '*.test.tsx', '*.test-fixture.ts')
+
+
+def is_test_file(path):
+    return any(fnmatch.fnmatch(path.name, pattern) for pattern in TEST_PATTERNS)
+
+
 def inputs():
     paths = [ROOT / 'scripts/prepare-terminal.py']
     for name in ['src', 'assets']:
-        paths.extend(p for p in (ROOT / 'src-term' / name).rglob('*') if p.is_file() and p.name != '.DS_Store')
+        paths.extend(
+            p for p in (ROOT / 'src-term' / name).rglob('*')
+            if p.is_file() and p.name != '.DS_Store' and not (name == 'src' and is_test_file(p))
+        )
     paths.extend(ROOT / 'src-term' / name for name in ['package.json', 'bun.lock', 'tsconfig.json'])
     return {p.relative_to(ROOT).as_posix(): digest(p) for p in sorted(paths)}
 
@@ -209,7 +220,8 @@ def prepare(target):
         stage = tmp / 'payload'
         stage.mkdir()
         for name in ['src', 'assets']:
-            shutil.copytree(ROOT / 'src-term' / name, stage / name)
+            ignore = shutil.ignore_patterns(*TEST_PATTERNS) if name == 'src' else None
+            shutil.copytree(ROOT / 'src-term' / name, stage / name, ignore=ignore)
         for name in ['package.json', 'bun.lock', 'tsconfig.json']:
             shutil.copy2(ROOT / 'src-term' / name, stage / name)
         os_name, arch, _, checksum = TARGETS[target]

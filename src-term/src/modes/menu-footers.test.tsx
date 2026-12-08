@@ -30,9 +30,10 @@ for (const [width, height] of [[50, 24], [80, 28]] as const) {
   test(`provider form draws Save and Cancel and the footer follows the stop / ${width}x${height}`, async () => {
     const cases: [object, string[], string[]][] = [
       [prov(0), ["Edit (enter)", "Field (tab)", "Discard (esc)"], ["Save (enter)"]],
+      [prov(0, { providers: [{ name: "Ex", endpoint: "https://x" }], prov_replace: 0 }), ["Edit (enter)", "Back (esc)"], ["Discard (esc)"]],
       [prov(0, { provider_editing: true }), ["Confirm field (enter)", "Stop editing (esc)"], ["Save (enter)"]],
-      [prov(3), ["Save (enter)", "Field (tab)"], ["Discard (enter)"]],
-      [prov(4), ["Discard (enter)"], ["Save (enter)"]],
+      [prov(3), ["Save (enter)", "Field (tab)"], ["Cancel (enter)"]],
+      [prov(4), ["Cancel (enter)", "Back (esc)"], ["Save (enter)", "Discard"]],
       [prov(0, {}, { name: "", endpoint: "" }), ["Back (esc)"], ["Discard (esc)"]],
     ]
     for (const [mode, has, hasNot] of cases) {
@@ -73,7 +74,7 @@ test("model form footer follows the stop", async () => {
     [model(1), ["Choose (enter)"]],
     [model(0, { model_editing: true }), ["Confirm field (enter)", "Stop editing (esc)"]],
     [model(4), ["Save (enter)"]],
-    [model(5), ["Discard (enter)"]],
+    [model(5), ["Cancel (enter)", "Back (esc)"]],
   ]
   for (const [mode, has] of cases) {
     const h = await show(mode)
@@ -222,14 +223,14 @@ for (const [width, height] of sizes) {
     try {
       const fa = await a.frame()
       expect(fa).toContain("Workdir · 2")
-      expect(fa).toContain("edit (enter)")
-      expect(fa).toContain("remove (d)")
+      expect(fa).toContain("Edit (enter)")
+      expect(fa).toContain("Remove (d)")
       const fb = await b.frame()
       expect(fb).toContain("Allowed dirs · 0")
       expect(fb).toContain("No directories. Press a to add one.")
-      expect(fb).toContain("add (a)")
-      expect(fb).not.toContain("edit (enter)")
-      expect(fb).not.toContain("remove (d)")
+      expect(fb).toContain("Add (a)")
+      expect(fb).not.toContain("Edit (enter)")
+      expect(fb).not.toContain("Remove (d)")
     } finally { await a.done(); await b.done() }
   })
 

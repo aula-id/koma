@@ -70,6 +70,7 @@ fn sample_session_snapshot() -> SessionSnapshot {
             transcript: vec!["scanned src/".to_string()],
             messages: vec![ChatMessage::new(Role::User, "scan")],
             live_text: "streaming report…".to_string(),
+            latest: "streaming report…".to_string(),
             committed_reasoning: Vec::new(),
             messages_base: 0,
         }],

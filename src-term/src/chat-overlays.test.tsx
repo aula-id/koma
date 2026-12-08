@@ -33,7 +33,7 @@ const COMMANDS: [string, string][] = [
   ["/clear", "Clear the chat history (keeps system prompt + archive)"],
   ["/usage", "Show the cost and token usage dashboard"],
   ["/rename", "Rename the current session"],
-  ["/select", "Dump full history to terminal for native copy (viewport is already selectable)"],
+  ["/select", "Print the full history to the terminal for native copy"],
   ["/notification", "Search saved session and App notifications"],
   ["/help", "List the available commands"],
   ["/update", "Install the latest koma and reopen this session"],
@@ -153,7 +153,7 @@ test("popup and rewind titles show the position when rows are clipped", async ()
   const entries = Array.from({ length: 12 }, (_, index) => `message ${index}`)
   const r = await mount(snapOf(), 80, 24, { entries, selected: 4 })
   try {
-    expect(r.frame()).toContain(" edit a previous message 5/12 ")
+    expect(r.frame()).toContain(" edit a previous message · newest last 5/12 ")
   } finally { await r.done() }
   const few = await mount(snapOf({ input: "/he", cursor: 3, command_palette: [{ name: "/help", desc: "List" }], palette_sel: 0 }), 80, 24)
   try {
@@ -233,12 +233,27 @@ test("rewind rows end in an ellipsis inside the frame and the hint fits the widt
       const lines = r.lines()
       const row = lines.find((line) => line.includes("a shared prefix"))!
       expect(row).toMatch(/…\s*│/)
-      const hint = lines.find((line) => line.includes("Esc cancel"))!
-      expect(hint).toMatch(/│.*Esc cancel\s*│/)
-      if (width === 80) expect(hint).toContain("↑↓ select · pgup/pgdn · home/end · Enter rewind · Esc cancel")
-      else expect(hint).toContain("Enter rewind · Esc cancel")
+      const hint = lines.find((line) => line.includes("Cancel (esc)"))!
+      expect(hint).toMatch(/│.*Cancel \(esc\)\s*│/)
+      if (width === 80) expect(hint).toContain("Select (↑↓) · Page (pgup/pgdn) · Rewind (enter) · Cancel (esc)")
+      else expect(hint).toContain("Rewind (enter) · Cancel (esc)")
     } finally { await r.done() }
   }
+})
+
+test("rewind rows are numbered, the newest is tagged, and the box fits a short list / 80x24", async () => {
+  const r = await mount(snapOf(), 80, 24, { entries: ["Where is settle used?", "Refactor the paint loop", "Where is settle used?"], selected: 2 })
+  try {
+    const lines = r.lines()
+    const top = lines.findIndex((line) => line.includes("edit a previous message · newest last"))
+    expect(top).toBeGreaterThanOrEqual(0)
+    expect(lines[top + 1]).toMatch(/│ #1 Where is settle used\? +│/)
+    expect(lines[top + 2]).toContain("#2 Refactor the paint loop")
+    expect(lines[top + 3]).toMatch(/#3 Where is settle used\? · latest +│/)
+    // Three entries, the hint and the border: no empty rows.
+    expect(lines[top + 4]).toContain("Cancel (esc)")
+    expect(lines[top + 5]).toMatch(/╰─+╯/)
+  } finally { await r.done() }
 })
 
 test("fitRow keeps the label and shortens the description first", () => {

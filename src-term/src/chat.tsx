@@ -1,4 +1,4 @@
-import { BoxRenderable, CodeRenderable, type RenderNodeContext } from "@opentui/core"
+import { BoxRenderable, CodeRenderable, TextRenderable, type RenderNodeContext } from "@opentui/core"
 import { holdSyntax, markdownHighlighter, noteSyntaxUse } from "./syntax.ts"
 import type { MarkdownRenderable, PasteEvent, Renderable, ScrollBoxRenderable, SyntaxStyle, TextareaRenderable, TextareaAction } from "@opentui/core"
 import { useKeyboard, useRenderer } from "@opentui/react"
@@ -19,7 +19,7 @@ import {
   windowEnd,
 } from "./history.ts"
 import { FolderGuide } from "./dirs.tsx"
-import { PALETTE_VISIBLE, commandSuggestions, fitRow, paletteRows, paletteTarget, paletteWindow, type PaletteMove } from "./palette.ts"
+import { PALETTE_VISIBLE, commandSuggestions, fitRow, labelColumn, padLabel, paletteRows, paletteTarget, paletteWindowRows, paletteWindow, type PaletteMove } from "./palette.ts"
 import { forwardKey } from "./keys.ts"
 import {
   showImagePath,
@@ -306,6 +306,13 @@ export function HistoryPane({
   })
   const [following, setFollowing] = useState(true)
   const [sticky, setSticky] = useState<ChatMessage | null>(null)
+  // The transcript column's laid-out width, for the sticky row's ellipsis; seeded from the root's content width.
+  const renderer = useRenderer()
+  const [paneWidth, setPaneWidth] = useState(() => Math.max(1, renderer.width - 4))
+  const onPaneSize = useRef(function (this: Renderable) {
+    const next = this.width
+    if (next > 0) setPaneWidth((current) => current === next ? current : next)
+  }).current
   // Moved during render, so no commit mounts the stale window and then drops its rows.
   const [seen, setSeen] = useState({ rows, historyKey })
   const pressureCleanup = useRef(() => {})
@@ -468,7 +475,6 @@ export function HistoryPane({
   fillRef.current = fillShortTail
   // A resize changes the viewport, not the rows: check after each completed frame.
   // The cheap guards return at once unless every loaded row is mounted.
-  const renderer = useRenderer()
   useEffect(() => {
     const check = () => fillRef.current()
     renderer.on("frame", check)
@@ -657,13 +663,24 @@ export function HistoryPane({
         next = owner?.role === "user" ? owner : null
         continue
       }
-      if (pos + user.height <= top) {
+      // Rows from the band's top to its first text row (its top padding), read from the layout.
+      const text = bandTextOffset(user)
+      if (pos + text < top) {
+        // The band's text has scrolled out: this is the turn being read. The sticky row covers
+        // what is left of the band, so no sliver of it shows under the sticky.
         next = messageAt(sessionRef.current, index)
-      } else {
-        break
+        continue
       }
+      // The band's own text is on screen: it labels itself. Above a band that starts lower, the
+      // sticky row hides the top row, so the older prompt is named only while a row of its turn
+      // other than the gap shows under it; otherwise it would name rows that are not shown.
+      if (pos - top <= 1 + TURN_GAP) next = null
+      break
     }
-    setSticky((current) => (current?.content === next?.content && current?.role === next?.role ? current : next))
+    // A short viewport keeps its rows for the transcript.
+    const view = box.viewport?.height ?? box.height
+    if (view < STICKY_MIN_VIEW) next = null
+    setSticky((current) => (current?.content === next?.content && current?.role === next?.role && current?.attachments === next?.attachments ? current : next))
   }
 
   function syncScroll(direction?: string) {
@@ -757,12 +774,7 @@ export function HistoryPane({
 
   return (
     <box flexGrow={1} flexBasis={0} minHeight={0} flexDirection="column">
-      {sticky ? (
-        <box flexShrink={0} backgroundColor={theme.bg}>
-          <UserBand message={sticky} theme={theme} muted />
-        </box>
-      ) : null}
-      <box flexGrow={1} flexBasis={0} minHeight={0}>
+      <box flexGrow={1} flexBasis={0} minHeight={0} onSizeChange={onPaneSize}>
         <scrollbox
           ref={scrollRef}
           flexGrow={1}
@@ -785,24 +797,58 @@ export function HistoryPane({
           </CardContext.Provider>
         </scrollbox>
         <SolidScrollBar source={scrollRef} theme={theme} />
-        {following ? null : <LatestHint theme={theme} onPress={jumpToLatest} />}
+        {sticky ? <StickyPrompt message={sticky} theme={theme} width={paneWidth} /> : null}
       </box>
+      {following ? null : <LatestHint theme={theme} onPress={jumpToLatest} />}
     </box>
   )
 }
+
+/** Viewport rows below which the sticky prompt is hidden: the transcript needs them more. */
+const STICKY_MIN_VIEW = 6
+/** The transcript grid around the sticky row: its left padding, its right padding and the scrollbar. */
+const STICKY_LEFT = 1
+const STICKY_RIGHT = 2
+/** The bar and the text's own padding inside the sticky row. */
+const STICKY_CHROME = 1 + 1 + 1
+
+/**
+ * The prompt that owns the rows on screen, as one dim row laid over the transcript's top row.
+ * It sits on the inline band's grid (same bar column and right edge) and takes no layout row,
+ * so it also covers what is left of a band that is scrolling out.
+ */
+const StickyPrompt = memo(function StickyPrompt({ message, theme, width }: { message: ChatMessage; theme: Theme; width: number }) {
+  const room = Math.max(1, width - STICKY_LEFT - STICKY_RIGHT - STICKY_CHROME)
+  return (
+    <box position="absolute" top={0} left={0} right={0} height={1} zIndex={2} paddingLeft={STICKY_LEFT} paddingRight={STICKY_RIGHT}>
+      <box flexGrow={1} height={1} flexDirection="row" backgroundColor={theme.panel}>
+        <box width={1} height={1} flexShrink={0} backgroundColor={theme.accent} />
+        {/* The text sits in a padded box, as in the band: padding on a <text> is not drawn. */}
+        <box flexGrow={1} height={1} paddingLeft={1}>
+          <text wrapMode="none" fg={theme.dim}>{fitCells(stickyPreview(message.content, message.attachments), room)}</text>
+        </box>
+      </box>
+    </box>
+  )
+})
 
 const LATEST_HINT = " Latest \u2193 (end) "
 
 /** Layouts a card toggle waits for its new height before it lets go of the header. */
 const CARD_SETTLE_FRAMES = 4
 
-/** Bottom-right over the transcript while it is not following; takes no layout row. */
+/**
+ * A row of its own under the transcript while it is not following, right-aligned on the grid.
+ * It never paints over content (code frames, cards, bands); the viewport gives up its bottom row.
+ */
 const LatestHint = memo(function LatestHint({ theme, onPress }: { theme: Theme; onPress: () => void }) {
   const [hot, setHot] = useState(false)
   const handlers = useRef({ over: () => setHot(true), out: () => setHot(false) }).current
   return (
-    <box position="absolute" right={1} bottom={0} height={1} zIndex={2} backgroundColor={theme.bg} onMouseOver={handlers.over} onMouseOut={handlers.out} onMouseDown={onPress}>
-      <text fg={hot ? theme.accent : theme.dim}>{LATEST_HINT}</text>
+    <box height={1} flexShrink={0} flexDirection="row" justifyContent="flex-end" paddingRight={STICKY_RIGHT}>
+      <box height={1} flexShrink={0} onMouseOver={handlers.over} onMouseOut={handlers.out} onMouseDown={onPress}>
+        <text height={1} wrapMode="none" fg={hot ? theme.accent : theme.dim}>{LATEST_HINT}</text>
+      </box>
     </box>
   )
 })
@@ -837,6 +883,23 @@ function groupTurns(messages: ChatMessage[], offset: number, head = offset): Tur
 /** The loaded message at absolute history index `index`, or null when it is not loaded. */
 function messageAt(session: SessionSnap, index: number): ChatMessage | null {
   return session.messages[index - (session.base ?? 0)] ?? null
+}
+
+/** Rows between turns (the transcript column's gap). */
+const TURN_GAP = 1
+
+/** Rows from a mounted user band's top to its first text row: the band's top padding. */
+function bandTextOffset(band: Renderable): number {
+  const first = (node: Renderable): Renderable | null => {
+    if (node instanceof TextRenderable) return node
+    for (const child of node.getChildren()) {
+      const hit = first(child as Renderable)
+      if (hit) return hit
+    }
+    return null
+  }
+  const text = first(band)
+  return text ? Math.max(0, text.y - band.y) : 0
 }
 
 /** History index of a mounted turn box, or -1. */
@@ -901,13 +964,40 @@ export function pruneCards(open: Map<string, boolean>, calls: ReadonlySet<string
 }
 
 export const EMPTY_SESSION_TITLE = "New session"
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/**
+ * The composer's title for a session. A session the daemon has not named carries its uuid
+ * as the name: before the first prompt it is a "new session", after it the 8-character id the
+ * hub shows, never the 36-character uuid.
+ */
+export function sessionTitle(session: Pick<SessionSnap, "name" | "id" | "messages">): string {
+  const name = session.name.trim()
+  if (!name || !(UUID.test(name) || name === session.id)) return name
+  const started = session.messages.some((message) => message.role === "user")
+  return started ? name.slice(0, 8) : "new session"
+}
+
+/** "New session in <cwd>" on one row of `room` cells: the path loses its head. */
+export function emptySessionLine(cwd: string, room: number): string {
+  if (!cwd) return fitCells(EMPTY_SESSION_TITLE, room)
+  const lead = `${EMPTY_SESSION_TITLE} in `
+  const left = room - cellWidth(lead)
+  if (left < 8) return fitCells(`${lead}${cwd}`, room)
+  return `${lead}${fitCells(cwd, left, true)}`
+}
+
+// Root padding (4), the transcript's padding (2) and the scrollbar (1).
+const EMPTY_SESSION_INSET = 7
 export const EMPTY_SESSION_HINT = "Type a message and press Enter to start. /help shows every command and shortcut."
 
 /** A session with no messages yet: say where it runs and how to start. */
 const EmptySession = memo(function EmptySession({ cwd, theme }: { cwd: string; theme: Theme }) {
+  const { width } = useTerminalSize()
   return (
     <box flexDirection="column">
-      <text fg={theme.fg}>{cwd ? `${EMPTY_SESSION_TITLE} in ${cwd}` : EMPTY_SESSION_TITLE}</text>
+      <text fg={theme.fg} height={1} wrapMode="none">{emptySessionLine(cwd, Math.max(1, width - EMPTY_SESSION_INSET))}</text>
       <text fg={theme.dim}>{EMPTY_SESSION_HINT}</text>
     </box>
   )
@@ -941,6 +1031,7 @@ function Transcript({
   }, [session.messages])
   const live = Boolean(session.streaming || session.stream_reasoning)
   const running = Boolean(session.working || session.waiting)
+  const agents = useLiveAgents(session)
   const pending = session.pending_tool_calls.filter((call) => !used.has(call.id))
   const turns = groupTurns(session.messages, sourceOffset, head)
   const lastTurn = turns.length - 1
@@ -1006,6 +1097,7 @@ function Transcript({
                 syntaxStyle={syntaxStyle}
                 results={results}
                 live={running && turnAt === lastTurn}
+                agents={agents}
               />
             </box>
           ))}
@@ -1039,6 +1131,7 @@ const HistoryTurn = memo(function HistoryTurn({
   syntaxStyle,
   results,
   live,
+  agents = NO_AGENTS,
 }: {
   message: ChatMessage
   /** History index of the row; it never changes for a mounted row, which is keyed by it. */
@@ -1048,6 +1141,8 @@ const HistoryTurn = memo(function HistoryTurn({
   results: Map<string, ChatMessage>
   /** The owning turn is still running, so a call without a result may spin. */
   live: boolean
+  /** Running sub-agent ids; a row re-renders only when one of its own cards changes state. */
+  agents?: ReadonlySet<number>
 }) {
   if (message.role === "user") {
     if (message.content.startsWith(BASH_NUDGE_MARK) || message.content.startsWith(EXT_PROMPT_MARK)) {
@@ -1095,6 +1190,7 @@ const HistoryTurn = memo(function HistoryTurn({
               theme={theme}
               syntaxStyle={syntaxStyle}
               live={live}
+              background={inBackground(results.get(call.id), agents)}
             />
           ))}
         </box>
@@ -1102,7 +1198,8 @@ const HistoryTurn = memo(function HistoryTurn({
     </AssistantCard>
   )
 }, (prev, next) => prev.message === next.message && prev.live === next.live && prev.theme === next.theme && prev.syntaxStyle === next.syntaxStyle &&
-  (prev.message.tool_calls ?? []).every((call) => prev.results.get(call.id) === next.results.get(call.id)))
+  (prev.message.tool_calls ?? []).every((call) => prev.results.get(call.id) === next.results.get(call.id) &&
+    inBackground(prev.results.get(call.id), prev.agents ?? NO_AGENTS) === inBackground(next.results.get(call.id), next.agents ?? NO_AGENTS)))
 
 function pasteFence(): RegExp {
   return /<<<pasted_text n=(\d+) path="[^"]*">>>([\s\S]*?)<<<end_pasted_text n=\d+>>>/g
@@ -1135,34 +1232,42 @@ export function userPieces(content: string): UserPiece[] {
   return pieces
 }
 
-/** Sticky copy of a user message: two lines, then "..." when the rest is longer. */
-export function stickyPreview(content: string): string {
-  const lines = collapsePastedText(content).replace(/\n+$/, "").split("\n")
-  if (lines.length <= 2) return lines.join("\n")
-  return `${lines[0]}\n${lines[1]}\n...`
+/**
+ * Sticky copy of a user message: its first non-blank line, with ` …` when more follows.
+ * A message that holds only attachments is named after them (`Pasted Text #1`).
+ */
+export function stickyPreview(content: string, attachments: readonly Attachment[] = []): string {
+  const lines = collapsePastedText(content).split("\n").filter((line) => line.trim() !== "")
+  if (lines.length === 0) {
+    return attachments.map((item) => item.label || `${item.kind === "pasted_text" ? "Pasted Text" : "Image"} #${item.marker_n}`).join(" · ")
+  }
+  const first = lines[0]!.trimEnd()
+  return lines.length > 1 ? `${first} …` : first
 }
 
-function UserBand({
-  message,
-  theme,
-  muted = false,
-}: {
-  message: ChatMessage
-  theme: Theme
-  muted?: boolean
-}) {
-  const ink = muted ? theme.dim : theme.accent
-  const shown = muted ? stickyPreview(message.content) : message.content
-  const pieces = muted ? [] : userPieces(shown)
+export function UserBand({ message, theme }: { message: ChatMessage; theme: Theme }) {
+  const ink = theme.accent
+  const shown = message.content
+  const attachments = message.attachments ?? []
+  if (!shown && attachments.length > 0) {
+    // Only a paste or an image: still a user turn, so the band holds the pile.
+    return (
+      <box flexDirection="row" backgroundColor={theme.panel}>
+        <box width={1} backgroundColor={ink} />
+        <box flexGrow={1} flexDirection="column" paddingLeft={1} paddingRight={1} backgroundColor={theme.panel}>
+          <AttachmentPile attachments={attachments} theme={theme} />
+        </box>
+      </box>
+    )
+  }
+  const pieces = userPieces(shown)
   return (
     <box flexDirection="column" gap={1}>
       {shown ? (
         <box flexDirection="row" backgroundColor={theme.panel}>
           <box width={1} backgroundColor={ink} />
           <box flexGrow={1} flexDirection="column" paddingLeft={1} paddingRight={1} paddingTop={1} paddingBottom={1} backgroundColor={theme.panel}>
-            {muted ? shown.split("\n").map((line, index) => (
-              <text key={index} fg={ink}>{line || " "}</text>
-            )) : pieces.map((piece, index) => piece.kind === "mark" ? (
+            {pieces.map((piece, index) => piece.kind === "mark" ? (
               <text key={index} fg={ink}>{piece.text}</text>
             ) : piece.text.trim() ? (
               // Shown as typed: Markdown would hide `__init__` underscores and restyle `# notes`.
@@ -1171,7 +1276,7 @@ function UserBand({
           </box>
         </box>
       ) : null}
-      {muted ? null : <AttachmentPile attachments={message.attachments ?? []} theme={theme} />}
+      <AttachmentPile attachments={attachments} theme={theme} />
     </box>
   )
 }
@@ -1290,25 +1395,28 @@ function useStreamPaint(text: string, streaming: boolean): string {
   return streaming ? shown : text
 }
 
-/** Rows and columns a settled code frame adds on each side: its border and its padding. */
+/** Columns a settled code frame adds on each side: its border and its padding. */
 const CODE_FRAME_INSET = 2
+/** Rows a settled code frame adds above and below its code: the border only. */
+const CODE_FRAME_ROW = 1
 
 /**
  * A streaming fence is the in-place code widget, without the frame (a new box per token
  * would reparse the fence). Give it the frame's footprint as margins, so settling swaps
- * glyphs and nothing moves. The frame from `renderNode` takes no block margin above it
- * (its margin reads NaN), so neither does the live fence. OpenTUI resets the bottom margin
- * on each in-place update: this runs after every paint, before the frame is drawn.
+ * glyphs and nothing moves: the block's own margin (one row after any earlier block) and the
+ * border above, the border below, border and padding at the sides. OpenTUI resets the
+ * margins on in-place updates: this runs after every paint, before the frame is drawn.
  */
 function reserveCodeFrames(markdown: Renderable) {
-  const blocks = (markdown as unknown as { _blockStates?: Array<{ token?: { type?: string }; renderable?: Renderable }> })._blockStates
+  const blocks = (markdown as unknown as { _blockStates?: Array<{ token?: { type?: string }; renderable?: Renderable; marginTop?: number }> })._blockStates
   for (const child of markdown.getChildren()) {
     if (!(child instanceof CodeRenderable)) continue
     const state = blocks?.find((block) => block.renderable === child)
     const fence = state?.token ? state.token.type === "code" : child.filetype !== "markdown"
     if (!fence) continue
-    if (child.marginTop !== CODE_FRAME_INSET) child.marginTop = CODE_FRAME_INSET
-    if (child.marginBottom !== CODE_FRAME_INSET) child.marginBottom = CODE_FRAME_INSET
+    const top = (state?.marginTop ?? 0) + CODE_FRAME_ROW
+    if (child.marginTop !== top) child.marginTop = top
+    if (child.marginBottom !== CODE_FRAME_ROW) child.marginBottom = CODE_FRAME_ROW
     if (reserved.has(child)) continue
     reserved.add(child)
     child.width = "auto"
@@ -1318,14 +1426,7 @@ function reserveCodeFrames(markdown: Renderable) {
 }
 const reserved = new WeakSet<Renderable>()
 
-type ListNode = {
-  width?: number
-  content?: unknown
-  chunks?: Array<{ text?: string }>
-  getChildren?: () => ListNode[]
-}
-
-/** Keep lists as real blocks, then give each marker a gutter so wrapped lines hang. */
+/** Frame settled code fences; every other block keeps its default widget. */
 function renderMarkdownNode(token: { type?: string; lang?: string }, context: RenderNodeContext, streaming: boolean) {
   // A new box around the fence is a different widget, so OpenTUI destroys and
   // reparses the whole fence on every token. The default code widget updates in place.
@@ -1342,42 +1443,24 @@ function renderMarkdownNode(token: { type?: string; lang?: string }, context: Re
     }
     code.marginTop = 0
     code.marginBottom = 0
+    // marginTop 0 is a number, so the block's own margin wins: one row after an earlier block,
+    // none at the top of a reply. Unset, it reads NaN and the frame was glued to the block above.
+    // The border and the title separate the code, so no padding rows inside it.
     const frame = new BoxRenderable(code.ctx, {
       flexDirection: "column", width: "100%", minWidth: 0, flexShrink: 0,
       backgroundColor: codeBg,
       border: true, borderStyle: "single", borderColor: context.syntaxStyle.getStyle("conceal")?.fg ?? "#888888",
       titleColor: context.syntaxStyle.getStyle("default")?.fg,
       title: token.lang ? ` ${token.lang} ` : undefined,
-      paddingLeft: 1, paddingRight: 1, paddingTop: 1, paddingBottom: 1,
+      marginTop: 0,
+      paddingLeft: 1, paddingRight: 1,
     })
     frame.add(code)
     return frame
   }
-  if (token.type !== "list") return null
-  const list = context.defaultRender()
-  if (list) dressList(list)
-  return list
-}
-
-function dressList(list: ListNode) {
-  for (const row of list.getChildren?.() ?? []) {
-    const cells = row.getChildren?.() ?? []
-    const marker = cells[0]
-    const text = marker?.chunks?.[0]?.text
-    if (!marker || typeof text !== "string") continue
-    const trimmed = text.trim()
-    if (trimmed === "-" || /^\d+\.$/.test(trimmed)) {
-      const width = typeof marker.width === "number" ? marker.width : text.length
-      marker.width = width + 2
-    }
-    const content = cells[1]
-    if (!content) continue
-    for (const child of content.getChildren?.() ?? []) {
-      const nested = child.getChildren?.() ?? []
-      const nestedMarker = nested[0]?.getChildren?.()?.[0]?.chunks?.[0]?.text
-      if (typeof nestedMarker === "string") dressList(child)
-    }
-  }
+  // Lists keep OpenTUI's marker cell (`- ` / `1. `): the same gutter the streaming text has,
+  // so settling a list changes glyphs, not columns.
+  return null
 }
 
 export function Reasoning({
@@ -1442,12 +1525,44 @@ export function AttachmentPile({ attachments, theme }: {attachments: Attachment[
 const CARD_HEADER_CHROME = 2 + 2 + 2 + 2 + 2
 const INTERRUPTED = "interrupted"
 const INTERRUPTED_MARK = "\u2013"
+const BACKGROUND = "running in background"
+const BACKGROUND_MARK = "\u25cc"
+
+/**
+ * The sub-agent a background `task` call started (or queued), read from its immediate result:
+ * "started background sub-agent #3 (explore) ...". Null for any other call.
+ */
+export function backgroundAgentId(result: ChatMessage | undefined): number | null {
+  const match = result?.content.match(/^(?:started|queued) background sub-agent #(\d+)/)
+  return match ? Number(match[1]) : null
+}
+
+/** The call's background sub-agent is still running (or queued), from the live ids. */
+function inBackground(result: ChatMessage | undefined, live: ReadonlySet<number>): boolean {
+  if (live.size === 0) return false
+  const id = backgroundAgentId(result)
+  return id != null && live.has(id)
+}
+
+const NO_AGENTS: ReadonlySet<number> = new Set()
+
+/**
+ * Ids of the session's sub-agents that are running or queued. Keyed by a string, so the set
+ * keeps its identity while only their live text or step count changes.
+ */
+function useLiveAgents(session: SessionSnap): ReadonlySet<number> {
+  const ids: number[] = []
+  for (const row of session.subagents) if (row.status === "running" && typeof row.id === "number") ids.push(row.id)
+  for (const row of session.pending_subagents) if (typeof row.id === "number") ids.push(row.id)
+  const key = ids.join(",")
+  return useMemo(() => key ? new Set(key.split(",").map(Number)) : NO_AGENTS, [key])
+}
 /** Terminal columns outside a transcript card: pane padding, the rail and its gap. */
 const CARD_SEED_CHROME = 5
 
 /** The argument hint a card header fits beside its name at this card width. */
-function headerHint(args: string, name: string, interrupted: boolean, width: number): string {
-  const room = width - CARD_HEADER_CHROME - name.length - (interrupted ? INTERRUPTED.length + 2 : 0)
+function headerHint(args: string, name: string, aside: string, width: number): string {
+  const room = width - CARD_HEADER_CHROME - name.length - (aside ? aside.length + 2 : 0)
   const source = hintSource(args)
   return fitHint(source.text, room, source.path)
 }
@@ -1460,6 +1575,7 @@ export function ToolCard({
   digest: given,
   failed = false,
   live = true,
+  background = false,
 }: {
   call: ToolCall
   result?: ChatMessage
@@ -1471,21 +1587,25 @@ export function ToolCard({
   failed?: boolean
   /** A call without a result spins only while its turn runs; otherwise it is marked interrupted. */
   live?: boolean
+  /** The call started a background sub-agent that is still at work: not done yet. */
+  background?: boolean
 }) {
   const cards = useContext(CardContext)
   const renderer = useRenderer()
   const [open, setOpen] = useState(() => cards?.open.get(toolCardId(call.id)) === true)
   const [hot, setHot] = useState(false)
-  const done = Boolean(result)
-  const interrupted = !done && !live
+  const running = Boolean(result) && background && !failed
+  const done = Boolean(result) && !running
+  const interrupted = !result && !live
+  const aside = interrupted ? INTERRUPTED : running ? BACKGROUND : ""
   const name = call.function.name
   // Card width, seeded with the transcript's chrome and corrected by layout. A ref, not
   // state: a width change renders again only when the fitted hint changes.
   const width = useRef(Math.max(0, renderer.width - CARD_SEED_CHROME))
   const [, redraw] = useState(0)
   const header = useRef<BoxRenderable | null>(null)
-  const state = useRef({ open, id: call.id, args: call.function.arguments, name, interrupted })
-  state.current = { open, id: call.id, args: call.function.arguments, name, interrupted }
+  const state = useRef({ open, id: call.id, args: call.function.arguments, name, aside })
+  state.current = { open, id: call.id, args: call.function.arguments, name, aside }
   // Stable handlers: a fresh closure per render is a prop change OpenTUI must apply.
   const handlers = useRef({
     over: () => setHot(true),
@@ -1503,13 +1623,13 @@ export function ToolCard({
     size: function (this: Renderable) {
       const next = this.width
       if (next <= 0 || next === width.current) return
-      const { args, name, interrupted } = state.current
-      const before = headerHint(args, name, interrupted, width.current)
+      const { args, name, aside } = state.current
+      const before = headerHint(args, name, aside, width.current)
       width.current = next
-      if (headerHint(args, name, interrupted, next) !== before) redraw((n) => n + 1)
+      if (headerHint(args, name, aside, next) !== before) redraw((n) => n + 1)
     },
   }).current
-  const hint = headerHint(call.function.arguments, name, interrupted, width.current)
+  const hint = headerHint(call.function.arguments, name, aside, width.current)
   const digest = given ?? planDigest(call.function.arguments)
   const image = result ? showImagePath(result.content) : null
   return (
@@ -1525,14 +1645,14 @@ export function ToolCard({
         onMouseDown={handlers.toggle}
       >
         <text height={1} flexShrink={1} minWidth={0} wrapMode="none">
-          {done || interrupted ? (
-            <span fg={done ? (failed ? theme.error : theme.accent) : theme.dim}>{`${done ? (failed ? "✗" : "✓") : INTERRUPTED_MARK} `}</span>
+          {done || interrupted || running ? (
+            <span fg={done ? (failed ? theme.error : theme.accent) : theme.dim}>{`${done ? (failed ? "✗" : "✓") : running ? BACKGROUND_MARK : INTERRUPTED_MARK} `}</span>
           ) : (
             <Spinner color={theme.info} />
           )}
           <span fg={theme.fg}>{name}</span>
           {hint ? <span fg={theme.dim}>{`  ${hint}`}</span> : null}
-          {interrupted ? <span fg={theme.dim}>{`  ${INTERRUPTED}`}</span> : null}
+          {aside ? <span fg={theme.dim}>{`  ${aside}`}</span> : null}
         </text>
         <text flexShrink={0} fg={theme.dim}>{open ? "▾" : "▸"}</text>
       </box>
@@ -1580,9 +1700,10 @@ export const TRANSCRIPT_MIN = 3
 // Before the composer is measured: the chat's padding (2), the smallest composer (6) and the
 // queue's titled rule (1), plus the transcript's minimum.
 const STEER_RESERVE = 9 + TRANSCRIPT_MIN
-// Root padding (4) and the queue's own padding (4); the title also keeps clear of the corners.
+// Root padding (4), the transcript grid's insets (1 left, 2 right for the scrollbar) and the
+// queue's own padding (1); the title also keeps clear of the rule's ends.
 const STEER_INSET = 8
-const STEER_TITLE_INSET = 10
+const STEER_TITLE_INSET = 13
 
 /**
  * Queue rows that fit: 0 to STEER_ROWS. `space` is the height the transcript and the queue
@@ -1604,7 +1725,8 @@ export function steerLine(text: string, attachments: number, room: number): stri
 }
 
 const STEER_FOCUSED_DROP = [4, 2, 1, 3, 5] as const
-const STEER_IDLE_DROP = [3, 2, 1] as const
+// The explanation goes before the keys: a key that works is worth more than the prose.
+const STEER_IDLE_DROP = [1, 3, 2] as const
 
 /**
  * The queue header in `room` cells. It names the queue and its size, counts rows that do not
@@ -1620,8 +1742,8 @@ export function steerHeader(count: number, hidden: number, focused: boolean, roo
   ]
   for (const head of heads) {
     const segments = focused
-      ? [head, "↑↓ select", "enter edit", "del remove", "ctrl+x clear all", "esc back"]
-      : [head, "sent at the next step", "↑ select", "ctrl+x clear all"]
+      ? [head, "Select (↑↓)", "Edit (enter)", "Remove (del)", "Clear all (ctrl+x)", "Back (esc)"]
+      : [head, "sent at the next step", "Select (↑)", "Clear all (ctrl+x)"]
     const text = fitSegments(segments, focused ? STEER_FOCUSED_DROP : STEER_IDLE_DROP, room)
     if (cellWidth(text) <= room) return text
   }
@@ -1676,14 +1798,15 @@ function SteerList({ session, theme, selected, focused, size = UNMEASURED }: Ste
   const room = Math.max(1, width - STEER_INSET)
   const titleRoom = Math.max(1, width - STEER_TITLE_INSET)
   const header = steerHeader(count, Math.max(0, count - rows), focused, titleRoom)
+  // On the transcript's grid: its left padding, and its right padding plus the scrollbar.
   return (
+    <box flexShrink={0} paddingLeft={1} paddingRight={2}>
     <box
       border={BORDER_TOP}
       borderColor={theme.dim}
       title={header ? ` ${header} ` : undefined}
       titleColor={focused ? theme.accent : theme.dim}
-      paddingLeft={2}
-      paddingRight={2}
+      paddingLeft={1}
       flexDirection="column"
       flexShrink={0}
     >
@@ -1696,6 +1819,7 @@ function SteerList({ session, theme, selected, focused, size = UNMEASURED }: Ste
           </text>
         )
       })}
+    </box>
     </box>
   )
 }
@@ -1863,22 +1987,26 @@ function RewindOverlay({
     expected.current = absolute
   }
   const first = Math.max(0, Math.min(start, count - REWIND_VISIBLE))
-  const slots = Array.from({ length: REWIND_VISIBLE }, (_, index) => {
+  // Sized to its entries: a short history draws no empty rows.
+  const shownRows = Math.max(1, Math.min(count, REWIND_VISIBLE))
+  const slots = Array.from({ length: shownRows }, (_, index) => {
     const absolute = first + index
     return absolute < count ? rewind.entries[absolute] : null
   })
   // Root padding 2+2, border 2, padding 2.
   const room = Math.max(8, width - 8)
-  const title = count > REWIND_VISIBLE ? ` edit a previous message ${selected + 1}/${count} ` : " edit a previous message "
+  // A dim turn number before each row, so two entries with the same text are told apart.
+  const digits = String(Math.max(1, count)).length
+  const title = count > REWIND_VISIBLE ? ` edit a previous message · newest last ${selected + 1}/${count} ` : " edit a previous message · newest last "
   return (
     <box
-      height={REWIND_VISIBLE + 3}
+      height={shownRows + 3}
       flexShrink={0}
       border
       borderStyle="rounded"
-      borderColor={theme.dim}
+      borderColor={theme.accent}
       title={title}
-      titleColor={theme.dim}
+      titleColor={theme.accent}
       flexDirection="column"
       paddingLeft={1}
       paddingRight={1}
@@ -1897,7 +2025,11 @@ function RewindOverlay({
               backgroundColor={on ? theme.selBg : theme.bg}
               onMouseDown={() => pickRef.current(absolute)}
             >
-              <text wrapMode="none" fg={on ? theme.selFg : theme.fg}>{previewLine(entry, room)}</text>
+              <text wrapMode="none">
+                <span fg={on ? theme.selFg : theme.dim}>{`#${absolute + 1}`.padEnd(digits + 2)}</span>
+                <span fg={on ? theme.selFg : theme.fg}>{previewLine(entry, Math.max(1, room - digits - 2 - (absolute === count - 1 ? REWIND_LATEST.length : 0)))}</span>
+                {absolute === count - 1 ? <span fg={on ? theme.selFg : theme.dim}>{REWIND_LATEST}</span> : null}
+              </text>
             </box>
           )
         })}
@@ -1908,7 +2040,8 @@ function RewindOverlay({
 }
 
 const REWIND_VISIBLE = 7
-const REWIND_HINT = ["↑↓ select", "pgup/pgdn", "home/end", "Enter rewind", "Esc cancel"] as const
+const REWIND_HINT = ["Select (↑↓)", "Page (pgup/pgdn)", "First/last (home/end)", "Rewind (enter)", "Cancel (esc)"] as const
+const REWIND_LATEST = " · latest"
 /** Indices of REWIND_HINT in the order they give way on narrow terminals; Esc stays. */
 const REWIND_HINT_DROP = [2, 1, 0, 3] as const
 
@@ -2119,10 +2252,9 @@ export function SuggestPopup({
   onPress: (absolute: number) => void | Promise<void>
 }) {
   const { width: columns, height: lines } = useTerminalSize()
-  // A full-height popup keeps its fixed window; on a short terminal it gives rows back,
-  // down to its content, so the view above keeps at least three rows.
-  const cap = paletteRows(lines)
-  const visible = cap < PALETTE_VISIBLE ? Math.max(1, Math.min(cap, rows.length)) : PALETTE_VISIBLE
+  // Sized to its matches, capped by the terminal height, so it never draws empty rows
+  // and the view above keeps at least three rows.
+  const visible = paletteWindowRows(lines, rows.length)
   const signature = rows.map((row) => row.label).join("\n")
   const signatureRef = useRef(signature)
   const [start, setStart] = useState(0)
@@ -2151,6 +2283,8 @@ export function SuggestPopup({
   // Border 2 and the row's own padding 2; seeded from the root's content width.
   const room = Math.max(1, (measured ?? columns - 4) - 4)
   const shown = Array.from({ length: visible }, (_, index) => rows[first + index] ?? null)
+  // One description column for the window: labels pad to the widest, capped at a share of the row.
+  const column = labelColumn(shown.map((row) => row?.label ?? ""), room)
   const name = title.trim()
   const framed = rows.length > visible ? ` ${name} ${selected + 1}/${rows.length} ` : title
   return (
@@ -2177,6 +2311,7 @@ export function SuggestPopup({
             detail={row.detail}
             theme={theme}
             width={room}
+            labelWidth={column}
             path={paths}
             selected={absolute === selected}
             onPress={() => onPress(absolute)}
@@ -2827,7 +2962,8 @@ function Composer({
   const overflow = above > 0 || below > 0 ? ` ${[above > 0 ? `↑ ${above} more` : "", below > 0 ? `↓ ${below} more` : ""].filter(Boolean).join(" · ")} ` : ""
   // The border between its corners, the marker on the left, and the title's own spaces.
   const titleRoom = Math.max(0, width - 4 - 4 - (overflow ? cellWidth(overflow) + 2 : 0) - 2)
-  const title = session.name && titleRoom >= 2 ? ` ${fitCells(session.name, titleRoom)} ` : undefined
+  const named = sessionTitle(session)
+  const title = named && titleRoom >= 2 ? ` ${fitCells(named, titleRoom)} ` : undefined
   return (
     <box flexDirection="column" flexShrink={0}>
       {!session.awaiting_approval && chips ? <box height={1} flexShrink={0} flexDirection="row" columnGap={1} paddingLeft={1}>
@@ -2865,16 +3001,18 @@ function Composer({
         </text>
         {header.model ? <text height={1} flexShrink={0} wrapMode="none" fg={theme.dim}>{header.model}</text> : null}
       </box>
-      <Tips theme={theme} width={width} />
+      {paletteVisible && !interaction ? <PaletteHint theme={theme} width={width} files={!commandSuggestions(snap.global.command_palette, snap.global.palette_sel).rows.length} /> : <Tips theme={theme} width={width} />}
       <box flexDirection="column" flexShrink={0}>{interaction ?? (paletteVisible ? <Palette snap={snap} theme={theme} onPick={onPick} /> : null)}<FolderGuide draft={draft} cwd={session.cwd} theme={theme} /></box>
       <box height={boxHeight} flexShrink={0}>
+      {/* The accent marks the box that owns the keys. An open interaction (rewind, approval, a menu)
+          takes them, so the composer dims; the palette is not one, since typing still lands here. */}
       <box
         border
         borderStyle="rounded"
-        borderColor={focused ? theme.accent : theme.dim}
+        borderColor={focused && !interaction ? theme.accent : theme.dim}
         title={title}
         titleAlignment="right"
-        titleColor={theme.accent}
+        titleColor={focused && !interaction ? theme.accent : theme.dim}
         flexGrow={1}
         flexDirection="row"
         paddingLeft={0}
@@ -3117,6 +3255,26 @@ export function tipReveal(tip: string, count: number, width: number): string {
 // Root padding (4), the row's right padding (2), the bulb (2) and "Tips: " (6).
 const TIP_INSET = 14
 
+const PALETTE_HINT = ["Run (enter)", "Complete (tab)", "Select (↑↓)", "Page (pgup/pgdn)", "Close (esc)"] as const
+const FILE_HINT = ["Pick (enter)", "Complete (tab)", "Select (↑↓)", "Page (pgup/pgdn)", "Close (esc)"] as const
+/** Paging goes first, then the arrows, Tab and Enter; Esc stays. */
+const PALETTE_HINT_DROP = [3, 2, 1, 0] as const
+// Root padding (4), the row's left inset (2, under the bulb) and its right padding (2).
+const PALETTE_HINT_INSET = 8
+
+/** The `/` and `@` popup's keys, in the Tips row while the popup is open. */
+export function paletteHint(width: number, files = false): string {
+  return fitSegments(files ? FILE_HINT : PALETTE_HINT, PALETTE_HINT_DROP, Math.max(0, width - PALETTE_HINT_INSET))
+}
+
+const PaletteHint = memo(function PaletteHint({ theme, width, files }: { theme: Theme; width: number; files: boolean }) {
+  return (
+    <box height={1} flexShrink={0} paddingLeft={2} paddingRight={2}>
+      <text height={1} wrapMode="none" fg={theme.dim}>{paletteHint(width, files)}</text>
+    </box>
+  )
+})
+
 export function Tips({ theme, width, tips = COMPOSER_TIPS }: { theme: Theme; width: number; tips?: string[] }) {
   const [index, setIndex] = useState(0)
   const [count, setCount] = useState(0)
@@ -3313,6 +3471,7 @@ export function Choice({
   selected,
   neutral = false,
   width,
+  labelWidth,
   path = false,
   onPress,
 }: {
@@ -3322,6 +3481,8 @@ export function Choice({
   theme: Theme
   selected?: boolean
   width?: number
+  /** Pad (or cut) the label to this many cells, so descriptions line up across rows. */
+  labelWidth?: number
   path?: boolean
   onPress: () => void
 }) {
@@ -3329,7 +3490,8 @@ export function Choice({
   const bg = selected ? theme.selBg : hot ? theme.panel : theme.bg
   const labelFg = selected ? theme.selFg : hot ? theme.accent : neutral ? theme.dim : theme.accent
   const detailFg = selected ? theme.selFg : theme.dim
-  const fitted = width == null ? null : fitRow(label, detail ?? "", width, path)
+  const aligned = labelWidth != null && width != null && detail ? padLabel(label, labelWidth, path) : label
+  const fitted = width == null ? null : fitRow(aligned, detail ?? "", width, path)
   const shownLabel = fitted ? fitted.label : label
   const shownDetail = fitted ? fitted.detail : detail
   return (

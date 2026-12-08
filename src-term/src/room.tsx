@@ -12,7 +12,7 @@ import { saveScreen, savedScreen, splitLayout } from "./room-screen.ts"
 import { RoomLink, type EventInfo, type LaneInfo, type LaneRow, type ModelChoice, type RoomFrame } from "./room-link.ts"
 import { busySummary, clip, eventCells, laneCells, laneHeader, phaseMark, standing } from "./room-status.ts"
 import { classify } from "./room-suggest.ts"
-import { PALETTE_VISIBLE } from "./palette.ts"
+import { paletteWindowRows } from "./palette.ts"
 import { ModelPicker } from "./room-model.tsx"
 import { BrowseScreen, type BrowseData, type OpenItem } from "./room-browse.tsx"
 import { openRoom, stopRoom } from "./paths.ts"
@@ -343,7 +343,8 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   const ready = phase === "connected"
   // With the suggestion list open the composer takes most of a short screen; a transcript
   // squeezed into one or two rows would paint messages over each other, so it waits.
-  const popupHeight = options.open ? PALETTE_VISIBLE + 2 : 0
+  // The popup sizes itself to its matches (SuggestPopup): reserve the same rows, not a fixed window.
+  const popupHeight = options.open ? paletteWindowRows(height, options.rows.length) + 2 : 0
   const draftRows = Math.min(Math.max(1, Math.floor(height / 2) - 2), Math.max(1, draft.split("\n").length))
   const composerRows = 1 + 1 + popupHeight + draftRows + 2 + 2
   const roomy = !options.open || height - composerRows >= MIN_TRANSCRIPT_ROWS

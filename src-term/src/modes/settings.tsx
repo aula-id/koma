@@ -1,9 +1,9 @@
 import type { MenuData } from "./data.ts"
-import { button, select } from "./actions.ts"
+import { button, menuControls, select } from "./actions.ts"
 import type { ReactNode } from "react"
 import { useTerminalDimensions } from "@opentui/react"
 import { PALETTE_NAMES, type Theme } from "../theme.ts"
-import { Action, Controls, FieldList, InputField, Lines, Note, Panel, Paragraphs, nudge, sendKey, useBodyHeight, type Line } from "./bits.tsx"
+import { Action, Controls, FieldList, InputField, Lines, Note, Panel, Paragraphs, fitAsideText, nudge, sendKey, useBodyHeight, useFullscreen, type Line } from "./bits.tsx"
 import { flag, join, num, onOff, rec, rows, str, strings, type Rec } from "./read.ts"
 
 const GENERAL: { label: string; kind: "edit" | "paths" | "toggle" | "cycle" | "search"; value: (body: Rec) => string; raw?: (body: Rec) => string }[] = [
@@ -37,30 +37,53 @@ export function settingsView(
   send: (request: unknown) => void,
 ) {
   const page = str(body.page) || "quick"
-  if (body.search_editor) return pageOf(tabs(0, theme), "↑↓ browse · Enter choose / save · Esc back", searchEditor(body, theme, send))
-  if (body.picker) return pageOf(tabs(tabIndex(page), theme), "tab enter dir · ./ ~/ /abs · enter pick · esc cancel", pathPicker(rec(body.picker), theme, _onMove))
+  if (body.search_editor) return pageOf(tabs(0, theme), <Controls actions={menuControls("Settings", body)} theme={theme} send={send} />, searchEditor(body, theme, send))
+  if (body.picker) return pageOf(tabs(tabIndex(page), theme), <Controls actions={menuControls("Settings", body)} theme={theme} send={send} />, pathPicker(rec(body.picker), theme, _onMove))
   if (page === "provider_form") return pageOf(tabs(1, theme), providerFormHint(body, theme, send), providerForm(body, theme, _onMove, send))
   if (page === "model_form") return pageOf(tabs(3, theme), modelFormHint(body, theme, send), <ModelForm body={body} theme={theme} send={send} />)
   if (page === "oauth" && str(rec(body.oauth_flow).kind) && str(rec(body.oauth_flow).kind) !== "idle") {
     const flow = rec(body.oauth_flow)
     return pageOf(tabs(2, theme), oauthFormHint(flow, theme, send), oauthFlow(flow, theme, (index) => nudge(send, num(flow.cursor), index), send))
   }
-  if (page === "appearance") return pageOf("Appearance", "↑↓ select · enter apply · esc back", <Panel title="Theme" hot theme={theme}><Lines rows={PALETTE_NAMES.map((label) => ({ label, toggle: label === body.palette }))} selected={num(body.palette_sel)} theme={theme} onPress={_onMove} /></Panel>)
+  if (page === "appearance") return pageOf("Appearance", <Controls actions={menuControls("Settings", body)} theme={theme} send={send} />, <Panel title="Theme" hot theme={theme}><Lines rows={PALETTE_NAMES.map((label) => ({ label, radio: label === body.palette }))} selected={num(body.palette_sel)} theme={theme} onPress={_onMove} /></Panel>)
   if (page === "general") return pageOf("General", quickFooter(body, theme, send), <Panel title="General" hot theme={theme}><GeneralFields body={body} theme={theme} focused send={send} /></Panel>)
-  if (page === "menu") return pageOf("Settings", "↑↓ select · enter open · esc back", <Lines rows={["Appearance", "General", "Providers", "OAuth", "Models"].map((label) => ({ label }))} selected={num(body.menu_sel)} theme={theme} onPress={_onMove} />)
+  if (page === "menu") return pageOf("Settings", keyBar(theme, send, [{ key: "enter", action: "open" }, { key: "esc", action: "back" }]), <Lines rows={["Appearance", "General", "Providers", "OAuth", "Models"].map((label) => ({ label }))} selected={num(body.menu_sel)} theme={theme} onPress={_onMove} />)
   if (page === "providers" || page === "oauth" || page === "models") {
-    return pageOf(tabs(tabIndex(page), theme, send), keyBar(theme, send, [
-      { key: "enter", action: page === "oauth" ? "connect" : "edit" },
-      { key: "ctrl+x", action: "delete" },
-      { key: "esc", action: "back" },
-    ]), page === "providers" ? providerDash(body, theme, wide, send) : page === "oauth" ? oauthDash(body, theme, wide, send) : modelDash(body, theme, wide, send))
+    return pageOf(tabs(tabIndex(page), theme, send), keyBar(theme, send, listParts(body, page)), page === "providers" ? providerDash(body, theme, wide, send) : page === "oauth" ? oauthDash(body, theme, wide, send) : modelDash(body, theme, wide, send))
   }
   return pageOf(tabs(0, theme, body.editing || body.list_editing ? undefined : send), quickFooter(body, theme, send), <QuickDash body={body} theme={theme} wide={wide} send={send} />)
 }
 
+/** Footer parts for the Providers, OAuth and Models lists: what Enter and Ctrl+X do for the current selection. */
+export function listParts(body: Rec, page: string): { key: string; action: string }[] {
+  let onRow: boolean
+  let armed: boolean
+  let add = "Add"
+  if (page === "providers") {
+    onRow = num(body.prov_sel) < rows(body.providers).length
+    armed = Boolean(body.prov_delete_armed)
+  } else if (page === "oauth") {
+    onRow = num(body.oauth_sel) < rows(body.oauth_drafts).length
+    armed = body.oauth_armed != null && body.oauth_armed !== false
+    add = "Connect"
+  } else {
+    const sel = num(body.model_sel)
+    onRow = sel >= 5
+    armed = Boolean(body.model_delete_armed)
+    if (sel >= 2 && sel <= 4) add = "Show"
+  }
+  if (armed && onRow) return [{ key: "ctrl+x", action: "Confirm" }, { key: "esc", action: "Cancel" }]
+  return [
+    ...(page === "models" ? [{ key: "↑↓", action: "Move" }] : []),
+    onRow ? { key: "enter", action: page === "oauth" ? "Connect" : "Edit" } : { key: "enter", action: add },
+    ...(onRow ? [{ key: "ctrl+x", action: "Delete" }] : []),
+    { key: "esc", action: "Back" },
+  ]
+}
+
 function tabs(active: number, theme: Theme, send?: (request: unknown) => void) {
   return <box flexDirection="row" flexWrap="wrap" columnGap={1} rowGap={0}>
-    {TABS.map((tab, index) => <Action key={tab} label={tab} primary={index === active} disabled={!send} theme={theme} onPress={() => { if (send) sendKey(send, { Char: String(index + 1) }) }} />)}
+    {TABS.map((tab, index) => <Action key={tab} label={tab} primary={index === active} disabled={!send && index !== active} theme={theme} onPress={() => { if (send) sendKey(send, { Char: String(index + 1) }) }} />)}
   </box>
 }
 
@@ -78,12 +101,17 @@ function QuickDash({ body, theme, wide, send }: { body: Rec; theme: Theme; wide:
   const { ref, height } = useBodyHeight(Math.max(4, terminalRows - SURFACE_CHROME - footerRows(body, terminalColumns - 4) + 1))
   const editing = Boolean(body.editing)
   const generalRows = (body.list_editing ? Math.max(1, strings(num(body.field) === 4 ? body.allowed_folders : body.workdir).length) : GENERAL.length) + (editing ? 3 : 0)
-  const summaries = wide && height >= 22 && !editing && !body.list_editing
+  const roles = roleLines(body)
+  // Size the summary row to the roles it lists (title borders add two rows), so none hides behind a scrollbar.
+  const infoRows = Math.max(3, Math.min(ROLES.length, roles.length) + 2)
+  const plain = !editing && !body.list_editing
+  const summaries = wide && height >= infoRows + 16 && plain
+  const oneLine = !summaries && plain && height >= 14
   const focus = str(body.quick_focus) || "appearance"
   const listTitle = num(body.field) === 4 ? "Allowed dirs" : "Workdir"
   const listCount = strings(num(body.field) === 4 ? body.allowed_folders : body.workdir).length
   // Split the body the way the flex layout below does, so the first frame already shows the settled window.
-  const avail = summaries ? height - 7 : height
+  const avail = summaries ? height - infoRows - 1 : oneLine ? height - 2 : height
   const generalMax = generalRows + 2
   const appearanceMax = PALETTE_NAMES.length + 2
   let appearanceRows: number
@@ -102,9 +130,9 @@ function QuickDash({ body, theme, wide, send }: { body: Rec; theme: Theme; wide:
   const appearanceVisible = Math.max(1, Math.min(PALETTE_NAMES.length, appearanceRows - 2))
   const generalVisible = Math.max(1, Math.min(generalRows, generalBoxRows - 2 - inputRows))
   const appearanceBox = (
-    <Panel title="Appearance" mark={0} hot={focus === "appearance"} theme={theme}>
+    <Panel title="Appearance" hot={focus === "appearance"} theme={theme}>
       <Lines
-        rows={PALETTE_NAMES.map((name) => ({ label: name, toggle: name === (str(body.palette) || "dark") }))}
+        rows={PALETTE_NAMES.map((name) => ({ label: name, radio: name === (str(body.palette) || "dark") }))}
         selected={focus === "appearance" ? num(body.palette_sel) : -1}
         theme={theme}
         visible={appearanceVisible}
@@ -116,25 +144,25 @@ function QuickDash({ body, theme, wide, send }: { body: Rec; theme: Theme; wide:
     </Panel>
   )
   const generalBox = (
-    <Panel title={body.list_editing ? `${listTitle} · ${listCount}` : "General"} mark={body.list_editing ? undefined : 0} hot={focus === "general" || Boolean(body.list_editing)} theme={theme}>
+    <Panel title={body.list_editing ? `${listTitle} · ${listCount}` : "General"} hot={focus === "general" || Boolean(body.list_editing)} theme={theme}>
       <GeneralFields body={body} theme={theme} focused={focus === "general"} send={send} visible={generalVisible} />
     </Panel>
   )
-  const roles = roleLines(body)
   const info = (
-    <box height={6} flexShrink={0} flexDirection="row" gap={1}>
-      <RoleBox title="Providers" jump="2" lines={roles.map((row) => `${row.role}  ${row.provider}`)} theme={theme} send={send} />
-      <RoleBox title="Connections" jump="3" lines={roles.flatMap((row) => row.oauth ? [`${row.role}  ${row.oauth}`] : [])} theme={theme} send={send} />
-      <RoleBox title="Models" jump="4" lines={roles.map((row) => `${row.role}  ${row.model}`)} theme={theme} send={send} />
+    <box minHeight={infoRows} flexGrow={1} flexBasis={0} flexShrink={0} flexDirection="row" gap={1}>
+      <RoleBox title="Providers" jump="2" empty="No providers · Add (2)" lines={providerLines(body)} theme={theme} send={send} />
+      <RoleBox title="Connections" jump="3" empty="No connections · Connect (3)" lines={connectionLines(body)} theme={theme} send={send} />
+      <RoleBox title="Models" jump="4" empty="No models · Add (4)" lines={modelLines(body)} theme={theme} send={send} />
     </box>
   )
   return (
     <box ref={ref} flexDirection="column" flexGrow={1} flexBasis={0} minHeight={0} gap={1}>
-      <box flexDirection={wide ? "row" : "column"} flexGrow={1} flexBasis={0} minHeight={0} maxHeight={wide ? generalRows + 2 : PALETTE_NAMES.length + generalRows + 5} gap={1}>
+      <box flexDirection={wide ? "row" : "column"} flexGrow={1000} flexBasis={0} minHeight={0} maxHeight={wide ? generalRows + 2 : PALETTE_NAMES.length + generalRows + 5} gap={1}>
         <box width={wide ? "32%" : "100%"} flexGrow={wide ? 0 : 1} flexBasis={wide ? undefined : 0} flexShrink={1} minHeight={0} maxHeight={PALETTE_NAMES.length + 2} flexDirection="column">{appearanceBox}</box>
         <box flexGrow={wide ? 1 : 2} flexBasis={0} minWidth={0} minHeight={0} maxHeight={generalRows + 2} flexDirection="column">{generalBox}</box>
       </box>
       {summaries ? info : null}
+      {oneLine ? <box paddingLeft={1} flexShrink={0}><text fg={theme.dim} wrapMode="none">{`Providers ${rows(body.providers).length} (2) · Connections ${rows(body.oauth_drafts).length} (3) · Models ${rows(body.models).length} (4)`}</text></box> : null}
     </box>
   )
 }
@@ -149,7 +177,7 @@ function providerDash(body: Rec, theme: Theme, wide: boolean, send: (request: un
   }))
   return <box flexGrow={1} flexBasis={0} minHeight={0} flexDirection="column">
     <Panel title="Providers" hot theme={theme} actions={<Action label="+ Add (a)" primary={selected === list.length} theme={theme} onPress={() => sendKey(send, { Char: "a" })} />}>
-      <Lines rows={lines} selected={selected < list.length ? selected : -1} theme={theme} onPress={(index) => select(send, index)} />
+      {list.length === 0 ? <Note text="No providers yet. Add one (a)" theme={theme} /> : <Lines rows={lines} selected={selected < list.length ? selected : -1} theme={theme} onPress={(index) => select(send, index)} />}
     </Panel>
     {body.prov_delete_armed ? <Note text="Ctrl+X again deletes this provider" theme={theme} color={theme.warn} /> : null}
     {str(body.prov_msg) ? <Note text={str(body.prov_msg)} theme={theme} /> : null}
@@ -167,7 +195,7 @@ function oauthDash(body: Rec, theme: Theme, wide: boolean, send: (request: unkno
   }))
   return <box flexGrow={1} flexBasis={0} minHeight={0} flexDirection="column">
     <Panel title="OAuth" hot theme={theme} actions={<Action label="+ Connect (a)" primary={selected === list.length} theme={theme} onPress={() => sendKey(send, { Char: "a" })} />}>
-      <Lines rows={lines} selected={selected < list.length ? selected : -1} theme={theme} onPress={(index) => select(send, index)} />
+      {list.length === 0 ? <Note text="No connections yet. Connect one (a)" theme={theme} /> : <Lines rows={lines} selected={selected < list.length ? selected : -1} theme={theme} onPress={(index) => select(send, index)} />}
     </Panel>
     {body.oauth_armed != null && body.oauth_armed !== false ? <Note text="Ctrl+X again deletes this connection" theme={theme} color={theme.warn} /> : null}
   </box>
@@ -182,10 +210,10 @@ function modelDash(body: Rec, theme: Theme, wide: boolean, send: (request: unkno
   const add = (index: number) => { select(send, index); sendKey(send, "Enter") }
   return <box flexGrow={1} flexBasis={0} minHeight={0} flexDirection="column" gap={1}>
     <box flexDirection="row" flexShrink={0}>
-      {[["all", "All", 2], ["local", "Local", 3], ["global", "Global", 4]].map(([name, label, index]) => <Action key={name} label={String(label)} primary={onFilter ? selected === index : filter === name} theme={theme} onPress={() => { select(send, Number(index)); sendKey(send, "Enter") }} />)}
+      {[["all", "All", 2], ["local", "Local", 3], ["global", "Global", 4]].map(([name, label, index]) => <Action key={name} label={`${filter === name ? "●" : "○"} ${label}`} primary={onFilter && selected === index} theme={theme} onPress={() => { select(send, Number(index)); sendKey(send, "Enter") }} />)}
     </box>
-    <Panel title={`Models · ${list.length}`} hot theme={theme} actions={<><Action label="+ Global (a)" primary={selected === 0} theme={theme} onPress={() => add(0)} /><Action label="+ Session" primary={selected === 1} theme={theme} onPress={() => add(1)} /></>}>
-      <Lines rows={lines} selected={selected >= 5 ? selected - 5 : -1} theme={theme} onPress={(index) => select(send, index + 5)} />
+    <Panel title={`Models · ${list.length}`} hot={selected >= 5} theme={theme} actions={<><Action label="+ Global (a)" primary={selected === 0} theme={theme} onPress={() => add(0)} /><Action label="+ Session" primary={selected === 1} theme={theme} onPress={() => add(1)} /></>}>
+      {list.length === 0 ? <Note text="No models here yet. Add one (a)" theme={theme} /> : <Lines rows={lines} selected={selected >= 5 ? selected - 5 : -1} theme={theme} onPress={(index) => select(send, index + 5)} />}
     </Panel>
     {body.model_delete_armed ? <Note text="Ctrl+X again deletes this model" theme={theme} color={theme.warn} /> : null}
   </box>
@@ -201,11 +229,22 @@ function quickActions(body: Rec) {
     ])
   }
   const focus = str(body.quick_focus) || "appearance"
-  if (!body.editing) return [button(focus === "appearance" ? "Apply (enter)" : "Edit / toggle (enter)", "Enter"), button("Group (tab)", "Tab"), button("Back (esc)", "Esc")]
+  if (!body.editing) return [button(focus === "appearance" ? "Apply (enter)" : `${generalVerb(body)} (enter)`, "Enter"), button("Group (tab)", "Tab"), button("Back (esc)", "Esc")]
   return keyActions([
     { key: "enter", action: "done" },
     { key: "esc", action: "cancel" },
   ])
+}
+
+/** Enter hint for the highlighted General row, worded from the row's kind. */
+function generalVerb(body: Rec): string {
+  switch (GENERAL[num(body.field)]?.kind) {
+    case "toggle": return "Toggle"
+    case "cycle": return "Change"
+    case "edit": return "Edit"
+    case "paths": case "search": return "Open"
+    default: return "Edit"
+  }
 }
 
 function quickFooter(body: Rec, theme: Theme, send: (request: unknown) => void) {
@@ -223,25 +262,43 @@ function footerRows(body: Rec, width: number): number {
   return rows
 }
 
-const KEY_CODES: Record<string, string | { Char: string }> = { enter: "Enter", esc: "Esc", tab: "Tab", space: { Char: " " } }
+const KEY_CODES: Record<string, string | { Char: string }> = { "↑↓": "Down", enter: "Enter", esc: "Esc", tab: "Tab", space: { Char: " " } }
 
 function keyActions(parts: { key: string; action: string }[]) {
-  return parts.filter((p) => p.key !== "type").map((p) => button(`${p.action} (${p.key})`, KEY_CODES[p.key] ?? { Char: p.key.startsWith("ctrl+") ? p.key.slice(-1) : p.key }, p.key.startsWith("ctrl+") ? 2 : 0))
+  return parts.filter((p) => p.key !== "type").map((p) => button(`${p.action[0]!.toUpperCase()}${p.action.slice(1)} (${p.key})`, KEY_CODES[p.key] ?? { Char: p.key.startsWith("ctrl+") ? p.key.slice(-1) : p.key }, p.key.startsWith("ctrl+") ? 2 : 0))
 }
 
 function keyBar(theme: Theme, send: (request: unknown) => void, parts: { key: string; action: string }[]) {
   return <Controls actions={keyActions(parts)} theme={theme} send={send} />
 }
 
-function RoleBox({ title, jump, lines, theme, send }: { title: string; jump: string; lines: string[]; theme: Theme; send: (request: unknown) => void }) {
-  const shown = lines.length > 0 ? lines : ["none"]
+function RoleBox({ title, jump, empty, lines, theme, send }: { title: string; jump: string; empty: string; lines: string[]; theme: Theme; send: (request: unknown) => void }) {
+  const { ref, width } = useBodyHeight(1)
+  // Cut long entries with an ellipsis: the box is the label column (3) plus the scrollbar gutter wide.
+  const room = Math.max(4, width - 4)
+  const shown = (lines.length > 0 ? lines : [empty]).map((line) => fitAsideText(line, room))
   return (
     <Panel title={title} hot={false} theme={theme}>
-      <box flexGrow={1} flexBasis={0} minHeight={0} flexDirection="column" onMouseDown={() => sendKey(send, { Char: jump })}>
-        <Paragraphs lines={shown} theme={theme} />
+      <box ref={ref} flexGrow={1} flexBasis={0} minHeight={0} flexDirection="column" paddingLeft={3} onMouseDown={() => sendKey(send, { Char: jump })}>
+        <Paragraphs lines={shown} theme={theme} clip />
       </box>
     </Panel>
   )
+}
+
+/** Every provider with its endpoint. */
+function providerLines(body: Rec): string[] {
+  return rows(body.providers).map((row) => [str(row.name) || "provider", str(row.endpoint)].filter(Boolean).join("  "))
+}
+
+/** Every connection with its status. */
+function connectionLines(body: Rec): string[] {
+  return rows(body.oauth_drafts).map((row) => [str(row.label) || str(row.provider) || "connection", str(row.status)].filter(Boolean).join("  "))
+}
+
+/** Every model with its roles. */
+function modelLines(body: Rec): string[] {
+  return rows(body.models).map((row) => [str(row.name) || str(row.model_id), strings(row.roles).join(" ") || (flag(row.session_only) ? "session" : "global")].join("  "))
 }
 
 function roleLines(body: Rec): { role: string; model: string; provider: string; oauth: string }[] {
@@ -274,12 +331,14 @@ function GeneralFields({ body, theme, focused, send, visible }: { body: Rec; the
   }
   const selected = focused ? num(body.field) : -1
   const editing = focused && flag(body.editing)
-  const fields: Line[] = GENERAL.map((field) => ({ label: field.label, toggle: field.kind === "toggle" ? field.value(body) === "on" : undefined, detail: field.kind === "toggle" ? undefined : field.kind === "paths" ? "Edit directories ›" : field.value(body), color: field.kind === "cycle" ? "info" : undefined }))
+  const fields: Line[] = GENERAL.map((field) => ({ label: field.label.padEnd(GENERAL_LABEL_WIDTH), toggle: field.kind === "toggle" ? field.value(body) === "on" : undefined, toggleLayout: field.kind === "toggle" ? "detail" as const : undefined, detail: field.kind === "toggle" ? undefined : field.kind === "paths" ? "Edit directories ›" : field.value(body), color: field.kind === "cycle" ? "info" : undefined }))
   return <box flexGrow={1} flexBasis={0} minHeight={0} flexDirection="column">
     <Lines rows={fields} selected={selected} theme={theme} visible={visible} onPress={(index) => { if (!editing) pressGeneral(send, index, selected) }} />
     {editing ? <InputField field={GENERAL[selected]?.label} label={GENERAL[selected]?.label || "Value"} value={(GENERAL[selected]?.raw ?? GENERAL[selected]?.value)?.(body) ?? ""} active theme={theme} /> : null}
   </box>
 }
+
+const GENERAL_LABEL_WIDTH = Math.max(...GENERAL.map((field) => field.label.length))
 
 /** Toggle and cycle rows act on click; edit, path and search rows open on a click of the highlighted row. */
 function pressGeneral(send: (request: unknown) => void, index: number, selected: number) {
@@ -296,17 +355,17 @@ function pageOf(title: ReactNode, hint: ReactNode, children: ReactNode) {
 type Stop = "field" | "save" | "cancel"
 
 /** Footer for the provider and model forms, computed from where the cursor is and whether a field is being edited. */
-function formFooter(theme: Theme, send: (request: unknown) => void, editing: boolean, stop: Stop, empty: boolean, press: (stop: Stop) => void, editLabel = "Edit") {
-  const leave = empty ? "Back (esc)" : "Discard (esc)"
+function formFooter(theme: Theme, send: (request: unknown) => void, editing: boolean, stop: Stop, dirty: boolean, press: (stop: Stop) => void, editLabel = "Edit") {
+  const leave = dirty ? "Discard (esc)" : "Back (esc)"
   const actions = editing
     ? [button("Confirm field (enter)", "Enter"), button("Stop editing (esc)", "Esc")]
     : stop === "save"
       ? [button("Save (enter)", "Enter"), button("Field (tab)", "Tab"), button(leave, "Esc")]
       : stop === "cancel"
-        ? [button("Discard (enter)", "Enter"), button("Field (tab)", "Tab"), button(leave, "Esc")]
+        ? [button("Cancel (enter)", "Enter"), button("Field (tab)", "Tab"), button("Back (esc)", "Esc")]
         : [button(`${editLabel} (enter)`, "Enter"), button("Field (tab)", "Tab"), button(leave, "Esc")]
   return <box flexDirection="row" flexWrap="wrap" columnGap={1} flexShrink={0}>
-    {actions.map((action, index) => <Action key={index} label={action.label} primary={index === 0} theme={theme} onPress={() => {
+    {actions.map((action, index) => <Action key={index} label={action.label} theme={theme} onPress={() => {
       if (index === 0 && !editing && stop !== "field") press(stop)
       else send({ SendKey: action.key })
     }} />)}
@@ -314,9 +373,17 @@ function formFooter(theme: Theme, send: (request: unknown) => void, editing: boo
 }
 
 function FormButtons({ stop, theme, onSave, onCancel }: { stop: Stop; theme: Theme; onSave: () => void; onCancel: () => void }) {
+  const full = useFullscreen()
+  // Same cue as a highlighted Lines row: panel bar and accent text in fullscreen, the selection block otherwise.
+  const button = (label: string, on: boolean, onPress: () => void) => (
+    <box height={1} flexShrink={0} flexDirection="row" backgroundColor={on ? (full ? theme.panel : theme.selBg) : undefined} paddingRight={1} onMouseDown={onPress}>
+      <text fg={on ? (full ? theme.accent : theme.selFg) : theme.dim}>{on ? "› " : "  "}</text>
+      <text fg={on ? (full ? theme.accent : theme.selFg) : theme.fg}>{`[ ${label} ]`}</text>
+    </box>
+  )
   return <box flexDirection="row" flexShrink={0} columnGap={1}>
-    <Action label="Save" primary={stop === "save"} theme={theme} onPress={onSave} />
-    <Action label="Cancel" primary={stop === "cancel"} theme={theme} onPress={onCancel} />
+    {button("Save", stop === "save", onSave)}
+    {button("Cancel", stop === "cancel", onCancel)}
   </box>
 }
 
@@ -327,8 +394,9 @@ function providerStop(body: Rec): Stop {
 
 function providerFormHint(body: Rec, theme: Theme, send: (request: unknown) => void) {
   const modal = rec(body.prov_modal)
-  const empty = !str(modal.name) && !str(modal.endpoint) && !modal.api_key
-  return formFooter(theme, send, flag(body.provider_editing), providerStop(body), empty, (stop) => { select(send, stop === "save" ? 3 : 4); sendKey(send, "Enter") })
+  const original = body.prov_replace != null ? rows(body.providers)[num(body.prov_replace)] : undefined
+  const dirty = original ? str(modal.name) !== str(original.name) || str(modal.endpoint) !== str(original.endpoint) || str(modal.api_key) !== str(original.api_key) : Boolean(str(modal.name) || str(modal.endpoint) || modal.api_key)
+  return formFooter(theme, send, flag(body.provider_editing), providerStop(body), dirty, (stop) => { select(send, stop === "save" ? 3 : 4); sendKey(send, "Enter") })
 }
 
 function providerForm(body: Rec, theme: Theme, onMove: (index: number) => void, send: (request: unknown) => void) {
@@ -344,8 +412,8 @@ function providerForm(body: Rec, theme: Theme, onMove: (index: number) => void, 
   ]
   return (
     <box flexDirection="column" flexGrow={1} flexBasis={0} minHeight={0} gap={1}>
-      <text fg={theme.fg}>{body.prov_replace != null ? "Edit this provider" : "Add a provider"}</text>
-      {str(modal.api_type) ? <text fg={theme.dim}>{`Kind  ${str(modal.api_type)}`}</text> : null}
+      <box paddingLeft={2}><text fg={theme.fg}>{body.prov_replace != null ? "Edit this provider" : "Add a provider"}</text></box>
+      {str(modal.api_type) ? <box paddingLeft={2}><text fg={theme.dim}>{`Kind  ${str(modal.api_type)}`}</text></box> : null}
       {inputs.map((row, index) => <InputField key={row.label} field={row.label} secret={row.label === "API key"} label={row.label} value={row.value === "—" ? "" : row.value} placeholder={row.empty} active={field === index} editing={field === index && flag(body.provider_editing)} theme={theme} onPress={() => onMove(index)} />)}
       <FormButtons stop={providerStop(body)} theme={theme} onSave={() => { select(send, 3); sendKey(send, "Enter") }} onCancel={() => { select(send, 4); sendKey(send, "Enter") }} />
     </box>
@@ -406,9 +474,12 @@ function modelFormHint(body: Rec, theme: Theme, send: (request: unknown) => void
   const fields = modelFields(body)
   const active = fields[num(modal.field)]
   const stop: Stop = active === "save" ? "save" : active === "cancel" ? "cancel" : "field"
-  const empty = !str(modal.name) && !str(modal.query) && !str(modal.model_id) && strings(modal.roles).length === 0
+  const original = modal.editing_idx != null ? rows(body.models).find((row) => str(row.uuid) === str(modal.uuid)) : undefined
+  const dirty = original
+    ? str(modal.name) !== str(original.name) || str(modal.model_id) !== str(original.model_id) || num(modal.provider_idx) !== num(original.provider_idx) || strings(modal.roles).join(" ") !== strings(original.roles).join(" ") || str(modal.route) !== str(original.route)
+    : Boolean(str(modal.name) || str(modal.query) || str(modal.model_id) || strings(modal.roles).length)
   const editLabel = active === "name" || active === "model" ? "Edit" : "Choose"
-  return formFooter(theme, send, flag(body.model_editing), stop, empty, (which) => { select(send, fields.indexOf(which === "save" ? "save" : "cancel")); sendKey(send, "Enter") }, editLabel)
+  return formFooter(theme, send, flag(body.model_editing), stop, dirty, (which) => { select(send, fields.indexOf(which === "save" ? "save" : "cancel")); sendKey(send, "Enter") }, editLabel)
 }
 
 function ModelForm({ body, theme, send }: { body: Rec; theme: Theme; send: (request: unknown) => void }) {

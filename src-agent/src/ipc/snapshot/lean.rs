@@ -111,6 +111,7 @@ pub fn row_for_wire(agent: &SubAgentSnapshot) -> SubAgentSnapshot {
         transcript: Vec::new(),
         messages: Vec::new(),
         live_text,
+        latest: agent.latest.clone(),
         committed_reasoning: Vec::new(),
         messages_base: 0,
     }

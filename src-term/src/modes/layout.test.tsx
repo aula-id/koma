@@ -89,8 +89,8 @@ for (const [width, height] of [[50, 24], [80, 18], [100, 40]]) {
         if (body.editing) {
           expect(frame).toContain("Max turns")
           expect(frame).toContain("321")
-          expect(frame).toContain("done (enter)")
-          expect(frame).toContain("cancel (esc)")
+          expect(frame).toContain("Done (enter)")
+          expect(frame).toContain("Cancel (esc)")
         }
         if (body.quick_focus === "appearance") expect(frame).toContain("github dark")
         if (body.search_editor) {
@@ -169,8 +169,9 @@ test("chat keeps its composer, command palette and compact model overlay", async
       expect(frame).toContain(overlay ? "Second model" : "Manage settings")
       const lines = frame.split("\n")
       const top = lines.findIndex((line) => line.includes(overlay ? "choose" : "commands"))
-      expect(lines[top + 9]).toContain("╰")
-      if (overlay) expect(frame).toContain("● Second model")
+      // The overlay keeps its fixed budget; the slash popup is sized to its one match.
+      expect(lines[top + (overlay ? 9 : 2)]).toContain("╰")
+      if (overlay) expect(frame).toContain("› Second model")
     } finally { await act(async () => { await view.dispose() }) }
   }
 })

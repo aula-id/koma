@@ -1,8 +1,10 @@
+import { padLabel } from "../palette.ts"
 import { expect, test } from "bun:test"
 import { act, useState } from "react"
 import { testRender } from "@opentui/react/test-utils"
 import { ModeSurface } from "./surface.tsx"
-import { relativeTime } from "./panels.tsx"
+import { relativeTime, usageHintText } from "./panels.tsx"
+import { menuControls } from "./actions.ts"
 import { themeFor } from "../theme.ts"
 
 const SIZES: [number, number][] = [[50, 24], [80, 18]]
@@ -38,7 +40,8 @@ for (const [width, height] of SIZES) {
 
   test(`model search with no match says so at ${width}x${height}`, async () => {
     const frame = await frameOf({ Model: { sub: "role_pick", role: "main", query: "zzz", options: [["a", "A"]], filtered_indices: [], cursor: 0 } }, width, height)
-    expect(frame).toContain("No models match")
+    expect(frame).toContain("No models match \"zzz\"")
+    expect(frame).not.toContain("enter set")
     expect(frame).not.toContain("Nothing here yet")
   })
 
@@ -137,23 +140,21 @@ for (const [width, height] of SIZES) {
     expect(frame).not.toMatch(/[12] unread/)
   })
 
-  test(`usage hint stays on one row and keeps tab and esc at ${width}x${height}`, async () => {
+  test(`usage hint stays on one row, keeps Scroll, and repeats no on-screen action at ${width}x${height}`, async () => {
     for (const view of ["session", "global"]) {
       const frame = (await frameOf({ Usage: { view, range: "today" } }, width, height)).split("\n")
-      const hint = frame.filter((l) => l.includes("tab scope"))
+      const hint = frame.filter((l) => l.includes("Scroll (pgup/pgdn)"))
       expect(hint.length).toBe(1)
-      expect(hint[0]).toContain("esc back")
+      for (const gone of ["tab scope", "1–3 range", "m metric", "r refresh", "esc back"]) expect(hint[0]).not.toContain(gone)
     }
   })
-
-  test(`usage hint is built from the view at ${width}x${height}`, async () => {
-    const session = await frameOf({ Usage: { view: "session" } }, width, height)
-    expect(session).not.toContain("1–3 range")
-    expect(session.replace(/\s+/g, " ")).toContain("r refresh")
-    const global = await frameOf({ Usage: { view: "global", range: "today" } }, width, height)
-    expect(global).toContain("1–3 range")
-  })
 }
+
+test("usage hint lists only keys with no on-screen action and drops First/last before Select before Scroll", () => {
+  expect(usageHintText(200)).toBe("Select (←→) · Scroll (pgup/pgdn) · First/last (home/end)")
+  expect(usageHintText(40)).toBe("Select (←→) · Scroll (pgup/pgdn)")
+  expect(usageHintText(20)).toBe("Scroll (pgup/pgdn)")
+})
 
 test("todo list is a bounded share of a wide panel and the detail is dropped when narrow", async () => {
   const items = [{ content: "write code", status: "in_progress", priority: "high" }]
@@ -256,4 +257,34 @@ test("background polls with no entries stay silent after the first result", asyn
     expect(third).not.toContain("Refreshing…")
     expect(third).toContain(" No notifications yet")
   } finally { await act(async () => { await view.dispose() }) }
+})
+
+const HELP_ALL = [{ kind: "command", key: "/new", desc: "Spawn a new session" }, { kind: "keybinding", key: "Ctrl+E", desc: "Toggle internet mode (simple / full)" }]
+
+test("help is titled like the other screens and Enter says what it does on the highlighted row", async () => {
+  const frame = await frameOf({ Help: { all: HELP_ALL, filtered_idx: [0, 1], selected: 0, query: "" } }, 80, 24)
+  expect(frame).toContain("Help")
+  expect(frame).not.toMatch(/\/ help\b/)
+  expect(frame).toContain("Run command (enter)")
+  const onKey = await frameOf({ Help: { all: HELP_ALL, filtered_idx: [0, 1], selected: 1, query: "" } }, 80, 24)
+  expect(onKey).toContain("Close (enter)")
+  expect(onKey).not.toContain("Run command (enter)")
+  expect(menuControls("Help", { all: HELP_ALL, filtered_idx: [1], selected: 0 })[0]).toMatchObject({ label: "Close (enter)" })
+  expect(menuControls("Help", { all: HELP_ALL, filtered_idx: [], selected: 0 })[0]).toMatchObject({ label: "Run command (enter)", disabled: true })
+  expect(menuControls("Help", { all: HELP_ALL, selected: 0 })[0]).toMatchObject({ label: "Run command (enter)" })
+  expect(menuControls("Help", { all: HELP_ALL, selected: 0 })[0]?.disabled).toBeFalsy()
+})
+
+test("help aligns descriptions into one column and cuts long ones with an ellipsis", async () => {
+  const all = [
+    { kind: "command", key: "/new", desc: "Spawn a new session" },
+    { kind: "command", key: "/resume remote", desc: "Resume a remote session" },
+    { kind: "keybinding", key: "Esc", desc: "Interrupt while busy (kills still-blocking FG bash) and then keep going for a very long while here" },
+  ]
+  const frame = await frameOf({ Help: { all, filtered_idx: [0, 1, 2], selected: 0, query: "" } }, 80, 24, async (view) => { for (let n = 0; n < 4; n++) await act(async () => { await view.renderOnce() }) })
+  const col = (needle: string) => frame.split("\n").map((l) => l.indexOf(needle)).find((i) => i >= 0)
+  expect(col("Spawn")).toBe(col("Resume a"))
+  expect(col("Spawn")).toBe(col("Interrupt"))
+  // The row cut uses padLabel, which always ends a cut with an ellipsis.
+  expect(padLabel("Interrupt while busy (kills still-blocking FG bash)", 20).trimEnd()).toMatch(/…$/)
 })

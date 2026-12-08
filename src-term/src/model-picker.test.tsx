@@ -5,6 +5,7 @@ import { testRender } from "@opentui/react/test-utils"
 import { ModeSurface } from "./modes/surface.tsx"
 import { nativeMenuInput } from "./modes/bits.tsx"
 import { themeFor } from "./theme.ts"
+import { shortcutHintText, shortcutsFitCorner } from "./modes/panels.tsx"
 
 function spanAt(spans: { text: string; fg: RGBA }[], index: number) {
   let offset = 0
@@ -44,31 +45,69 @@ for(const [width,height] of [[50,24],[80,18],[100,40],[160,45]])test(`role picke
  expect(nativeMenuInput.current).toBeNull()
 })
 
-for (const width of [50, 80]) test(`model role list shows provider, oauth, and model in the top right / ${width}`, async () => {
+test("model role list shows Providers, OAuth, and Models as actions in the top right", async () => {
   const theme = themeFor("dark")
   const requests: unknown[] = []
+  const width = 80
   const roles = { Model: { sub: "roles", options: ["main", "awareness", "planner", "compactor", "safeguard"].map((role) => [role, role]), cursor: 0 } }
   const view = await testRender(<ModeSurface mode={roles} theme={theme} columns={width} onMove={() => {}} send={(request) => requests.push(request)} />, { width, height: 18 })
   try {
     await act(async () => { await view.waitForVisualIdle() })
+    await act(async () => { await view.waitForVisualIdle() })
     const lines = view.captureCharFrame().split("\n")
-    const y = lines.findIndex((line) => line.includes("╭") && line.includes("provider"))
+    const y = lines.findIndex((line) => line.includes("╭") && line.includes("Providers"))
     const line = lines[y]!
     expect(line).toContain("model · roles")
-    expect(line).toContain("provider · oauth · model")
-    expect(line.indexOf("provider")).toBeGreaterThan(line.indexOf("roles"))
+    expect(line).toContain("Providers (p) · OAuth (o) · Models (m)")
+    expect(line.indexOf("Providers")).toBeGreaterThan(line.indexOf("roles"))
     expect(lines[y + 9]).toContain("╰")
-    const spans = view.captureSpans().lines.find((row) => row.spans.map((span) => span.text).join("").includes("provider · oauth"))!.spans
+    // Shown once: the hint does not repeat what the corner already offers.
+    expect(lines.filter((row) => row.includes("Providers (p)"))).toHaveLength(1)
+    const spans = view.captureSpans().lines.find((row) => row.spans.map((span) => span.text).join("").includes("Providers (p)"))!.spans
     const text = spans.map((span) => span.text).join("")
-    for (const word of ["provider", "oauth", "model"]) {
-      const at = text.lastIndexOf(word)
-      expect(rgbToHex(spanAt(spans, at).fg).toLowerCase()).toBe(theme.accent)
-      expect(rgbToHex(spanAt(spans, at + 1).fg).toLowerCase()).toBe(theme.dim)
+    for (const [label, key] of [["Providers", "p"], ["OAuth", "o"], ["Models", "m"]]) {
+      const at = text.lastIndexOf(`${label} (${key})`)
+      // Label reads as an action, not a first-letter accent; the bracketed key is dim.
+      for (let i = 0; i < label.length; i++) expect(rgbToHex(spanAt(spans, at + i).fg).toLowerCase()).toBe(theme.fg)
+      expect(rgbToHex(spanAt(spans, at + label.length + 2).fg).toLowerCase()).toBe(theme.dim)
     }
-    const dot = text.indexOf("·", text.indexOf("provider"))
+    const dot = text.indexOf("·", text.indexOf("Providers"))
     expect(rgbToHex(spanAt(spans, dot).fg).toLowerCase()).toBe(theme.dim)
-    await act(async () => { await view.mockMouse.click(line.indexOf("oauth"), y) })
+    await act(async () => { await view.mockMouse.click(line.indexOf("OAuth"), y) })
     expect(requests).toContainEqual({ SendKey: { code: { Char: "o" }, mods: 0 } })
+  } finally { await act(async () => { await view.dispose() }) }
+})
+
+test("with no room in the corner the shortcuts join the role hint, drop first, and never cut Close", async () => {
+  const width = 50
+  const roles = { Model: { sub: "roles", options: ["main", "awareness"].map((role) => [role, role]), cursor: 0 } }
+  const view = await testRender(<ModeSurface mode={roles} theme={themeFor("dark")} columns={width} onMove={() => {}} send={() => {}} />, { width, height: 18 })
+  try {
+    await act(async () => { await view.waitForVisualIdle() })
+    await act(async () => { await view.waitForVisualIdle() })
+    const lines = view.captureCharFrame().split("\n")
+    const top = lines.find((line) => line.includes("model · roles"))!
+    expect(top).not.toContain("Providers")
+    expect(top).toMatch(/─╮/)
+    expect(lines.find((line) => line.includes("Select role"))).toContain("Close (esc)")
+  } finally { await act(async () => { await view.dispose() }) }
+  expect(shortcutHintText("Select role (↑↓) · Open (enter) · Close (esc)", false, 200)).toBe("Select role (↑↓) · Open (enter) · Providers (p) · OAuth (o) · Models (m) · Close (esc)")
+  expect(shortcutHintText("Select role (↑↓) · Open (enter) · Close (esc)", false, 62)).toBe("Select role (↑↓) · Open (enter) · Providers (p) · Close (esc)")
+  expect(shortcutHintText("Select role (↑↓) · Open (enter) · Close (esc)", false, 30)).toBe("Select role (↑↓) · Close (esc)")
+  expect(shortcutHintText("Select role (↑↓) · Open (enter) · Close (esc)", true, 200)).toBe("Select role (↑↓) · Open (enter) · Close (esc)")
+  expect(shortcutsFitCorner(80, "model · roles")).toBe(true)
+  expect(shortcutsFitCorner(50, "model · roles")).toBe(false)
+})
+
+test("the model search box lines up with the row markers, not the overlay border", async () => {
+  const view = await testRender(<ModeSurface mode={{ Model: { sub: "role_pick", role: "main", query: "", options: [[null, "(inherit global)"], ["a", "Alpha"]], cursor: 0 } }} theme={themeFor("dark")} columns={80} onMove={() => {}} send={() => {}} />, { width: 80, height: 18 })
+  try {
+    await act(async () => { await view.waitForVisualIdle() })
+    const lines = view.captureCharFrame().split("\n")
+    const search = lines.find((line) => line.includes("Search models"))!
+    const row = lines.find((line) => line.includes("(inherit global)"))!
+    expect(search).not.toContain("│╭")
+    expect(search.indexOf("╭")).toBe(row.indexOf("›"))
   } finally { await act(async () => { await view.dispose() }) }
 })
 
@@ -78,6 +117,6 @@ test("model search hides the settings shortcuts", async () => {
     await act(async () => { await view.waitForVisualIdle() })
     const frame = view.captureCharFrame()
     expect(frame).toContain("Search models")
-    expect(frame).not.toContain("provider · oauth · model")
+    expect(frame).not.toContain("Providers (p)")
   } finally { await act(async () => { await view.dispose() }) }
 })

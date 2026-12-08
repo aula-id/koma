@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react"
 import { useTerminalDimensions } from "@opentui/react"
 import type { Theme } from "./theme.ts"
-import { Action, Overlay } from "./modes/bits.tsx"
+import { Action } from "./modes/bits.tsx"
 
 const LABELS = ["Quit (k)", "Detach (d)", "Cancel (esc)"] as const
 const DESCS = [
@@ -9,7 +9,7 @@ const DESCS = [
   "Detach and keep the session running",
   "Back to chat",
 ]
-const HUB_LABELS = ["Close (enter)", "Cancel (esc)"] as const
+const HUB_LABELS = ["Close (c)", "Cancel (esc)"] as const
 const HUB_CLOSE = 0
 const HUB_CANCEL = 1
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
@@ -36,6 +36,7 @@ export type HubQuitStep = { kind: "move"; selected: number } | { kind: "close" }
 /** Key handling for the hub-scope dialog: two choices, Close and Cancel. */
 export function hubQuitStep(selected: number, key: { name?: string; shift?: boolean }): HubQuitStep {
   const at = Math.min(HUB_CANCEL, Math.max(HUB_CLOSE, selected))
+  if (key.name === "c") return { kind: "close" }
   if (key.name === "left" || key.name === "h") return { kind: "move", selected: Math.max(HUB_CLOSE, at - 1) }
   if (key.name === "right" || key.name === "l") return { kind: "move", selected: Math.min(HUB_CANCEL, at + 1) }
   if (key.name === "tab") return { kind: "move", selected: (at + 1) % 2 }
@@ -68,12 +69,11 @@ export function QuitScreen({
   const selected = exiting ?? state.selected
   if (scope === "hub") {
     const at = Math.min(HUB_CANCEL, state.selected)
-    // Buttons take 30 columns plus the frame and the host padding; the hint drops by priority.
-    const room = width - 30 - 8
-    const hint = room >= 36 ? "←/→ move · Tab switch · Enter select" : room >= 10 ? "Tab switch" : ""
+    // Buttons take about 26 columns plus the frame and the host padding.
+    const hint = width - 26 - 8 >= 12 ? "Move (←/→)" : ""
     const sessions = state.working === 1 ? "session" : "sessions"
     return (
-      <box border borderStyle="rounded" borderColor={theme.dim} title={state.working > 0 ? ` Confirm exit · ${state.working} ${sessions} working ` : " Confirm exit "} titleColor={theme.dim} flexDirection="column" flexShrink={0}>
+      <box border borderStyle="rounded" borderColor={theme.accent} title={state.working > 0 ? ` Confirm exit · ${state.working} ${sessions} working ` : " Confirm exit "} titleColor={theme.accent} flexDirection="column" flexShrink={0}>
         <text fg={theme.fg}>{exiting != null ? " Closing…" : " Close this terminal. Sessions keep running."}</text>
         <box flexDirection="row" columnGap={1} flexShrink={0}>
           {HUB_LABELS.map((label, index) => <Action plain key={label} label={label} primary={index === at} disabled={exiting != null} theme={theme} onPress={() => onPick(index)} />)}
@@ -83,28 +83,21 @@ export function QuitScreen({
     )
   }
   const plural = state.working === 1 ? "session" : "sessions"
+  const lead = exiting != null ? (exiting === 0 ? "Quitting…" : "Detaching…") : "Do you want to quit?"
+  const hint = width - 38 - 8 >= 12 ? "Move (←/→)" : ""
   return (
-    <Overlay title="Confirm exit" theme={theme} hint={exiting != null ? exiting === 0 ? "Quitting…" : "Detaching…" : "←/→ move · Tab switch · Enter select"}>
-      <box
-        width="100%"
-        flexGrow={1}
-        minHeight={0}
-        flexDirection="column"
-        paddingLeft={1}
-        paddingRight={1}
-      >
-        <text fg={theme.fg}>Do you want to quit?</text>
-        {state.working > 0 ? (
-          <text fg={theme.warn}>{`${state.working} ${plural} still working — in-flight work will be lost.`}</text>
-        ) : null}
-        <box flexDirection="row" flexWrap="wrap" columnGap={1} flexShrink={0}>
-          {LABELS.map((label, index) => {
-            const spinning = exiting === index
-            return <Action plain key={label} label={spinning ? `${glyph} ${label}` : label} primary={index === selected} disabled={exiting != null} theme={theme} onPress={() => onPick(index)} />
-          })}
-        </box>
-        <text fg={theme.dim}>{DESCS[selected] ?? DESCS[2]}</text>
+    <box border borderStyle="rounded" borderColor={theme.accent} title=" Confirm exit " titleColor={theme.accent} flexDirection="column" flexShrink={0}>
+      <text fg={theme.fg} wrapMode="none">{` ${lead}`}<span fg={theme.dim}>{` · ${DESCS[selected] ?? DESCS[2]}`}</span></text>
+      {state.working > 0 ? (
+        <text fg={theme.warn}>{` ${state.working} ${plural} still working — in-flight work will be lost.`}</text>
+      ) : null}
+      <box flexDirection="row" flexWrap="wrap" columnGap={1} flexShrink={0}>
+        {LABELS.map((label, index) => {
+          const spinning = exiting === index
+          return <Action plain key={label} label={spinning ? `${glyph} ${label}` : label} primary={index === selected} disabled={exiting != null} theme={theme} onPress={() => onPick(index)} />
+        })}
+        {exiting == null && hint ? <text fg={theme.dim}>{hint}</text> : null}
       </box>
-    </Overlay>
+    </box>
   )
 }

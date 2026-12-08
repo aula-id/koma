@@ -618,6 +618,7 @@ fn same_row(a: &SubAgentSnapshot, b: &SubAgentSnapshot) -> bool {
         && a.status == b.status
         && a.detached == b.detached
         && a.blocking == b.blocking
+        && a.latest == b.latest
         && a.steps == b.steps
         && a.transcript == b.transcript
 }

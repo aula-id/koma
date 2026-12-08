@@ -1,14 +1,32 @@
 import { expect, test } from "bun:test"
 import { act, useState } from "react"
 import { testRender } from "@opentui/react/test-utils"
+import { CodeRenderable, type Renderable } from "@opentui/core"
 import { themeFor } from "../theme.ts"
-import { AgentViewer, panelHint, SubagentPanel, VIEWER_BYTES, VIEWER_LIVE_CHARS, VIEWER_MESSAGES, viewerTail } from "./subagents.tsx"
+import { AgentViewer, latestLine, panelHint, plainLine, viewerHint, SubagentPanel, VIEWER_BYTES, VIEWER_LIVE_CHARS, VIEWER_MESSAGES, viewerTail } from "./subagents.tsx"
 
 const theme = themeFor("koma" as never)
 const msgs = (n: number, size = 5) => Array.from({ length: n }, (_, i) => ({ role: "assistant", content: `m${i}`.padEnd(size, ".") }))
+type View = Awaited<ReturnType<typeof testRender>>
+/** Markdown paints after the highlighter answers; wait for every code block before reading. */
+const idle = async (view: View) => {
+  for (let i = 0; i < 3; i++) {
+    await act(async () => {
+      const wait = async (node: Renderable): Promise<void> => {
+        if (node instanceof CodeRenderable) await node.highlightingDone
+        await Promise.all(node.getChildren().map(wait))
+      }
+      await view.renderOnce()
+      await wait(view.renderer.root)
+      await new Promise((r) => setTimeout(r, 20))
+      await view.renderOnce()
+      await view.waitForVisualIdle()
+    })
+  }
+}
 const draw = async (agent: Record<string, unknown>, height = 120) => {
   const view = await testRender(<AgentViewer agent={agent} theme={theme} />, { width: 100, height })
-  await act(async () => { await view.waitForVisualIdle() })
+  await idle(view)
   const text = view.captureCharFrame()
   view.renderer.destroy()
   return text
@@ -53,12 +71,10 @@ test("3 messages render fully without notice", async () => {
   expect(text).not.toContain("earlier messages")
 })
 
-const settle = async (view: Awaited<ReturnType<typeof testRender>>) => {
-  for (let i = 0; i < 3; i++) await act(async () => { await new Promise((r) => setTimeout(r, 30)); await view.renderOnce(); await view.waitForVisualIdle() })
-}
+const settle = idle
 const frame = async (node: React.ReactNode, width: number, height: number) => {
   const view = await testRender(node, { width, height })
-  await act(async () => { await view.waitForVisualIdle() })
+  await idle(view)
   return view
 }
 
@@ -67,7 +83,7 @@ test("viewer keeps title and hint when the transcript is taller than the screen"
   const text = view.captureCharFrame()
   view.renderer.destroy()
   expect(text).toContain("Worker")
-  expect(text).toContain("↑↓ pgup/pgdn scroll · home/end · esc back")
+  expect(text).toContain("Scroll (↑↓/pgup/pgdn) · Top/End (home/end) · Back (esc)")
 })
 
 test("viewer opens at the bottom and the same instance follows new output", async () => {
@@ -82,13 +98,13 @@ test("viewer opens at the bottom and the same instance follows new output", asyn
   await act(async () => { setAgent({ name: "a", messages: msgs(34) }); })
   await settle(view)
   expect(view.captureCharFrame()).toContain("m33")
-  await act(async () => { view.mockInput.pressKey("HOME"); await view.waitForVisualIdle() })
+  await act(async () => { view.mockInput.pressKey("HOME") }); await idle(view)
   expect(view.captureCharFrame()).toContain("m0")
   await act(async () => { setAgent({ name: "a", messages: msgs(38) }) })
   await settle(view)
   expect(view.captureCharFrame()).toContain("m0")
   expect(view.captureCharFrame()).not.toContain("m37")
-  await act(async () => { view.mockInput.pressKey("END"); await view.waitForVisualIdle() })
+  await act(async () => { view.mockInput.pressKey("END") }); await idle(view)
   await act(async () => { setAgent({ name: "a", messages: msgs(42) }) })
   await settle(view)
   expect(view.captureCharFrame()).toContain("m41")
@@ -97,19 +113,19 @@ test("viewer opens at the bottom and the same instance follows new output", asyn
 
 test("home and end move the viewer", async () => {
   const view = await frame(<AgentViewer agent={{ name: "a", messages: msgs(30) }} theme={theme} />, 80, 18)
-  await act(async () => { view.mockInput.pressKey("HOME"); await view.waitForVisualIdle() })
+  await act(async () => { view.mockInput.pressKey("HOME") }); await idle(view)
   expect(view.captureCharFrame()).toContain("m0")
-  await act(async () => { view.mockInput.pressKey("END"); await view.waitForVisualIdle() })
+  await act(async () => { view.mockInput.pressKey("END") }); await idle(view)
   expect(view.captureCharFrame()).toContain("m29")
   view.renderer.destroy()
 })
 
 test("panel footer is built from the selected row", () => {
-  expect(panelHint(undefined, false)).toBe(" ↑↓ · esc close")
-  expect(panelHint({ status: "done" }, false)).toBe(" ↑↓ · enter view · esc close")
-  expect(panelHint({ status: "running" }, false)).toBe(" ↑↓ · enter view · ctrl+b background · ctrl+x kill · esc close")
-  expect(panelHint({ status: "running", detached: true }, false)).toBe(" ↑↓ · enter view · ctrl+x kill · esc close")
-  expect(panelHint({ status: "running", label: "Fix" }, true)).toBe(" kill Fix? enter confirm · esc cancel")
+  expect(panelHint(undefined, false)).toBe(" Move (↑↓) · Close (esc)")
+  expect(panelHint({ status: "done" }, false)).toBe(" Move (↑↓) · View (enter) · Close (esc)")
+  expect(panelHint({ status: "running" }, false)).toBe(" Move (↑↓) · View (enter) · Background (ctrl+b) · Kill (ctrl+x) · Close (esc)")
+  expect(panelHint({ status: "running", detached: true }, false)).toBe(" Move (↑↓) · View (enter) · Kill (ctrl+x) · Close (esc)")
+  expect(panelHint({ status: "running", label: "Fix" }, true)).toBe(" Kill Fix? Confirm (enter) · Cancel (esc)")
 })
 
 test("panel shows status at 50 cols, queued as a count, and a single empty text", async () => {
@@ -129,14 +145,106 @@ test("panel shows status at 50 cols, queued as a count, and a single empty text"
 
 test("panel footer fits narrow widths by dropping segments, never cutting a word", async () => {
   const running = { label: "Fixer", status: "running" }
-  expect(panelHint(running, false, 48)).toBe(" ↑↓ · enter view · ctrl+x kill · esc close")
-  expect(panelHint(running, false, 30)).toBe(" ↑↓ · ctrl+x kill · esc close")
-  expect(panelHint(running, false, 12)).toBe(" esc close")
+  expect(panelHint(running, false, 60)).toBe(" Move (↑↓) · View (enter) · Kill (ctrl+x) · Close (esc)")
+  expect(panelHint(running, false, 40)).toBe(" Move (↑↓) · Kill (ctrl+x) · Close (esc)")
+  expect(panelHint(running, false, 28)).toBe(" Kill (ctrl+x) · Close (esc)")
+  expect(panelHint(running, false, 12)).toBe(" Close (esc)")
   expect(panelHint({ label: "x".repeat(60), status: "running" }, true, 48).length).toBeLessThanOrEqual(48)
-  expect(panelHint({ label: "x".repeat(60), status: "running" }, true, 48)).toContain("esc cancel")
+  expect(panelHint({ label: "x".repeat(60), status: "running" }, true, 48)).toContain("Cancel (esc)")
+  expect(panelHint({ label: "x".repeat(60), status: "running" }, true, 20)).toBe(" Cancel (esc)")
   const view = await frame(<SubagentPanel agents={[running]} pending={[]} selected={0} theme={theme} onMove={() => {}} />, 50, 14)
   const text = view.captureCharFrame()
   view.renderer.destroy()
-  expect(text).toContain("esc close")
-  expect(text).not.toMatch(/ctrl\+x ki(?!ll)/)
+  expect(text).toContain("Close (esc)")
+  expect(text).not.toMatch(/Kill \(ctrl\+x(?!\))/)
+})
+
+test("latestLine keeps the newest line as plain text", () => {
+  expect(plainLine("- `src/frame.ts` defines `settle`")).toBe("src/frame.ts defines settle")
+  expect(plainLine("## **Bold** [link](http://x)")).toBe("Bold link")
+  expect(latestLine("Findings:\n\n- `a.ts` one\n- `b.ts` two\n\n")).toBe("b.ts two")
+  expect(latestLine("")).toBe("")
+})
+
+test("panel prefers the daemon's latest line, keeps the row for finished agents, and keeps its height", async () => {
+  const draw = async (agent: Record<string, unknown>) => {
+    const view = await frame(<SubagentPanel agents={[agent]} pending={[]} selected={0} theme={theme} onMove={() => {}} />, 80, 24)
+    await settle(view)
+    const text = view.captureCharFrame()
+    view.renderer.destroy()
+    return text
+  }
+  const running = await draw({ label: "R", status: "running", live_text: "head only", latest: "newest line from daemon" })
+  expect(running).toContain("Latest newest line from daemon")
+  const done = await draw({ label: "R", status: "done", live_text: "", latest: "newest line from daemon" })
+  expect(done).toContain("Latest newest line from daemon")
+  const empty = await draw({ label: "R", status: "done" })
+  expect(empty).toContain("Latest No output yet")
+  const box = (t: string) => t.split("\n").findIndex((r) => r.includes("\u2570"))
+  expect(box(done)).toBe(box(running))
+  expect(box(empty)).toBe(box(running))
+})
+
+test("panel detail is labelled one-line rows, cut with an ellipsis, without a second status", async () => {
+  const agent = { label: "Researcher", status: "running", live_text: "Sub-agent findings so far:\n\n- `src/frame.ts` defines `settle` and a very long explanation that cannot fit in the detail column at all" }
+  const view = await frame(<SubagentPanel agents={[agent]} pending={[]} selected={0} theme={theme} onMove={() => {}} />, 80, 24)
+  await settle(view)
+  const text = view.captureCharFrame()
+  view.renderer.destroy()
+  const rows = text.split("\n")
+  expect(text.split("running").length - 1).toBe(1)
+  expect(text).toContain("Mode   attached")
+  const latest = rows.find((r) => r.includes("Latest"))!
+  expect(latest).toContain("src/frame.ts defines settle")
+  expect(latest).toContain("…")
+  expect(text).not.toContain("`")
+  // Sized to content: one agent, two detail rows, border and hint.
+  const top = rows.findIndex((r) => r.includes("sub-agents"))
+  const bottom = rows.findIndex((r, i) => i > top && r.includes("╰"))
+  expect(bottom - top + 1).toBe(5)
+})
+
+test("viewer frames the agent, collapses the system prompt and renders markdown", async () => {
+  const agent = {
+    name: "explore", label: "Map the repo", status: "done",
+    messages: [
+      { role: "system", content: "You are a sub-agent.\n\n        Your final message IS your report." },
+      { role: "user", content: "List **files** as typed" },
+      { role: "assistant", content: "# Reporting back\n\n- `src/frame.ts` defines `settle`" },
+    ],
+  }
+  const text = await draw(agent, 40)
+  expect(text).toContain("Map the repo · done")
+  expect(text).toContain("╭")
+  expect(text).toContain("▸ system prompt")
+  expect(text).not.toContain("Your final message IS")
+  expect(text).toContain("List **files** as typed")
+  expect(text).toContain("Reporting back")
+  expect(text).not.toContain("# Reporting back")
+  expect(text).not.toContain("`src/frame.ts`")
+  expect(text).toContain("src/frame.ts")
+  expect(text).not.toMatch(/^\s*(user|assistant)\s*$/m)
+})
+
+test("viewer hint drops Top/End first and keeps Back", () => {
+  expect(viewerHint()).toBe(" Scroll (↑↓/pgup/pgdn) · Top/End (home/end) · Back (esc)")
+  expect(viewerHint(40)).toBe(" Scroll (↑↓/pgup/pgdn) · Back (esc)")
+  expect(viewerHint(14)).toBe(" Back (esc)")
+})
+
+test("a finished agent shows its last reply line when live text is gone", async () => {
+  const agent = { label: "Done one", status: "done", live_text: "", messages: [{ role: "assistant", content: "Report:\n\n- `a.ts` is the entry" }] }
+  const view = await frame(<SubagentPanel agents={[agent]} pending={[]} selected={0} theme={theme} onMove={() => {}} />, 80, 24)
+  const text = view.captureCharFrame()
+  view.renderer.destroy()
+  expect(text).toContain("Latest a.ts is the entry")
+})
+
+test("a running viewer streams live text through markdown and names the state", async () => {
+  const text = await draw({ name: "explore", label: "Map", status: "running", messages: [{ role: "user", content: "go" }], live_text: "Findings:\n\n- `src/frame.ts` defines `settle`\n" }, 30)
+  expect(text).toContain("Map · running")
+  expect(text).toContain("src/frame.ts defines settle")
+  expect(text).not.toContain("`")
+  // Right padding: nothing touches the right border.
+  for (const row of text.split("\n").filter((r) => r.startsWith("│"))) expect(row.at(-2)).toBe(" ")
 })

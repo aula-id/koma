@@ -36,12 +36,10 @@ export function useTooSmallGuard(tooSmall: boolean, leave: () => void) {
 
 export function TooNarrow({ theme, width }: { theme: Theme; width: number }) {
   return (
-    <box position="absolute" top={0} left={0} width="100%" height="100%" zIndex={1000} flexDirection="column" justifyContent="center" alignItems="center" backgroundColor={theme.bg} gap={1}>
+    <box position="absolute" top={0} left={0} width="100%" height="100%" zIndex={1000} flexDirection="column" justifyContent="center" alignItems="center" backgroundColor={theme.bg}>
       <text fg={theme.error}>Terminal too small</text>
-      <text fg={theme.fg}>{`${width} columns`}</text>
-      <text fg={theme.dim}>need 50</text>
-      <text fg={theme.fg}>Resize if you can</text>
-      <text fg={theme.dim}>q  ctrl+c</text>
+      <text fg={theme.fg}>{`${width} columns, need at least ${MIN_COLUMNS}`}</text>
+      <text fg={theme.fg}>Widen the window, or Quit <span fg={theme.dim}>(q · ctrl+c)</span></text>
     </box>
   )
 }
