@@ -68,6 +68,8 @@ pub struct RoomConfig {
     pub workspace: Option<std::path::PathBuf>,
     /// Where an ultracode room's git runs (repo, room id, worktrees folder). `None` for the other presets.
     pub git: Option<crate::room::git::GitEnv>,
+    /// The chief's `propose_minion`/`propose_model`. Empty in a room with no proposals.
+    pub proposer: crate::room::ultra::proposer::ProposerSlot,
 }
 
 impl Default for RoomConfig {
@@ -80,6 +82,7 @@ impl Default for RoomConfig {
             admission: None,
             workspace: None,
             git: None,
+            proposer: Default::default(),
         }
     }
 }
@@ -353,6 +356,13 @@ impl RoomActor {
                 ActorMsg::SetTarget { target, confirm_default_branch } => self.on_set_target(target, confirm_default_branch),
                 ActorMsg::ClearTarget => self.on_clear_target(),
                 ActorMsg::AskTarget { reason, by_chief } => self.on_ask_target(reason, by_chief),
+                ActorMsg::Proposal { note, replaced } => {
+                    for id in replaced {
+                        self.emit(RoomEvent::ProposalClosed { id, outcome: "replaced".into() });
+                    }
+                    self.emit(RoomEvent::Proposal(note));
+                }
+                ActorMsg::TellChief(text) => self.tell_chief_of(text),
                 ActorMsg::Browse => self.emit(RoomEvent::Browse(self.coordinator.policy().browse(&self.shelf))),
                 ActorMsg::Open { key } => match crate::room::browse::item(&self.shelf, &key) {
                     Some(item) => self.emit(RoomEvent::Item(item)),
@@ -1397,7 +1407,7 @@ impl RoomActor {
             registry,
             Arc::clone(&self.builtins),
             self.to_actor.clone(),
-        ));
+        ).with_proposer(self.config.proposer.clone()));
         let (inject_tx, inject_rx) = unbounded_channel();
         let (ev_tx, mut ev_rx) = unbounded_channel();
         let task = tokio::spawn(run_lane(config, Arc::clone(&self.model), router, inject_rx, ev_tx));

@@ -90,7 +90,7 @@ test("checklist and target-ask frames parse with defaults", () => {
 test("an ultra room's proposal and its close parse, and a Plan row says why it is off", () => {
   expect(parseRoomFrame({ hello: { kind: "ultra", features: ["presets", "proposals"] } })).toEqual({ type: "hello", kind: "ultra" })
   expect(parseRoomFrame({ proposal: { id: "p1", what: "model", title: "Save Fast for chief (chat) for every project?", body: "Every Casual room picks it up.", draft: { avatar: "chief" }, warnings: ["w"], base_revision: "ab12" } })).toEqual({
-    type: "proposal", id: "p1", what: "model", title: "Save Fast for chief (chat) for every project?", body: "Every Casual room picks it up.", warnings: ["w"], base_revision: "ab12",
+    type: "proposal", id: "p1", what: "model", title: "Save Fast for chief (chat) for every project?", body: "Every Casual room picks it up.", warnings: ["w"], base_revision: "ab12", draft: { avatar: "chief" },
   })
   expect(parseRoomFrame({ proposal: { id: "p2", title: "t", base_revision: "x" } })).toMatchObject({ type: "proposal", warnings: [], body: "" })
   expect(parseRoomFrame({ proposal_closed: { id: "p1", outcome: "saved" } })).toEqual({ type: "proposal_closed", id: "p1", outcome: "saved" })

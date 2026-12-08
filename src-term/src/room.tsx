@@ -9,11 +9,13 @@ import { CLOSED, chosen, completion, dismissed, moved, popupView, type PopupStat
 import { syntaxStyles } from "./syntax.ts"
 import { capLines, forSide, mountedFrom, reduceLines, say, teamCount, userCount, type Item, type Line, type Screen } from "./room-turns.ts"
 import { saveScreen, savedScreen, splitLayout } from "./room-screen.ts"
-import { RoomLink, type ChecklistSlot, type EventInfo, type HelloInfo, type LaneInfo, type LaneRow, type ModelChoice, type Proposal, type RoomFrame, type TargetAsk, type TargetValue } from "./room-link.ts"
+import { RoomLink, type ChecklistSlot, type DraftError, type EventInfo, type HelloInfo, type LaneInfo, type LaneRow, type MinionBrief, type MinionDraft, type MinionsPage, type ModelChoice, type Proposal, type RoomFrame, type TargetAsk, type TargetValue } from "./room-link.ts"
 import { busySummary, clip, eventCells, laneCells, laneHeader, phaseMark, standing } from "./room-status.ts"
 import { classify } from "./room-suggest.ts"
 import { paletteWindowRows } from "./palette.ts"
 import { ModelPicker } from "./room-model.tsx"
+import { MinionPanel } from "./room-minion.tsx"
+import { SavePrompt } from "./room-save.tsx"
 import { BrowseScreen, type BrowseData, type OpenItem } from "./room-browse.tsx"
 import { openRoom, stopRoom } from "./paths.ts"
 import { ChatBody, ChecklistCard, ChecklistRows, TargetCard, helperItems, useSpinner } from "./room-chat.tsx"
@@ -56,6 +58,11 @@ export function RoomScreen({
   // An ultra room saves a model after a yes or no; a secure room applies it at once.
   const [ultra, setUltra] = useState(false)
   const [proposal, setProposal] = useState<Proposal | null>(null)
+  // The `/minion` panel's data: one page of rows, the one brief an edit fetched, and the last dry run.
+  const [minions, setMinions] = useState<MinionsPage | null>(null)
+  const [minionBrief, setMinionBrief] = useState<MinionBrief | null>(null)
+  const [draftCheck, setDraftCheck] = useState<{ ok: boolean; errors: DraftError[] } | null>(null)
+  const minionOffset = useRef(0)
   const [flash, setFlash] = useState("")
   const [inserted, setInserted] = useState<Inserted | null>(null)
   const [browse, setBrowse] = useState<BrowseData | null>(null)
@@ -87,7 +94,16 @@ export function RoomScreen({
         if (dead) return
         if (frame.type === "hello") setUltra(frame.kind === "ultra")
         if (frame.type === "proposal") { setProposal(frame); return }
-        if (frame.type === "proposal_closed") { setProposal(null); setNotice(closedNotice(frame.outcome)); return }
+        if (frame.type === "proposal_closed") {
+          setProposal(null)
+          setNotice(closedNotice(frame.outcome))
+          // A save changed the team: read the page again.
+          if (frame.outcome === "saved") room.listMinions(minionOffset.current)
+          return
+        }
+        if (frame.type === "minions") { setMinions(frame); return }
+        if (frame.type === "minion") { setMinionBrief(frame); return }
+        if (frame.type === "draft_check") { setDraftCheck({ ok: frame.ok, errors: frame.errors }); return }
         if (frame.type === "hello" && frame.layout) {
           setHello({ preset: frame.preset ?? "", layout: frame.layout, commands: frame.commands ?? [], lineup: frame.lineup ?? [], lineup_total: frame.lineup_total ?? 0 })
           // Each preset remembers its own screen; the security room keeps today's file.
@@ -200,6 +216,17 @@ export function RoomScreen({
       proposal={proposal}
       onPropose={(avatar, lane, choice) => { setNotice(""); link.current?.proposeModel(avatar, lane, choice) }}
       onDecide={(yes) => { if (proposal) link.current?.decide(proposal.id, yes, proposal.base_revision) }}
+      minion={{
+        page: minions,
+        loaded: minionBrief,
+        check: draftCheck,
+        onList: (offset) => { minionOffset.current = offset; link.current?.listMinions(offset) },
+        onGet: (id) => link.current?.getMinion(id),
+        onDraft: (draft) => link.current?.minionDraft(draft),
+        onPropose: (draft) => { setNotice(""); link.current?.proposeMinion(draft) },
+        onRemove: (id) => { setNotice(""); link.current?.removeMinion(id) },
+        onDrop: () => { setMinionBrief(null); setDraftCheck(null) },
+      }}
     />
   )
 }
@@ -212,7 +239,7 @@ export type Roster = { table: LaneInfo[]; events: EventInfo[]; nowMs: number }
 export type Panes = { lanes: string; swim: string; shelf: string; map: string } & Partial<Roster>
 
 /** The room, drawn from plain data. The screen above owns the link; this owns the layout. */
-export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScreen = () => {}, panes, counts, phase, draft, onDraft, onSend, models = { choices: [], lanes: [] }, notice = "", flash = "", inserted = null, onPaste = () => {}, onPasteImage = () => {}, onInterrupt = () => {}, onStop = () => {}, browse = null, item = null, onBrowse = () => {}, onOpenItem = () => {}, onOpenModels = () => {}, onSetModel = () => {}, hello = null, checklist = [], ask = null, onAskTarget = () => {}, onGetChecklist = () => {}, onTarget = () => {}, ultra = false, proposal = null, onPropose = () => {}, onDecide = () => {} }: {
+export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScreen = () => {}, panes, counts, phase, draft, onDraft, onSend, models = { choices: [], lanes: [] }, notice = "", flash = "", inserted = null, onPaste = () => {}, onPasteImage = () => {}, onInterrupt = () => {}, onStop = () => {}, browse = null, item = null, onBrowse = () => {}, onOpenItem = () => {}, onOpenModels = () => {}, onSetModel = () => {}, hello = null, checklist = [], ask = null, onAskTarget = () => {}, onGetChecklist = () => {}, onTarget = () => {}, ultra = false, proposal = null, onPropose = () => {}, onDecide = () => {}, minion = null }: {
   theme: Theme
   syntaxStyle?: SyntaxStyle
   lines: Line[]
@@ -259,6 +286,18 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   proposal?: Proposal | null
   onPropose?: (avatar: string, lane: string, choice: string) => void
   onDecide?: (yes: boolean) => void
+  /** The `/minion` panel's data and calls. None: the room has no such panel. */
+  minion?: {
+    page: MinionsPage | null
+    loaded: MinionBrief | null
+    check: { ok: boolean; errors: DraftError[] } | null
+    onList: (offset: number) => void
+    onGet: (id: string) => void
+    onDraft: (draft: MinionDraft) => void
+    onPropose: (draft: MinionDraft) => void
+    onRemove: (id: string) => void
+    onDrop: () => void
+  } | null
 }) {
   const vocab = useMemo(() => vocabFor(hello), [hello])
   const chat = vocab.layout === "chat"
@@ -296,6 +335,8 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
     if (key.eventType === "release") return
     // The target card answers its own keys.
     if (chat && ask) return
+    // A save card the chief opened answers its own keys (the model and minion panels have theirs).
+    if (ultra && proposal && full !== "model" && full !== "minion") return
     if (full) {
       if ((full === "status" || full === "checklist") && (key.name === "escape" || key.name === "q")) setFull(null)
       return
@@ -378,6 +419,10 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
     if (command) {
       if (command === "checklist" || (chat && command === "status")) onGetChecklist()
       if (command === "model") onOpenModels()
+      if (command === "minion") {
+        if (!minion) { setHint("this room has no /minion panel"); return }
+        minion.onList(0)
+      }
       setFull(command)
       onDraft("")
       return
@@ -400,13 +445,25 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   if (view === "model") {
     return <ModelPicker theme={theme} choices={models.choices} lanes={models.lanes} notice={notice} onSet={onSetModel} onBack={() => setFull(null)} ultra={ultra} proposal={proposal} onPropose={onPropose} onDecide={onDecide} />
   }
+  if (view === "minion" && minion) {
+    return (
+      <MinionPanel
+        theme={theme} preset={vocab.preset} page={minion.page} loaded={minion.loaded} check={minion.check} choices={models.choices}
+        notice={notice} proposal={proposal} onList={minion.onList} onGet={minion.onGet} onDraft={minion.onDraft}
+        onPropose={minion.onPropose} onRemove={minion.onRemove} onDecide={onDecide} onDrop={minion.onDrop}
+        onModel={() => { onOpenModels(); setFull("model") }} onBack={() => { minion.onDrop(); setFull(null) }}
+      />
+    )
+  }
+  // A proposal the chief made, while no panel of its own is open: the card replaces the room, like the target card.
+  if (ultra && proposal) return <SavePrompt theme={theme} proposal={proposal} onAnswer={onDecide} />
   if (view === "shelf" || view === "trajectory" || view === "report") {
     return <BrowseScreen view={view} theme={theme} syntaxStyle={ownStyle} data={browse} item={item} onOpenItem={onOpenItem} onRefresh={onBrowse} onBack={() => setFull(null)} />
   }
   if (view === "checklist") {
     return <ChecklistCard slots={checklist} preset={vocab.preset} theme={theme} onTarget={() => { setFull(null); onAskTarget() }} onBack={() => setFull(null)} />
   }
-  if (view) {
+  if (view && view !== "minion") {
     return <FullScreenView view={view} theme={theme} panes={panes} counts={counts} phase={phase} head={vocab.head} ink={vocab.ink} top={chat ? <ChecklistRows slots={checklist} theme={theme} /> : undefined} onBack={() => setFull(null)} />
   }
   // The casual one-confirm card replaces the room while it is open, like the model picker.
@@ -534,8 +591,8 @@ export function standingsFit(widths: number[], room: number): number {
   return count
 }
 
-export type FullView = "status" | "shelf" | "trajectory" | "report" | "model" | "checklist"
-const FULL_COMMANDS: Record<string, FullView> = { "/status": "status", "/shelf": "shelf", "/trajectory": "trajectory", "/report": "report", "/model": "model" }
+export type FullView = "status" | "shelf" | "trajectory" | "report" | "model" | "checklist" | "minion"
+const FULL_COMMANDS: Record<string, FullView> = { "/status": "status", "/shelf": "shelf", "/trajectory": "trajectory", "/report": "report", "/model": "model", "/minion": "minion" }
 
 const PANELS = ["Lanes", "Goals and gates", "Activity"] as const
 /** Below this many rows the three panels become tabs. */

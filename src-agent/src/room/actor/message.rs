@@ -58,6 +58,11 @@ pub enum ActorMsg {
     AskTarget { reason: String, by_chief: bool },
     /// Send the checklist now.
     GetChecklist,
+    /// The chief's `propose_minion` or `propose_model` passed its checks: show the user the card.
+    /// `replaced` are the proposals it closed.
+    Proposal { note: crate::room::ultra::proposer::ProposalNote, replaced: Vec<String> },
+    /// Tell the chief what the user decided about a proposal it made.
+    TellChief(String),
     /// A daemon git op finished off the actor's thread: settle its journal row and move its task on.
     GitDone { op_id: String, result: Result<serde_json::Value, String> },
     /// Stop the room.
@@ -89,6 +94,10 @@ pub enum RoomEvent {
     Checklist(Vec<crate::room::policy::target::SlotView>),
     /// Open the target-branch card.
     TargetAsk(crate::room::policy::target::Ask),
+    /// A save waiting for the user's yes or no, proposed by the chief.
+    Proposal(crate::room::ultra::proposer::ProposalNote),
+    /// A proposal is over (`replaced` when a newer one took its place).
+    ProposalClosed { id: String, outcome: String },
     /// The room is closing.
     Closed,
 }

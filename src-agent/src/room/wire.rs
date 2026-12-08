@@ -67,6 +67,78 @@ pub enum RoomClient {
     GetChecklist,
     /// `/target`: open the target card.
     AskTarget,
+    /// `/minion` in an ultra room: one page of the team (rows carry no briefs), from `offset`.
+    ListMinions {
+        #[serde(default)]
+        offset: usize,
+    },
+    /// One minion's brief, for the edit card. The client drops it when the card closes.
+    GetMinion { id: String },
+    /// A dry run of a minion being typed. Answered by [`RoomServer::DraftCheck`]; writes nothing.
+    MinionDraft { draft: MinionDraft },
+    /// Add or edit a minion: ask what saving it for every project would do. Answered by
+    /// [`RoomServer::Proposal`]; nothing is written until [`RoomClient::Decide`].
+    ProposeMinion { draft: MinionDraft },
+    /// Delete one of the user's own minions: answered by a [`RoomServer::Proposal`] too.
+    RemoveMinion { id: String },
+}
+
+/// A minion as the add and edit steps build it. The role is never sent: it comes from the kind.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MinionDraft {
+    pub id: String,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brief: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shelf: Option<Vec<String>>,
+    /// A model id from the choices; empty or absent keeps the session default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_model: Option<String>,
+}
+
+/// One row of the `/minion` panel. No brief: only its size.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MinionRow {
+    pub id: String,
+    pub display: String,
+    pub alias: String,
+    /// The `[[extend]]` kind of a user lane; the role of a preset member.
+    pub kind: String,
+    /// `preset` or `user`.
+    pub origin: String,
+    pub brief_bytes: usize,
+    /// The model label of each lane, or `-` when the member has no such lane.
+    pub chat: String,
+    pub work: String,
+}
+
+/// A kind of lane the preset lets the user add.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MinionKind {
+    pub kind: String,
+    pub prefix: String,
+    /// How many of the user's lanes are of this kind. A count for display, not a limit.
+    pub used: usize,
+    /// The kind's tools: a lane can only turn these off.
+    pub tools: Vec<String>,
+    pub shelf: Vec<String>,
+}
+
+/// One thing wrong with a draft, and the step it belongs to (`name`, `kind`, `brief`, `tools`,
+/// `shelf`, `display`, `alias`, `models`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DraftError {
+    pub field: String,
+    pub text: String,
 }
 
 /// One attachment of an [`RoomClient::SdkUser`] message.
@@ -85,7 +157,7 @@ pub enum SdkAttachment {
 pub const SDK_FEATURES: &[&str] = &["sdk_user", "sdk_reload"];
 
 /// What an ultra room adds to [`SDK_FEATURES`] in its hello: capability flags, not methods.
-pub const ULTRA_FEATURES: &[&str] = &["presets", "proposals"];
+pub const ULTRA_FEATURES: &[&str] = &["presets", "proposals", "minions"];
 
 /// A model registered in the coding agent.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -213,8 +285,29 @@ pub enum RoomServer {
         warnings: Vec<String>,
         base_revision: String,
     },
-    /// A proposal is over: `saved`, `discarded`, `conflict`, `expired`, `stale` or `failed`.
+    /// A proposal is over: `saved`, `discarded`, `conflict`, `expired`, `stale`, `replaced` or `failed`.
     ProposalClosed { id: String, outcome: String },
+    /// One page of the team, answering [`RoomClient::ListMinions`]. Rows carry no briefs.
+    Minions {
+        rows: Vec<MinionRow>,
+        kinds: Vec<MinionKind>,
+        total: usize,
+        offset: usize,
+        /// The revision of `minions.toml` these rows were read from.
+        revision: String,
+    },
+    /// One minion's brief, answering [`RoomClient::GetMinion`]. `tools` and `shelf` are its
+    /// narrowing (absent: every tool of its kind), so the edit card can start from what is saved.
+    Minion {
+        id: String,
+        brief: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tools: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shelf: Option<Vec<String>>,
+    },
+    /// The answer to [`RoomClient::MinionDraft`].
+    DraftCheck { ok: bool, errors: Vec<DraftError> },
     /// Opens the target-branch card.
     TargetAsk {
         reason: String,
@@ -393,6 +486,16 @@ impl RoomServer {
                 repo: a.repo,
                 detached: a.detached,
             },
+            RoomEvent::Proposal(n) => RoomServer::Proposal {
+                id: n.id,
+                what: n.what,
+                title: n.title,
+                body: n.body,
+                draft: n.draft,
+                warnings: n.warnings,
+                base_revision: n.base_revision,
+            },
+            RoomEvent::ProposalClosed { id, outcome } => RoomServer::ProposalClosed { id, outcome },
             RoomEvent::Closed => RoomServer::Closed,
         }
     }

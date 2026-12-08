@@ -38,6 +38,18 @@ export const SECURITY_VOCAB: Vocab = {
   commands: ["model", "status", "shelf", "trajectory", "report", "screen", "stop", "security", "leave"],
 }
 
+/**
+ * The security preset inside an ultra room: the security room's own words and roster (they stay
+ * byte for byte), plus `/minion` after `/model`. A hello with no `minion` command never gets it,
+ * so the shipping `/security` room is unchanged.
+ */
+export const ULTRA_SECURITY_VOCAB: Vocab = (() => {
+  const minion = { label: "/minion", detail: "add, edit or delete your own minions", insert: "/minion" }
+  const at = SECURITY_ROSTER.commands.findIndex((c) => c.label === "/model") + 1
+  const commands = [...SECURITY_ROSTER.commands.slice(0, at), minion, ...SECURITY_ROSTER.commands.slice(at)]
+  return { ...SECURITY_VOCAB, roster: { ...SECURITY_ROSTER, commands, screens: [...SECURITY_ROSTER.screens, "/minion"] }, commands: [...SECURITY_VOCAB.commands.slice(0, 1), "minion", ...SECURITY_VOCAB.commands.slice(1)] }
+})()
+
 /** What each person does, by avatar id, then by role. A user lane without an entry is just named. */
 const DETAIL: Record<string, string> = {
   chief: "coordinates the room",
@@ -66,6 +78,7 @@ export function peopleFrom(lineup: LineupMember[]): Suggestion[] {
 /** The slash commands this terminal can run, with their copy. The manifest picks and orders; `stop` is always there. */
 const COMMAND_COPY: Record<string, { detail: string; screen: boolean }> = {
   model: { detail: "choose the model each minion runs", screen: true },
+  minion: { detail: "add, edit or delete your own minions", screen: true },
   status: { detail: "the checklist and every lane at a glance", screen: true },
   target: { detail: "pick the branch the finished work lands on", screen: true },
   checklist: { detail: "what must be set before code work starts", screen: true },
@@ -99,7 +112,7 @@ const CHAT_TIPS = [
 
 /** The vocabulary a hello asks for. No hello, or an older daemon's, is the security room. */
 export function vocabFor(hello: Partial<HelloInfo> | null | undefined): Vocab {
-  if (!hello || !hello.layout || hello.layout === "security") return SECURITY_VOCAB
+  if (!hello || !hello.layout || hello.layout === "security") return hello?.commands?.includes("minion") ? ULTRA_SECURITY_VOCAB : SECURITY_VOCAB
   const preset = hello.preset || hello.layout
   const lineup = hello.lineup ?? []
   const people = peopleFrom(lineup)

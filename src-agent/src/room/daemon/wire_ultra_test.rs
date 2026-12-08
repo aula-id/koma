@@ -134,3 +134,86 @@ fn the_new_frames_have_their_wire_shape_and_a_secure_choice_is_unchanged() {
     assert_eq!(serde_json::to_value(&usable).unwrap(), serde_json::json!({"id": "m1", "name": "Fast", "model_id": "f", "provider": "acme"}));
     assert_eq!(serde_json::from_value::<crate::room::wire::ModelChoice>(serde_json::json!({"id": "m1", "name": "Fast", "model_id": "f", "provider": "acme"})).unwrap(), usable);
 }
+
+// ---- /minion over the wire -----------------------------------------------------------------
+
+use crate::room::wire::MinionDraft;
+
+fn red(id: &str) -> MinionDraft {
+    MinionDraft { id: id.into(), kind: "red".into(), brief: Some("Only billing.".into()), ..Default::default() }
+}
+
+#[tokio::test]
+async fn the_minion_frames_page_check_propose_and_save_only_after_a_yes() {
+    let tmp = Tmp::new("wire-minion");
+    let bench = ultra_bench(&tmp);
+    let (mut r, mut w, mut reader, welcome) = bench.attach_hello().await;
+    assert!(matches!(&welcome, RoomServer::Hello { features, .. } if features.iter().any(|f| f == "minions")));
+
+    write(&mut w, &RoomClient::ListMinions { offset: 0 }).await;
+    let RoomServer::Minions { rows, total, offset, .. } = next_matching(&mut r, &mut reader, |f| matches!(f, RoomServer::Minions { .. })).await else { unreachable!() };
+    assert_eq!((rows[0].id.as_str(), rows[0].origin.as_str(), offset), ("chief", "preset", 0));
+    assert_eq!(rows.len(), total);
+
+    write(&mut w, &RoomClient::MinionDraft { draft: MinionDraft { id: "nope".into(), kind: "red".into(), ..Default::default() } }).await;
+    let RoomServer::DraftCheck { ok, errors } = next_matching(&mut r, &mut reader, |f| matches!(f, RoomServer::DraftCheck { .. })).await else { unreachable!() };
+    assert!(!ok && errors[0].field == "name");
+
+    write(&mut w, &RoomClient::ProposeMinion { draft: MinionDraft { id: "nope".into(), kind: "red".into(), ..Default::default() } }).await;
+    let note = next_matching(&mut r, &mut reader, |f| matches!(f, RoomServer::Notice { .. })).await;
+    assert_eq!(note, RoomServer::Notice { text: "Name must be red-<name>.".into() });
+
+    write(&mut w, &RoomClient::ProposeMinion { draft: red("red-x") }).await;
+    let RoomServer::Proposal { id, what, draft, base_revision, .. } = next_matching(&mut r, &mut reader, |f| matches!(f, RoomServer::Proposal { .. })).await else { unreachable!() };
+    assert_eq!((what.as_str(), draft["brief"].as_str()), ("minion", Some("Only billing.")));
+    assert!(read_store_file(&tmp, "security", "minions.toml").is_none());
+    write(&mut w, &RoomClient::Decide { id: id.clone(), yes: true, base_revision }).await;
+    let closed = next_matching(&mut r, &mut reader, |f| matches!(f, RoomServer::ProposalClosed { .. })).await;
+    assert_eq!(closed, RoomServer::ProposalClosed { id, outcome: "saved".into() });
+    assert!(read_store_file(&tmp, "security", "minions.toml").unwrap().contains("red-x"));
+
+    write(&mut w, &RoomClient::GetMinion { id: "red-x".into() }).await;
+    let got = next_matching(&mut r, &mut reader, |f| matches!(f, RoomServer::Minion { .. } | RoomServer::Notice { .. })).await;
+    assert_eq!(got, RoomServer::Minion { id: "red-x".into(), brief: "Only billing.".into(), tools: None, shelf: None });
+
+    // Deleting asks first, too; a locked member is refused.
+    write(&mut w, &RoomClient::RemoveMinion { id: "red".into() }).await;
+    let note = next_matching(&mut r, &mut reader, |f| matches!(f, RoomServer::Notice { .. })).await;
+    assert_eq!(note, RoomServer::Notice { text: "Preset members can't be deleted.".into() });
+    write(&mut w, &RoomClient::RemoveMinion { id: "red-x".into() }).await;
+    let RoomServer::Proposal { id, base_revision, .. } = next_matching(&mut r, &mut reader, |f| matches!(f, RoomServer::Proposal { .. })).await else { unreachable!() };
+    write(&mut w, &RoomClient::Decide { id, yes: false, base_revision }).await;
+    next_matching(&mut r, &mut reader, |f| matches!(f, RoomServer::ProposalClosed { outcome, .. } if outcome == "discarded")).await;
+    assert!(read_store_file(&tmp, "security", "minions.toml").unwrap().contains("red-x"), "No keeps it");
+    bench.stop();
+}
+
+#[tokio::test]
+async fn a_secure_room_has_no_minion_panel() {
+    let bench = bench();
+    let (mut r, mut w, mut reader, _) = bench.attach().await;
+    write(&mut w, &RoomClient::ListMinions { offset: 0 }).await;
+    let note = next_matching(&mut r, &mut reader, |f| matches!(f, RoomServer::Notice { .. })).await;
+    assert!(matches!(note, RoomServer::Notice { text } if text.contains("no /minion")));
+    bench.stop();
+}
+
+#[tokio::test]
+async fn a_chiefs_proposal_reaches_the_client_and_its_answer_reaches_the_chief() {
+    let tmp = Tmp::new("wire-chief");
+    let book = Arc::new(super::super::models::ModelBook::ultra(&config(), &crate::model::settings::Settings::default(), registry(&tmp, "security", false)).expect("book"));
+    let mut bench = bench_with(tmp.path().to_path_buf(), Arc::clone(&book));
+    let (mut r, mut w, mut reader, _) = bench.attach().await;
+    // What the chief's tool hands the actor, as the actor emits it.
+    let proposed = crate::room::ultra::proposer::Proposer::propose_minion(&*book, &serde_json::json!({"id": "red-q", "kind": "red", "brief": "Auth only."})).expect("proposal");
+    bench.events.send(RoomEvent::Proposal(proposed.note.clone())).expect("serve alive");
+    let RoomServer::Proposal { id, base_revision, .. } = next_matching(&mut r, &mut reader, |f| matches!(f, RoomServer::Proposal { .. })).await else { unreachable!() };
+    assert_eq!(id, proposed.note.id);
+    bench.events.send(RoomEvent::ProposalClosed { id: "old".into(), outcome: "replaced".into() }).expect("serve alive");
+    next_matching(&mut r, &mut reader, |f| matches!(f, RoomServer::ProposalClosed { outcome, .. } if outcome == "replaced")).await;
+
+    write(&mut w, &RoomClient::Decide { id, yes: true, base_revision }).await;
+    assert_eq!(bench.delivered().await, ActorMsg::TellChief("user saved red-q".into()));
+    assert!(read_store_file(&tmp, "security", "minions.toml").unwrap().contains("red-q"));
+    bench.stop();
+}

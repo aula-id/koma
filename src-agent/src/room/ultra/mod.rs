@@ -32,6 +32,7 @@ pub mod layer;
 pub mod migrate;
 pub mod plan;
 pub mod preset_store;
+pub mod proposer;
 pub mod recover;
 pub mod stepper;
 pub mod store;

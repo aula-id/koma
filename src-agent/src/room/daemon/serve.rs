@@ -292,22 +292,42 @@ async fn handle_conn(
                         write_json(&mut write, &models_frame(&book)).await?;
                     }
                     RoomClient::ProposeModel { avatar, lane, choice } => {
-                        let frame = match book.propose_model(&avatar, &lane, &choice) {
-                            Ok(proposal) => proposal,
-                            Err(text) => RoomServer::Notice { text },
-                        };
-                        write_json(&mut write, &frame).await?;
+                        let proposed = book.propose_model_for(&avatar, &lane, &choice, false);
+                        send_proposed(&mut write, proposed).await?;
                     }
                     RoomClient::Decide { id, yes, base_revision } => {
                         // A commit can wait on another process's lock and fsyncs: off the async workers.
                         let blocking = Arc::clone(&book);
-                        let frames = tokio::task::spawn_blocking(move || blocking.decide(&id, yes, &base_revision))
+                        let (frames, told) = tokio::task::spawn_blocking(move || blocking.decide_noting(&id, yes, &base_revision))
                             .await
-                            .unwrap_or_else(|_| vec![RoomServer::Notice { text: "Couldn't save. Nothing changed.".into() }]);
+                            .unwrap_or_else(|_| (vec![RoomServer::Notice { text: "Couldn't save. Nothing changed.".into() }], None));
                         for frame in frames {
                             write_json(&mut write, &frame).await?;
                         }
+                        // A proposal the chief made: the chief learns what the user decided.
+                        if let Some(text) = told {
+                            let _ = to_actor.send(ActorMsg::TellChief(text));
+                        }
                         write_json(&mut write, &models_frame(&book)).await?;
+                    }
+                    RoomClient::ListMinions { offset } => {
+                        let frame = if book.is_ultra() { book.list_minions(offset) } else { RoomServer::Notice { text: "This room has no /minion panel.".into() } };
+                        write_json(&mut write, &frame).await?;
+                    }
+                    RoomClient::GetMinion { id } => {
+                        let frame = book.get_minion(&id).unwrap_or_else(|text| RoomServer::Notice { text });
+                        write_json(&mut write, &frame).await?;
+                    }
+                    RoomClient::MinionDraft { draft } => {
+                        write_json(&mut write, &book.check_minion_draft(&draft)).await?;
+                    }
+                    RoomClient::ProposeMinion { draft } => {
+                        let proposed = book.propose_minion_for(&draft, false);
+                        send_proposed(&mut write, proposed).await?;
+                    }
+                    RoomClient::RemoveMinion { id } => {
+                        let proposed = book.propose_remove(&id);
+                        send_proposed(&mut write, proposed).await?;
                     }
                     RoomClient::Quit => {
                         let _ = write_json(&mut write, &RoomServer::Closed).await;
@@ -361,6 +381,20 @@ async fn handle_conn(
         }
     }
     Ok(())
+}
+
+/// A proposal the user asked for: the card, after the ones it replaced are closed. A refusal is a
+/// one-line notice and nothing is open.
+async fn send_proposed(write: &mut IpcWriteHalf, proposed: Result<crate::room::ultra::proposer::Proposed, String>) -> std::io::Result<()> {
+    match proposed {
+        Ok(p) => {
+            for id in p.replaced {
+                write_json(write, &RoomServer::ProposalClosed { id, outcome: "replaced".into() }).await?;
+            }
+            write_json(write, &RoomServer::from(p.note)).await
+        }
+        Err(text) => write_json(write, &RoomServer::Notice { text }).await,
+    }
 }
 
 fn pasted_frame(pasted: Pasted) -> RoomServer {
