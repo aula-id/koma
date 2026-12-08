@@ -247,6 +247,12 @@ pub trait PresetPolicy: Send + Sync {
     fn branch_bound(&self) -> bool {
         false
     }
+    /// Whether this policy only keeps code lanes apart through `owned_paths`
+    /// (casual): then more than one running code lane without that confinement
+    /// would be unsafe, whatever the admission limit says.
+    fn serial_code_unless_confined(&self) -> bool {
+        false
+    }
     /// Whether code lanes are confined to their `owned_paths` under this registry.
     fn confines_writes(&self, _registry: &Registry) -> bool {
         false

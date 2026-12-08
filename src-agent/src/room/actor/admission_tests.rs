@@ -488,3 +488,24 @@ async fn a_budget_limit_holds_starts_and_lifting_it_releases_them() {
     room.open_gate();
     room.run_to_completion(2).await;
 }
+
+#[tokio::test]
+async fn a_request_the_store_cancelled_while_it_waited_never_starts_a_lane() {
+    let limits = AdmissionLimits { live_lanes: 1, parallel_code: None, reserve_review: false };
+    let mut room = new_room(roster(3, 0, 1), config(limits), policy(vec![]), None);
+    room.delegate("d1", "investigation", &["r00".to_string()]).await;
+    room.delegate("d2", "investigation", &["r01".to_string()]).await;
+    let _ = room.status().await;
+    assert_eq!(room.stats.started.load(Ordering::SeqCst), 1);
+    // The target re-check (or a clear) cancels the waiting assignment in the store.
+    let waiting = room.coordinator.active_work().unwrap().assignments.into_iter().find(|a| a.avatar == "r01").unwrap();
+    room.coordinator.cancel_for_checklist(&waiting.id, "cancelled while it waited");
+    room.open_gate();
+    for _ in 0..60 {
+        room.handle.to_actor.send(ActorMsg::Tick).unwrap();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let s = room.status().await;
+    let r01 = s.lanes.iter().find(|l| l.avatar == "r01" && l.lane == "work").map(|l| (l.phase.clone(), l.waiting.clone())).unwrap_or_default();
+    assert!(r01.0 != "investigation" && r01.0 != "waiting", "the cancelled request started or still waits: {r01:?}");
+}

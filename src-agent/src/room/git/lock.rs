@@ -17,8 +17,34 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const POLL: Duration = Duration::from_millis(20);
-/// How long the coding daemon waits before it gives up and says an ultra op holds the repo.
-pub const CODING_WAIT: Duration = Duration::from_secs(2);
+/// The longest the room holds the lock: one git op, bounded by its 60 s timeout (a pre-commit hook).
+pub const ROOM_MAX_HOLD: Duration = Duration::from_secs(60);
+/// How long the coding daemon waits for a user-initiated mutating git action: the room's
+/// longest hold plus a margin, so the action runs after the commit instead of failing.
+pub const CODING_WAIT: Duration = Duration::from_secs(65);
+
+#[cfg(test)]
+thread_local! {
+    static CODING_WAIT_TEST_MS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// [`CODING_WAIT`], or a test's shorter override.
+pub fn coding_wait() -> Duration {
+    #[cfg(test)]
+    {
+        let ms = CODING_WAIT_TEST_MS.with(|c| c.get());
+        if ms > 0 {
+            return Duration::from_millis(ms);
+        }
+    }
+    CODING_WAIT
+}
+
+/// Shorten (or, with 0, restore) the coding daemon's wait for a test.
+#[cfg(test)]
+pub fn set_coding_wait_for_test(ms: u64) {
+    CODING_WAIT_TEST_MS.with(|c| c.set(ms));
+}
 /// How long the room daemon waits for the repo.
 pub const ROOM_WAIT: Duration = Duration::from_secs(90);
 

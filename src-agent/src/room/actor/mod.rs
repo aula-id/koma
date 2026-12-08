@@ -33,7 +33,7 @@ mod tests;
 #[cfg(test)]
 mod admission_tests;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
@@ -199,6 +199,10 @@ pub fn spawn_room_in(
     let (out, events) = unbounded_channel();
     let clerk = Clerk::with_policy(coordinator.policy());
     let limits = config.admission.unwrap_or_else(|| AdmissionLimits::from_preset(&registry.current().preset)).clamped();
+    let limits = {
+        let policy = coordinator.policy();
+        admission::bounded_for_policy(limits, policy.serial_code_unless_confined(), policy.confines_writes(&registry.current())).0
+    };
     let actor = RoomActor {
         coordinator,
         shelf,
@@ -318,7 +322,16 @@ impl RoomActor {
                     });
                 }
                 ActorMsg::SetAdmission(limits) => {
-                    self.limits = limits.clamped();
+                    let policy = self.coordinator.policy();
+                    let (bounded, lowered) = admission::bounded_for_policy(
+                        limits.clamped(),
+                        policy.serial_code_unless_confined(),
+                        policy.confines_writes(&self.registry.current()),
+                    );
+                    if lowered {
+                        self.emit(RoomEvent::Notice("This room cannot keep coders apart, so only one code lane runs at a time.".to_string()));
+                    }
+                    self.limits = bounded;
                     self.admit();
                     self.emit_status();
                 }
@@ -398,6 +411,9 @@ impl RoomActor {
         let was_set = self.coordinator.checklist_views().iter().any(|s| s.value.is_some());
         match self.coordinator.clear_target() {
             Ok(()) => {
+                let started: BTreeSet<String> = self.assignment_lane.keys().cloned().collect();
+                self.coordinator.cancel_queued_code(&|id| started.contains(id));
+                self.purge_unpending();
                 self.emit_checklist();
                 self.tell_chief_of(if was_set {
                     "user cleared the target; stay read-only".to_string()
@@ -866,7 +882,9 @@ impl RoomActor {
     /// and tells the room; `true` means it may start.
     fn gate_open(&mut self, assignment: &crate::room::work::Assignment) -> bool {
         // A casual target that names a branch is re-checked at every code dispatch.
-        self.coordinator.recheck_target(&[assignment.kind]);
+        let started: BTreeSet<String> = self.assignment_lane.keys().cloned().collect();
+        self.coordinator.recheck_target_with(&[assignment.kind], &|id| started.contains(id));
+        self.purge_unpending();
         let Some(text) = self.coordinator.checklist_refusal(None, &[assignment.kind]) else { return true };
         self.coordinator.cancel_for_checklist(&assignment.id, &text);
         self.inbox.push(InboxItem::ClerkFlag {
@@ -880,6 +898,13 @@ impl RoomActor {
     }
 
     // ---- admission ----
+
+    /// Drop waiting requests whose assignment the store no longer holds as pending (cancelled
+    /// by a target re-check or clear), so a later admit cannot start a cancelled lane.
+    fn purge_unpending(&mut self) {
+        let coordinator = Arc::clone(&self.coordinator);
+        self.admission.retain(|q| coordinator.assignment_pending(&q.assignment.id));
+    }
 
     /// Running specialist work lanes. Chat lanes are user-paced and the clerk is serial and exempt.
     fn running_counts(&self) -> Running {
@@ -940,6 +965,10 @@ impl RoomActor {
 
     /// Start the lane for an admitted request.
     fn begin_lane(&mut self, q: Queued) {
+        // Second guard: a request the store cancelled while it waited never starts a lane.
+        if !self.coordinator.assignment_pending(&q.assignment.id) {
+            return;
+        }
         let Queued { assignment, goal, code, resuming, images, steers } = q;
         let registry = self.registry.current();
         let skills = self.skills_note_for(&registry, &assignment.avatar, LaneKind::Work);

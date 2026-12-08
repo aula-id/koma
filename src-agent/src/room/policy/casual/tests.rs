@@ -853,3 +853,45 @@ fn the_target_frames_round_trip_on_the_wire() {
     assert_eq!(serde_json::from_str::<RoomServer>(&text).expect("back"), checklist);
     assert!(!checklist.is_history());
 }
+
+#[test]
+fn a_branch_switch_cancels_waiting_code_but_never_an_assignment_whose_lane_already_started() {
+    let ws = repo("recheck-started");
+    git(&ws, &["branch", "fix/typo"]);
+    let co = coordinator(casual_with(2, true), Some(ws.clone()));
+    co.set_target(branch("main"), true).expect("set");
+    let two = json!([
+        { "avatar": "coder", "kind": "code", "prompt": "p", "owned_paths": ["a/"] },
+        { "avatar": "coder-bob", "kind": "code", "prompt": "p", "owned_paths": ["b/"] }
+    ]);
+    let out = delegate(&co, "g1", "d1", two);
+    assert!(!is_err(&out), "{out}");
+    let ids: Vec<String> = co.active_work().expect("work").assignments.iter().map(|a| a.id.clone()).collect();
+    assert_eq!(ids.len(), 2);
+    git(&ws, &["checkout", "-q", "fix/typo"]);
+    // The first one's lane has started (the store still reads it as queued until the next tick).
+    let started = ids[0].clone();
+    assert!(co.recheck_target_with(&[K::Code], &|id| id == started));
+    let work = co.active_work().expect("work");
+    let st = |id: &str| work.assignments.iter().find(|a| a.id == id).unwrap().status;
+    assert_eq!(st(&ids[0]), crate::room::types::AssignmentStatus::Queued, "a started lane is left alone");
+    assert_eq!(st(&ids[1]), crate::room::types::AssignmentStatus::Cancelled);
+    assert!(co.assignment_pending(&ids[0]) && !co.assignment_pending(&ids[1]));
+    assert!(co.assignment_pending("unknown-id"));
+    let _ = std::fs::remove_dir_all(&ws);
+}
+
+#[test]
+fn clearing_the_target_cancels_waiting_code_so_a_later_target_cannot_revive_it() {
+    let ws = repo("clear-cancels");
+    let co = coordinator(casual_with(1, false), Some(ws.clone()));
+    co.set_target(branch("main"), true).expect("set");
+    assert!(!is_err(&delegate(&co, "g1", "d1", one("coder", "code"))));
+    let id = co.active_work().expect("work").assignments[0].id.clone();
+    co.store().with_tx(crate::room::policy::target::clear).expect("clear");
+    co.cancel_queued_code(&|_| false);
+    assert!(!co.assignment_pending(&id));
+    co.set_target(branch("main"), true).expect("set again");
+    assert!(!co.assignment_pending(&id), "setting the target again does not revive it");
+    let _ = std::fs::remove_dir_all(&ws);
+}

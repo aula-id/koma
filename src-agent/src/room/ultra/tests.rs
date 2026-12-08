@@ -1102,13 +1102,36 @@ fn the_repo_lock_blocks_a_second_holder_and_a_mutating_coding_git_call_waits_for
     let held = repo_lock.acquire(std::time::Duration::from_millis(50)).expect("first");
     assert!(repo_lock.acquire(std::time::Duration::from_millis(200)).is_err(), "a second holder waits, then gives up");
     // The coding daemon's transaction: a read is not blocked, a mutating call gives up after the wait.
+    lock::set_coding_wait_for_test(1200);
     let started = std::time::Instant::now();
     let (read, write) = crate::app::runtime::client::git::with_git_transaction(|run| (run(&dir, &["status", "--porcelain"], None), run(&dir, &["branch", "x-blocked"], None)));
     assert!(read.is_some(), "reads take no file lock");
     assert!(write.is_none(), "a mutating call does not run while an ultra op holds the repo");
     assert!(started.elapsed() >= std::time::Duration::from_secs(1));
+    lock::set_coding_wait_for_test(0);
     drop(held);
     let write = crate::app::runtime::client::git::with_git_transaction(|run| run(&dir, &["branch", "x-free"], None));
     assert!(write.is_some_and(|o| o.status.success()));
     assert!(lock::is_mutating(&["commit", "-m", "x"]) && !lock::is_mutating(&["status"]) && !lock::is_mutating(&["log"]));
+}
+
+#[test]
+fn a_user_git_action_waits_out_a_long_ultra_commit_instead_of_failing() {
+    use crate::room::git::lock;
+    let dir = repo("lock-long");
+    let repo_lock = lock::for_dir(&dir).expect("lock");
+    assert!(lock::CODING_WAIT > lock::ROOM_MAX_HOLD, "the coding wait outlasts the room's longest hold");
+    lock::set_coding_wait_for_test(0);
+    // A fake lane commit holding the repo longer than the old 2 s wait.
+    let held = repo_lock.acquire(std::time::Duration::from_millis(50)).expect("holder");
+    let holder = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(2600));
+        drop(held);
+    });
+    let started = std::time::Instant::now();
+    // GIT_LOCK first, then the file lock inside the transaction, as always; the holder takes only the file lock.
+    let write = crate::app::runtime::client::git::with_git_transaction(|run| run(&dir, &["branch", "x-after-long-hold"], None));
+    holder.join().unwrap();
+    assert!(write.is_some_and(|o| o.status.success()), "the action ran once the lane released the repo");
+    assert!(started.elapsed() >= std::time::Duration::from_millis(2400));
 }

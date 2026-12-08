@@ -247,6 +247,10 @@ impl PresetPolicy for CasualPolicy {
         true
     }
 
+    fn serial_code_unless_confined(&self) -> bool {
+        true
+    }
+
     fn confines_writes(&self, registry: &Registry) -> bool {
         parallel_code(registry) > 1
     }

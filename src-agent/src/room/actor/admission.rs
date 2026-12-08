@@ -54,6 +54,16 @@ impl AdmissionLimits {
     }
 }
 
+/// A policy that keeps code lanes apart only by path confinement (casual) may
+/// not run more than one code lane when its registry does not confine. Returns
+/// the limits to use and whether `parallel_code` was lowered to hold that.
+pub fn bounded_for_policy(limits: AdmissionLimits, serial_unless_confined: bool, confines: bool) -> (AdmissionLimits, bool) {
+    if !serial_unless_confined || confines || limits.parallel_code == Some(1) {
+        return (limits, false);
+    }
+    (AdmissionLimits { parallel_code: Some(1), ..limits }, true)
+}
+
 /// What is running now, as counted by the actor.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Running {
@@ -219,6 +229,11 @@ impl AdmissionQueue {
         gone
     }
 
+    /// Drop every waiting request `keep` rejects.
+    pub fn retain(&mut self, keep: impl Fn(&Queued) -> bool) {
+        self.items.retain(|q| keep(q));
+    }
+
     /// Indices in the order they should be tried: review and test (anything
     /// that does not write code) first, then code, each oldest first.
     pub fn order(&self) -> Vec<usize> {
@@ -295,6 +310,16 @@ mod tests {
     }
 
     #[test]
+    fn an_unconfined_serial_policy_never_runs_two_code_lanes() {
+        let wide = limits(5, Some(3), false);
+        assert_eq!(bounded_for_policy(wide, true, false), (limits(5, Some(1), false), true));
+        assert_eq!(bounded_for_policy(limits(5, None, false), true, false), (limits(5, Some(1), false), true));
+        // Confined, or a policy that never needed it (security), keeps what was asked.
+        assert_eq!(bounded_for_policy(wide, true, true), (wide, false));
+        assert_eq!(bounded_for_policy(limits(5, None, false), false, false), (limits(5, None, false), false));
+    }
+
+    #[test]
     fn limits_stay_inside_the_ceiling() {
         let l = limits(40, Some(99), false).clamped();
         assert_eq!((l.live_lanes, l.parallel_code), (16, Some(16)));
@@ -324,6 +349,10 @@ mod tests {
         q.push(queued("2", "b", false));
         assert_eq!(q.remove_for("a").len(), 1);
         assert!(q.remove_for("b").len() == 1 && q.is_empty());
+        q.push(queued("3", "c", true));
+        q.push(queued("4", "d", false));
+        q.retain(|x| x.assignment.id != "3");
+        assert!(!q.contains("3") && q.contains("4"));
     }
 
     #[test]

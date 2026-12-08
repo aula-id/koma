@@ -251,6 +251,13 @@ impl Coordinator {
     /// cleared. It commits on its own, so the clear survives the refusal that
     /// follows. Policies whose slot is not bound to a branch never act.
     pub fn recheck_target(&self, kinds: &[AssignmentKind]) -> bool {
+        self.recheck_target_with(kinds, &|_| false)
+    }
+
+    /// [`Self::recheck_target`], told which assignments already have a lane
+    /// (`started`): those are never cancelled, even though the store still
+    /// reads them as queued until the next reconcile tick.
+    pub fn recheck_target_with(&self, kinds: &[AssignmentKind], started: &dyn Fn(&str) -> bool) -> bool {
         if !self.policy.branch_bound() || !kinds.iter().any(|k| self.policy.writes_code(*k)) {
             return false;
         }
@@ -262,11 +269,7 @@ impl Coordinator {
                 None => return Ok(None),
             };
             policy::target::clear(conn)?;
-            if let Some(work) = store::active_work(conn)? {
-                for a in work.assignments.iter().filter(|a| self.policy.writes_code(a.kind) && a.status == AssignmentStatus::Queued) {
-                    store::cancel_assignment(conn, &a.id, policy::checklist::REFUSAL)?;
-                }
-            }
+            self.cancel_unstarted_code(conn, started)?;
             Ok(Some(reason))
         });
         match cleared {
@@ -276,6 +279,28 @@ impl Coordinator {
             }
             _ => false,
         }
+    }
+
+    fn cancel_unstarted_code(&self, conn: &Connection, started: &dyn Fn(&str) -> bool) -> R<()> {
+        if let Some(work) = store::active_work(conn)? {
+            for a in work.assignments.iter().filter(|a| self.policy.writes_code(a.kind) && a.status == AssignmentStatus::Queued && !started(&a.id)) {
+                store::cancel_assignment(conn, &a.id, policy::checklist::REFUSAL)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The target was cleared: cancel the code assignments that have not started.
+    pub fn cancel_queued_code(&self, started: &dyn Fn(&str) -> bool) {
+        let _ = self.store.with_tx(|conn| self.cancel_unstarted_code(conn, started));
+    }
+
+    /// Whether the store still holds this assignment as one that may start. An
+    /// unknown id counts as pending: only a known settled or cancelled one is refused.
+    pub fn assignment_pending(&self, id: &str) -> bool {
+        self.active_work()
+            .and_then(|w| w.assignments.into_iter().find(|a| a.id == id))
+            .is_none_or(|a| a.status.is_pending())
     }
 
     /// Why the target card must open again, once; the actor asks the user.
