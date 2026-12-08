@@ -98,7 +98,7 @@ pub struct Parsed {
     preset: Option<String>,
 }
 
-fn valid_ident(s: &str, allow_dash: bool) -> bool {
+pub(super) fn valid_ident(s: &str, allow_dash: bool) -> bool {
     !s.is_empty()
         && s.len() <= MAX_IDENT
         && s.bytes().all(|b| {
@@ -200,6 +200,7 @@ fn parse_avatars(text: &str) -> Result<Vec<Avatar>, String> {
             alias: a.alias.map(|s| s.trim().to_uppercase()).filter(|s| !s.is_empty() && s.chars().count() <= 3 && s.chars().all(|c| c.is_ascii_alphanumeric())),
             chat: a.chat,
             work: a.work,
+            ..Default::default()
         });
     }
     Ok(out)
@@ -378,6 +379,7 @@ pub fn build_base(preset_id: &str, tree: &Tree) -> Result<Registry, String> {
                 alias: None,
                 chat: LaneModel::default(),
                 work: LaneModel::default(),
+                ..Default::default()
             })
             .collect()
     });
@@ -490,6 +492,7 @@ fn merge_avatar(lower: &Avatar, upper: Avatar) -> Avatar {
         work: merge_lane(&lower.work, upper.work),
         id: upper.id,
         role: upper.role,
+        ..lower.clone()
     }
 }
 

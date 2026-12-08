@@ -26,6 +26,8 @@ mod message;
 mod router;
 
 #[cfg(test)]
+mod router_narrow_tests;
+#[cfg(test)]
 mod tests;
 
 use std::collections::{BTreeMap, HashSet};
@@ -359,12 +361,8 @@ impl RoomActor {
         }
         let registry = self.registry.current();
         // A chat lane is the same agent with the same tools, spoken to in a friendlier register.
-        let mut prompt = registry.role_of(avatar).map(|role| role.prompt.clone()).unwrap_or_default();
-        if let Ok(chat) = registry.render("chat_lane", &[]) {
-            prompt.push_str("\n\n");
-            prompt.push_str(&chat);
-        }
-        let prompt = self.with_skills(&registry, avatar, LaneKind::Chat, prompt);
+        let skills = self.skills_note_for(&registry, avatar, LaneKind::Chat);
+        let prompt = registry.system_prompt(avatar, LaneKind::Chat, &[&skills]);
         let digest = self.digest.render();
         let task = if digest.is_empty() {
             text
@@ -639,9 +637,8 @@ impl RoomActor {
                         continue; // one work lane per avatar; chat may already be open
                     }
                     let registry = self.registry.current();
-                    let role = registry.role_of(&assignment.avatar);
-                    let prompt = role.map(|r| r.prompt.clone()).unwrap_or_default();
-                    let prompt = self.with_skills(&registry, &assignment.avatar, LaneKind::Work, prompt);
+                    let skills = self.skills_note_for(&registry, &assignment.avatar, LaneKind::Work);
+                    let prompt = registry.system_prompt(&assignment.avatar, LaneKind::Work, &[&skills]);
                     let mut task = format!("Goal: {goal}\n\nYour assignment:\n{}", assignment.prompt);
                     if self.resuming {
                         task = format!(
@@ -687,17 +684,14 @@ impl RoomActor {
 
     // ---- the Chief's chat turn ----
 
-    /// The lane's system prompt plus what it needs to know about skills, when its role has the skill tools.
-    fn with_skills(&self, registry: &Registry, avatar: &str, kind: LaneKind, mut prompt: String) -> String {
+    /// What a lane's system prompt says about skills, when its role has the skill tools; else empty.
+    fn skills_note_for(&self, registry: &Registry, avatar: &str, kind: LaneKind) -> String {
         let has_tools = registry.role_of(avatar).is_some_and(|r| r.tools.iter().any(|t| t.handler == "skill_find"));
         if has_tools {
-            let note = self.builtins.skills_note(avatar, kind);
-            if !note.is_empty() {
-                prompt.push_str("\n\n");
-                prompt.push_str(&note);
-            }
+            self.builtins.skills_note(avatar, kind)
+        } else {
+            String::new()
         }
-        prompt
     }
 
     fn maybe_start_chief(&mut self) {
@@ -708,8 +702,8 @@ impl RoomActor {
         let items = self.inbox.drain();
         self.chief_user_turn = items.iter().any(|item| matches!(item, InboxItem::User(_)));
         let task = self.build_chief_turn(items);
-        let prompt = registry.role("chief").map(|r| r.prompt.clone()).unwrap_or_default();
-        let prompt = self.with_skills(&registry, "chief", LaneKind::Chat, prompt);
+        let skills = self.skills_note_for(&registry, "chief", LaneKind::Chat);
+        let prompt = registry.system_prompt("chief", LaneKind::Chat, &[&skills]);
         let model = registry.lane_model("chief", LaneKind::Chat);
         let config = LaneConfig { avatar: "chief".into(), kind: LaneKind::Chat, system: prompt, task, task_images: std::mem::take(&mut self.chief_images), model, max_steps: self.config.chat_max_steps, transcript: self.transcript_for("chief", LaneKind::Chat), objective: self.coordinator.active_brief().map(|(_, goal, _)| goal).unwrap_or_default() };
         self.chief_busy = true;
@@ -884,7 +878,7 @@ impl RoomActor {
         let config = LaneConfig {
             avatar: "clerk".into(),
             kind: LaneKind::Work,
-            system: registry.role("clerk").map(|r| r.prompt.clone()).unwrap_or_default(),
+            system: registry.system_prompt("clerk", LaneKind::Work, &[]),
             task: brief,
             task_images: Vec::new(),
             model,
