@@ -56,6 +56,8 @@ pub struct RoomConfig {
     pub audit: AuditConfig,
     /// Directories the proof check may read. Empty turns the check off.
     pub oracle_roots: Vec<std::path::PathBuf>,
+    /// The folder the lanes work in. The room daemon reads its git branch (read-only).
+    pub workspace: Option<std::path::PathBuf>,
 }
 
 impl Default for RoomConfig {
@@ -65,6 +67,7 @@ impl Default for RoomConfig {
             work_max_steps: 60,
             audit: AuditConfig::default(),
             oracle_roots: Vec::new(),
+            workspace: None,
         }
     }
 }
@@ -276,7 +279,14 @@ impl RoomActor {
                         RoomEvent::LaneChat { avatar: from, text }
                     });
                 }
-                ActorMsg::Resync => self.emit_status(),
+                ActorMsg::Resync => {
+                    self.emit_checklist();
+                    self.emit_status();
+                }
+                ActorMsg::GetChecklist => self.emit_checklist(),
+                ActorMsg::SetTarget { target, confirm_default_branch } => self.on_set_target(target, confirm_default_branch),
+                ActorMsg::ClearTarget => self.on_clear_target(),
+                ActorMsg::AskTarget { reason, by_chief } => self.on_ask_target(reason, by_chief),
                 ActorMsg::Browse => self.emit(RoomEvent::Browse(self.coordinator.policy().browse(&self.shelf))),
                 ActorMsg::Open { key } => match crate::room::browse::item(&self.shelf, &key) {
                     Some(item) => self.emit(RoomEvent::Item(item)),
@@ -293,6 +303,76 @@ impl RoomActor {
 
     fn emit(&self, event: RoomEvent) {
         let _ = self.out.send(event);
+    }
+
+    // ---- the checklist and the target branch ----
+
+    fn emit_checklist(&self) {
+        let slots = self.coordinator.checklist_views();
+        if !slots.is_empty() {
+            self.emit(RoomEvent::Checklist(slots));
+        }
+    }
+
+    /// Tell the Chief something the user decided, as its next input.
+    fn tell_chief_of(&mut self, text: String) {
+        let slot = Slot::new("chief", LaneKind::Chat);
+        if self.chief_busy {
+            if let Some(chief) = self.lanes.get(&slot) {
+                let _ = chief.inject.send(LaneInput::Steer(text));
+            }
+            return;
+        }
+        self.inbox.push(InboxItem::User(text));
+        self.maybe_start_chief();
+    }
+
+    fn on_set_target(&mut self, target: crate::room::policy::target::Target, confirm_default_branch: bool) {
+        match self.coordinator.set_target(target, confirm_default_branch) {
+            Ok(set) => {
+                self.emit_checklist();
+                let said = match (set.kind.as_str(), set.name) {
+                    ("workspace", _) => "user set target workspace (edit in place)".to_string(),
+                    (_, name) => format!("user set target {}", name.unwrap_or_default()),
+                };
+                self.tell_chief_of(said);
+            }
+            Err(text) => self.emit(RoomEvent::Notice(text)),
+        }
+    }
+
+    fn on_clear_target(&mut self) {
+        let was_set = self.coordinator.checklist_views().iter().any(|s| s.value.is_some());
+        match self.coordinator.clear_target() {
+            Ok(()) => {
+                self.emit_checklist();
+                self.tell_chief_of(if was_set {
+                    "user cleared the target; stay read-only".to_string()
+                } else {
+                    "user declined to set a target; stay read-only".to_string()
+                });
+            }
+            Err(text) => self.emit(RoomEvent::Notice(text)),
+        }
+    }
+
+    fn on_ask_target(&mut self, reason: String, by_chief: bool) {
+        if self.coordinator.checklist_views().is_empty() {
+            self.emit(RoomEvent::Notice("This room has no target branch.".to_string()));
+            return;
+        }
+        let ask = self.coordinator.target_ask(&reason);
+        if by_chief {
+            let line = if let Some(sha) = &ask.detached {
+                format!("Before I change any code: you're not on a branch (detached at {sha}). Switch to a branch in the chat first.")
+            } else if !ask.repo {
+                "Before I change any code: this folder is not a git repository, so the coders would edit files in place. Please confirm.".to_string()
+            } else {
+                format!("Before I change any code: please confirm where the changes go. You're on {}.", ask.current)
+            };
+            self.emit(RoomEvent::Chief(line));
+        }
+        self.emit(RoomEvent::TargetAsk(ask));
     }
 
     // ---- user and control ----
@@ -628,10 +708,17 @@ impl RoomActor {
                 Effect::StartLane { assignment, goal } => {
                     // Gate 5: defence in depth. The coordinator refuses a code assignment while a
                     // hard slot is empty; this catches one that arrives anyway (a resumed room).
+                    // A casual target that names a branch is re-checked at every code dispatch.
+                    self.coordinator.recheck_target(&[assignment.kind]);
                     if let Some(text) = self.coordinator.checklist_refusal(None, &[assignment.kind]) {
                         self.coordinator.cancel_for_checklist(&assignment.id, &text);
-                        // TODO(M7): record a clerk flag; it needs the lane context.
+                        self.inbox.push(InboxItem::ClerkFlag {
+                            avatar: assignment.avatar.clone(),
+                            severity: "warn".to_string(),
+                            note: format!("{} was dropped before it started. {text}", assignment.kind.as_str()),
+                        });
                         self.emit(RoomEvent::Visible { author: "chief".to_string(), text, audience: Audience::Team });
+                        self.emit_checklist();
                         continue;
                     }
                     let slot = Slot::new(&assignment.avatar, LaneKind::Work);
@@ -745,6 +832,11 @@ impl RoomActor {
     // ---- the periodic tick ----
 
     fn on_tick(&mut self) {
+        if let Some(reason) = self.coordinator.take_reask() {
+            self.emit_checklist();
+            let ask = self.coordinator.target_ask(&reason);
+            self.emit(RoomEvent::TargetAsk(ask));
+        }
         self.start_proof_checks();
         self.keep_books();
         self.reconcile();

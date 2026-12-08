@@ -70,6 +70,7 @@ pub const KNOWN_HANDLERS: &[&str] = &[
     "message_user",
     "room_stop",
     "clerk_flag",
+    "ask_target_branch",
     "read",
     "write",
     "edit",

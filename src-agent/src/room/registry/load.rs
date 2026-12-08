@@ -121,6 +121,10 @@ pub fn parse(tree: &Tree, warnings: &mut Vec<String>) -> Parsed {
                 Err(e) => warnings.push(format!("{path}: {e}")),
             },
             ["roles", id, "tools.toml"] if valid_ident(id, true) => match parse_tools(text) {
+                // Only the chief may ask the user for the target branch.
+                Ok(tools) if *id != "chief" && tools.iter().any(|t| t.handler == "ask_target_branch") => {
+                    warnings.push(format!("{path}: ask_target_branch is a chief-only tool"))
+                }
                 Ok(tools) => out.roles.entry((*id).to_string()).or_default().tools = Some(tools),
                 Err(e) => warnings.push(format!("{path}: {e}")),
             },

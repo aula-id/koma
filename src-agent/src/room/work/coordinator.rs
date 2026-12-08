@@ -80,6 +80,9 @@ struct CompleteInput {
 #[serde(deny_unknown_fields)]
 struct FinishInput {
     report: String,
+    /// The Chief has read the clerk's open flags (casual).
+    #[serde(default)]
+    ack_clerk_flags: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -124,6 +127,10 @@ pub struct Coordinator {
     complete_fails: Mutex<HashMap<String, u32>>,
     lane_settled: Box<dyn Fn(&str) -> bool + Send + Sync>,
     policy: Arc<dyn PresetPolicy>,
+    /// The folder the lanes work in. The room daemon reads its git state (never writes it).
+    workspace: Option<std::path::PathBuf>,
+    /// Set when the checked-out branch no longer matches the target: why the card must open again.
+    reask: Mutex<Option<String>>,
 }
 
 impl Coordinator {
@@ -137,7 +144,29 @@ impl Coordinator {
             complete_fails: Mutex::new(HashMap::new()),
             lane_settled: Box::new(|_| true),
             policy: Arc::new(policy::security::SecurityPolicy),
+            workspace: None,
+            reask: Mutex::new(None),
         }
+    }
+
+    /// The folder the lanes work in, for the branch check and the candidate list.
+    pub fn with_workspace(mut self, workspace: Option<std::path::PathBuf>) -> Self {
+        self.workspace = workspace;
+        self
+    }
+
+    pub fn workspace(&self) -> Option<&std::path::Path> {
+        self.workspace.as_deref()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shelf_for_tests(&self) -> Arc<Shelf> {
+        Arc::clone(&self.shelf)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn registry_for_tests(&self) -> Arc<crate::room::registry::Registry> {
+        self.registry.current()
     }
 
     /// Tell the coordinator whether an avatar's lane is provably idle. A retry of
@@ -193,6 +222,169 @@ impl Coordinator {
             Some(conn) => policy::checklist::refusal(conn, slots),
             None => self.store.with_tx(|c| Ok(policy::checklist::refusal(c, slots))).unwrap_or_else(|_| Some(policy::checklist::REFUSAL.to_string())),
         }
+    }
+
+    /// At a code dispatch: if the target names a branch that is no longer the
+    /// checked-out one, clear the slot, cancel the code assignments that have not
+    /// started, and remember why the ask must open again. Returns whether it
+    /// cleared. It commits on its own, so the clear survives the refusal that
+    /// follows. Policies whose slot is not bound to a branch never act.
+    pub fn recheck_target(&self, kinds: &[AssignmentKind]) -> bool {
+        if !self.policy.branch_bound() || !kinds.iter().any(|k| self.policy.writes_code(*k)) {
+            return false;
+        }
+        let Some(ws) = self.workspace.as_deref() else { return false };
+        let cleared = self.store.with_tx(|conn| {
+            let Some(value) = policy::target::value(conn) else { return Ok(None) };
+            let reason = match policy::target::mismatch(&value, crate::gitx::current_branch(ws)) {
+                Some(reason) => reason,
+                None => return Ok(None),
+            };
+            policy::target::clear(conn)?;
+            if let Some(work) = store::active_work(conn)? {
+                for a in work.assignments.iter().filter(|a| self.policy.writes_code(a.kind) && a.status == AssignmentStatus::Queued) {
+                    store::cancel_assignment(conn, &a.id, policy::checklist::REFUSAL)?;
+                }
+            }
+            Ok(Some(reason))
+        });
+        match cleared {
+            Ok(Some(reason)) => {
+                *self.reask.lock().unwrap_or_else(|e| e.into_inner()) = Some(reason);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Why the target card must open again, once; the actor asks the user.
+    pub fn take_reask(&self) -> Option<String> {
+        self.reask.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    /// The checklist as the clients show it. Empty for a policy with no slots.
+    pub fn checklist_views(&self) -> Vec<policy::target::SlotView> {
+        let slots = self.policy.checklist();
+        if slots.is_empty() {
+            return Vec::new();
+        }
+        self.store.with_tx(|c| Ok(policy::target::views(c, slots))).unwrap_or_default()
+    }
+
+    /// The user's answer to the target card. Only a user frame reaches this; no
+    /// model tool does. Casual works on the checked-out branch, so it takes that
+    /// branch (or `workspace` outside a repo) and nothing else.
+    pub fn set_target(&self, target: policy::target::Target, confirm_default_branch: bool) -> Result<policy::target::Target, String> {
+        if !self.policy.checklist().iter().any(|s| s.id == policy::target::SLOT && s.hard) {
+            return Err("This room has no target branch.".to_string());
+        }
+        if !matches!(target.kind.as_str(), "branch" | "new" | "workspace") {
+            return Err(format!("Unknown target kind '{}': use branch, new or workspace.", target.kind));
+        }
+        let name = target.name.clone().unwrap_or_default();
+        if target.kind != "workspace" && name.trim().is_empty() {
+            return Err("A branch target needs a name.".to_string());
+        }
+        let ws = self.workspace.as_deref();
+        let mut base_sha = None;
+        if self.policy.branch_bound() {
+            if target.kind == "new" {
+                return Err("Casual never creates branches: switch to the branch in the chat first, then /target.".to_string());
+            }
+            if let Some(ws) = ws {
+                match (target.kind.as_str(), crate::gitx::current_branch(ws)) {
+                    ("workspace", None) => {}
+                    ("workspace", Some(_)) => return Err("This folder is a git repository: pick its branch instead.".to_string()),
+                    (_, None) => return Err("This folder is not a git repository. Coders will edit files in place: confirm \"edit in place\".".to_string()),
+                    (_, Some(crate::gitx::Head::Detached(sha))) => {
+                        return Err(format!("You're not on a branch (detached at {sha}). Switch to a branch in the chat first."))
+                    }
+                    (_, Some(crate::gitx::Head::Branch(now))) if now != name => {
+                        return Err(format!("Code changes go on the checked-out branch, {now}. Switch to {name} in the chat first, then /target."))
+                    }
+                    _ => {}
+                }
+                if target.kind == "branch" {
+                    if !confirm_default_branch && crate::gitx::default_branch(ws).as_deref() == Some(name.as_str()) {
+                        return Err(format!("{name} is your default branch. Confirm it to use it as the target."));
+                    }
+                    base_sha = crate::gitx::rev_parse(ws, &name);
+                }
+            }
+        }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+        self.store.with_tx(|conn| {
+            if policy::target::locked_by(conn).is_some() {
+                let holding = policy::target::value(conn).and_then(|v| v.name).unwrap_or_else(|| "the workspace".to_string());
+                return Err(format!("TargetLocked: The target is locked to {holding} for this goal. Finish the goal or /preset to start over."));
+            }
+            policy::target::set(conn, &target, base_sha.as_deref(), now)?;
+            Ok(())
+        })?;
+        Ok(target)
+    }
+
+    /// Empty the slot at the user's request. Refused while a goal holds code work.
+    pub fn clear_target(&self) -> Result<(), String> {
+        if self.policy.checklist().is_empty() {
+            return Err("This room has no target branch.".to_string());
+        }
+        self.store.with_tx(|conn| {
+            if policy::target::locked_by(conn).is_some() {
+                let holding = policy::target::value(conn).and_then(|v| v.name).unwrap_or_else(|| "the workspace".to_string());
+                return Err(format!("TargetLocked: The target is locked to {holding} for this goal. Finish the goal or /preset to start over."));
+            }
+            policy::target::clear(conn)
+        })
+    }
+
+    /// What the target card shows: the checked-out branch and the local ones.
+    pub fn target_ask(&self, reason: &str) -> policy::target::Ask {
+        let mut ask = policy::target::Ask { reason: reason.to_string(), repo: true, ..Default::default() };
+        match self.workspace.as_deref() {
+            None => ask.repo = false,
+            Some(ws) => match crate::gitx::current_branch(ws) {
+                None => ask.repo = false,
+                Some(crate::gitx::Head::Branch(name)) => ask.current = name,
+                Some(crate::gitx::Head::Detached(sha)) => ask.detached = Some(sha),
+            },
+        }
+        if let (true, Some(ws)) = (ask.repo, self.workspace.as_deref()) {
+            ask.default_branch = crate::gitx::default_branch(ws).unwrap_or_default();
+            ask.candidates = crate::gitx::list_heads(ws).into_iter().take(64).collect();
+        }
+        ask
+    }
+
+    /// A refusal for a work lane's write, edit, delete or bash call, from what its
+    /// assignment is: an investigation only reads, and a coder confined to its
+    /// `owned_paths` stays inside them. `None` lets the call through.
+    pub fn lane_write_refusal(&self, assignment_id: &str, tool: &str, args: &Value) -> Option<String> {
+        if !policy::checklist::WRITE_TOOLS.contains(&tool) {
+            return None;
+        }
+        let found = self
+            .store
+            .with_tx(|conn| {
+                let Some(work) = store::active_work(conn)? else { return Ok(None) };
+                let Some(a) = work.assignments.into_iter().find(|a| a.id == assignment_id) else { return Ok(None) };
+                let owned = policy::paths::of(conn, &a.id);
+                Ok(Some((a, owned)))
+            })
+            .ok()
+            .flatten()?;
+        let (assignment, owned) = found;
+        if self.policy.read_only_kind(assignment.kind) {
+            return Some(policy::casual::READ_ONLY_REFUSAL.to_string());
+        }
+        let registry = self.registry.current();
+        if tool != "bash" && !owned.is_empty() && self.policy.confines_writes(&registry) {
+            let path = args.get("path").and_then(Value::as_str)?;
+            if !policy::paths::covers(&owned, path, self.workspace.as_deref()) {
+                return Some(format!("Refused: {} owns {} only", assignment.avatar, owned.join(", ")));
+            }
+        }
+        None
     }
 
     /// Cancel a queued assignment whose start was refused by the checklist.
@@ -255,6 +447,9 @@ impl Coordinator {
                 require_chief(caller, "Only the coordinator may delegate")?;
                 let input: DelegateInput = parse(args)?;
                 validate_delegate(&input)?;
+                // The branch re-check commits on its own: the clear must outlive the refusal.
+                let kinds: Vec<AssignmentKind> = input.assignments.iter().map(|a| a.kind).collect();
+                self.recheck_target(&kinds);
                 self.store.with_tx(|c| self.delegate(c, input))
             }
             "group_task_complete" => {
@@ -444,6 +639,7 @@ impl Coordinator {
                 registry: &registry,
                 existing: &existing,
                 item: &mut item,
+                workspace: self.workspace.as_deref(),
             })?;
 
             let review_refs = if self.policy.may_reference(item.kind) {
@@ -473,6 +669,15 @@ impl Coordinator {
                 references: review_refs,
             };
             store::insert_assignment(conn, &assignment)?;
+            if let Some(paths) = item.owned_paths.as_ref().filter(|p| !p.is_empty()) {
+                if self.policy.confines_writes(&registry) {
+                    policy::paths::save(conn, &assignment.id, paths)?;
+                }
+            }
+            if self.policy.writes_code(item.kind) && !self.policy.checklist().is_empty() {
+                // A goal now holds code work: the target stays put until it ends.
+                policy::target::lock(conn, &work.id)?;
+            }
             if let Some(retry_of) = &item.retry_of {
                 store::reassign_failed_items(conn, retry_of, &assignment.id)?;
             }
@@ -591,7 +796,7 @@ impl Coordinator {
 
     fn finish(&self, conn: &Connection, input: FinishInput) -> R<Out> {
         let active = store::active_work(conn)?.ok_or("No active group goal")?;
-        self.policy.assert_finishable(&FinishCtx { conn, shelf: &self.shelf, active: &active })?;
+        self.policy.assert_finishable(&FinishCtx { conn, shelf: &self.shelf, active: &active, acknowledged: input.ack_clerk_flags })?;
 
         store::set_work_status(conn, &active.id, WorkStatus::Completed, Some(&input.report))?;
         Ok((

@@ -161,6 +161,31 @@ impl RegistryHandle {
         })
     }
 
+    /// A handle over an already built base registry (a test may alter a preset's files first).
+    #[cfg(test)]
+    pub(crate) fn from_registry(base: Registry) -> Self {
+        Self {
+            current: RwLock::new(Arc::new(base.clone())),
+            base,
+            template: None,
+            overlay: None,
+            report: Mutex::new(LoadReport::default()),
+        }
+    }
+
+    /// A registry made of the embedded files of `preset` only (no template, no
+    /// overlay). The user layer arrives with the global minion store.
+    pub fn embedded_preset(preset: &str) -> Result<Self, String> {
+        let base = load::build_base(preset, &source::embedded_tree(preset))?;
+        Ok(Self {
+            current: RwLock::new(Arc::new(base.clone())),
+            base,
+            template: None,
+            overlay: None,
+            report: Mutex::new(LoadReport::default()),
+        })
+    }
+
     /// The embedded files plus the overlay at `dir`, read once now. A missing
     /// directory is fine; it simply contributes nothing.
     pub fn with_overlay(dir: PathBuf) -> Result<Self, String> {

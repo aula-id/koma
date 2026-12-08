@@ -44,6 +44,15 @@ pub enum ActorMsg {
     Open { key: String },
     /// A proof check finished in the background.
     Oracle { claim_key: String, revision: u64, report: crate::room::oracle::Report },
+    /// The user's answer to the target card (a user frame, never a model tool).
+    SetTarget { target: crate::room::policy::target::Target, confirm_default_branch: bool },
+    /// The user emptied the target, or declined to set one.
+    ClearTarget,
+    /// Open the target card: the user typed `/target`, or the Chief called
+    /// `ask_target_branch` (`by_chief`, with its reason).
+    AskTarget { reason: String, by_chief: bool },
+    /// Send the checklist now.
+    GetChecklist,
     /// Stop the room.
     Shutdown,
 }
@@ -68,6 +77,11 @@ pub enum RoomEvent {
     Item(crate::room::browse::Item),
     /// A one-line answer for the client that asked.
     Notice(String),
+    /// The checklist slots, sent on attach and on every change. Rooms with no
+    /// checklist never send it.
+    Checklist(Vec<crate::room::policy::target::SlotView>),
+    /// Open the target-branch card.
+    TargetAsk(crate::room::policy::target::Ask),
     /// The room is closing.
     Closed,
 }
