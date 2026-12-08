@@ -170,7 +170,7 @@ test("the sticky row is cut with an ellipsis on one line / 80x24", async () => {
   } finally { await m.done() }
 })
 
-test("Latest takes its own row and leaves the code frame's border whole / 80x24", async () => {
+test("Latest sits in the status row between mode and model, and the transcript keeps every row / 80x24", async () => {
   const code = Array.from({ length: 40 }, (_, i) => `let value${i} = ${i};`).join("\n")
   const messages: ChatMessage[] = [
     { role: "user", content: "show code" },
@@ -178,6 +178,7 @@ test("Latest takes its own row and leaves the code frame's border whole / 80x24"
   ]
   const m = await mount(snapOf(messages), 80, 24)
   try {
+    const before = m.rows().findIndex((row) => row.includes("Koma"))
     // Wheel up into the middle of the frame: the reader no longer follows.
     const box = m.box()
     for (let i = 0; i < 4; i++) await act(async () => { await m.view.mockMouse.scroll(box.x + 4, box.y + 4, "up") })
@@ -185,12 +186,19 @@ test("Latest takes its own row and leaves the code frame's border whole / 80x24"
     await m.settle()
     const rows = m.rows()
     const hint = rows.findIndex((row) => row.includes("Latest ↓ (end)"))
-    expect(hint).toBeGreaterThan(0)
-    // The hint row holds nothing else; the transcript's last row above it keeps the frame's right border.
-    expect(rows[hint]!.replace("Latest ↓ (end)", "").trim()).toBe("")
-    const last = rows[hint - 1]!
-    expect(last).toContain("│")
-    expect(last.trimEnd()).toMatch(/│\s*\S?$/)
+    // The hint is on the status row, which did not move: the transcript gave up no row for it.
+    expect(rows[hint]).toContain("Koma")
+    expect(hint).toBe(before)
+    const row = rows[hint]!
+    const at = row.indexOf("Latest")
+    const mode = row.indexOf("|")
+    const modelAt = row.trimEnd().lastIndexOf(" ") + 1
+    expect(at).toBeGreaterThan(mode + 4)
+    expect(at + "Latest ↓ (end)".length).toBeLessThan(modelAt)
+    // Roughly centred on the 80-column row.
+    expect(Math.abs(at + 7 - 40)).toBeLessThanOrEqual(3)
+    // The transcript's last row keeps the frame's right border.
+    const last = rows.slice(0, hint).reverse().find((r) => r.includes("│"))!
     expect(last.lastIndexOf("│")).toBeGreaterThan(70)
   } finally { await m.done() }
 })

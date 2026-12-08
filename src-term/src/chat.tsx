@@ -164,6 +164,9 @@ export function Chat({
   // What the transcript and the queue share; read by the queue only, so Chat never re-renders for it.
   const [size] = useState(chromeSize)
   const [pressure, setPressure] = useState(CALM)
+  // Whether the transcript is scrolled back: the composer's status row then shows the Latest hint.
+  const [scrolledBack, setScrolledBack] = useState(false)
+  const onFollowing = useRef((following: boolean) => setScrolledBack(!following)).current
   const session = snap.sessions.find((row) => row.id === snap.foreground_id) ?? snap.sessions[0]
   const turnRef = useRef({ session, status: snap.global.status })
   turnRef.current = { session, status: snap.global.status }
@@ -193,7 +196,7 @@ export function Chat({
       {snap.global.toast ? <Toast key={`daemon:${snap.global.toast_event_id ?? snap.global.toast.join(":")}`} id={snap.global.toast_event_id ?? snap.global.toast.join(":")} kind={snap.global.toast[0]} text={snap.global.toast[1]} theme={theme} hidden={notice != null} /> : null}
       {notice ? <Toast key={`local:${notice.id}`} id={notice.id} kind={notice.kind ?? "info"} text={notice.text} theme={theme} onDismiss={onNoticeDismiss} /> : null}
       <box flexDirection="column" flexGrow={1} flexBasis={0} minHeight={0} onSizeChange={size.onSize}>
-        <HistoryPane session={session} theme={theme} syntaxStyle={syntaxStyle} onPressure={setPressure} history={history} latestRef={latestRef} pagerRef={pagerRef} />
+        <HistoryPane session={session} theme={theme} syntaxStyle={syntaxStyle} onPressure={setPressure} history={history} latestRef={latestRef} pagerRef={pagerRef} onFollowing={onFollowing} />
         <Steers session={session} theme={theme} selected={snap.global.pending_steer_sel} focused={snap.global.pending_steer_focus} size={size} />
       </box>
       <Composer
@@ -212,6 +215,7 @@ export function Chat({
         onFlushError={onFlushError}
         latestRef={latestRef}
         pagerRef={pagerRef}
+        scrolledBack={scrolledBack}
       />
     </box>
   )
@@ -262,6 +266,7 @@ export function HistoryPane({
   history,
   latestRef,
   pagerRef,
+  onFollowing,
 }: {
   session: SessionSnap
   theme: Theme
@@ -272,6 +277,11 @@ export function HistoryPane({
   latestRef?: { current: (() => void) | null }
   /** Set to the keyboard pager of this transcript. */
   pagerRef?: { current: HistoryPager | null }
+  /**
+   * Told when the pane starts or stops following the newest messages. With it the owner shows the
+   * Latest hint (the composer's status row); without it the pane shows the hint on a row of its own.
+   */
+  onFollowing?: (following: boolean) => void
 }) {
   const scrollRef = useRef<ScrollBoxRenderable | null>(null)
   const stickRef = useRef(true)
@@ -305,6 +315,8 @@ export function HistoryPane({
     return tailFrom(historyRows(session.messages, session.base ?? 0), full.tailRows, full.tailBytes)
   })
   const [following, setFollowing] = useState(true)
+  useEffect(() => { onFollowing?.(following) }, [following, onFollowing])
+  useEffect(() => () => { onFollowing?.(true) }, [onFollowing])
   const [sticky, setSticky] = useState<ChatMessage | null>(null)
   // The transcript column's laid-out width, for the sticky row's ellipsis; seeded from the root's content width.
   const renderer = useRenderer()
@@ -799,7 +811,7 @@ export function HistoryPane({
         <SolidScrollBar source={scrollRef} theme={theme} />
         {sticky ? <StickyPrompt message={sticky} theme={theme} width={paneWidth} /> : null}
       </box>
-      {following ? null : <LatestHint theme={theme} onPress={jumpToLatest} />}
+      {following || onFollowing ? null : <LatestHint theme={theme} onPress={jumpToLatest} />}
     </box>
   )
 }
@@ -833,22 +845,31 @@ const StickyPrompt = memo(function StickyPrompt({ message, theme, width }: { mes
 })
 
 const LATEST_HINT = " Latest \u2193 (end) "
+/** The hint in the composer's status row, which has its own spacing. */
+export const LATEST_LABEL = "Latest \u2193 (end)"
 
 /** Layouts a card toggle waits for its new height before it lets go of the header. */
 const CARD_SETTLE_FRAMES = 4
 
-/**
- * A row of its own under the transcript while it is not following, right-aligned on the grid.
- * It never paints over content (code frames, cards, bands); the viewport gives up its bottom row.
- */
-const LatestHint = memo(function LatestHint({ theme, onPress }: { theme: Theme; onPress: () => void }) {
+/** The clickable Latest label: dim, accent while the pointer is on it. */
+const LatestLink = memo(function LatestLink({ theme, onPress, label }: { theme: Theme; onPress: () => void; label: string }) {
   const [hot, setHot] = useState(false)
   const handlers = useRef({ over: () => setHot(true), out: () => setHot(false) }).current
   return (
+    <box height={1} flexShrink={0} onMouseOver={handlers.over} onMouseOut={handlers.out} onMouseDown={onPress}>
+      <text height={1} wrapMode="none" fg={hot ? theme.accent : theme.dim}>{label}</text>
+    </box>
+  )
+})
+
+/**
+ * A row of its own under the transcript while it is not following, right-aligned on the grid, for a
+ * pane with no status row to put it in. It never paints over content; the viewport gives up its bottom row.
+ */
+const LatestHint = memo(function LatestHint({ theme, onPress }: { theme: Theme; onPress: () => void }) {
+  return (
     <box height={1} flexShrink={0} flexDirection="row" justifyContent="flex-end" paddingRight={STICKY_RIGHT}>
-      <box height={1} flexShrink={0} onMouseOver={handlers.over} onMouseOut={handlers.out} onMouseDown={onPress}>
-        <text height={1} wrapMode="none" fg={hot ? theme.accent : theme.dim}>{LATEST_HINT}</text>
-      </box>
+      <LatestLink theme={theme} onPress={onPress} label={LATEST_HINT} />
     </box>
   )
 })
@@ -2156,6 +2177,30 @@ export function shortModel(label: string): string {
   return label.replace(/^[^\s/]+\//, "").replace(/[-@]\d{8}(?=\s|$)/, "")
 }
 
+/** Cells kept free on each side of the Latest hint in the status row. */
+const LATEST_GAP = 2
+/** The status row keeps at least this much room for its own parts before it shows the hint. */
+const LATEST_MIN_HEADER = 20
+
+/**
+ * Whether the status row has the Latest hint, and the room left for its own parts (`fitHeader`
+ * shortens the model first). Below the minimum the hint is left out: End still jumps.
+ */
+export function latestSlot(scrolledBack: boolean, room: number): { room: number } | null {
+  if (!scrolledBack) return null
+  const rest = room - cellWidth(LATEST_LABEL) - 2 * LATEST_GAP
+  return rest >= LATEST_MIN_HEADER ? { room: rest } : null
+}
+
+/** The hint's column in the status row: centred, then moved off the mode and the model if they reach it. */
+export function latestColumn(parts: HeaderParts, room: number): number {
+  const hint = cellWidth(LATEST_LABEL)
+  const left = cellWidth(headerLeft(parts))
+  const right = parts.model ? cellWidth(parts.model) : 0
+  const centred = Math.floor((room - hint) / 2)
+  return Math.max(left + LATEST_GAP, Math.min(centred, room - right - LATEST_GAP - hint))
+}
+
 export function fitHeader(version: string, latest: string | null | undefined, mode: string, model: string, room: number): HeaderParts {
   const parts: HeaderParts = { version, update: latest ? ` (new ${latest} update)` : "", mode, model }
   const left = () => cellWidth(headerLeft(parts))
@@ -2338,6 +2383,7 @@ function Composer({
   roomOn = false,
   latestRef,
   pagerRef,
+  scrolledBack = false,
 }: {
   snap: Snapshot
   session: SessionSnap
@@ -2356,6 +2402,8 @@ function Composer({
   latestRef?: { current: (() => void) | null }
   /** Pages the transcript (HistoryPane fills it). */
   pagerRef?: { current: HistoryPager | null }
+  /** The transcript is scrolled back: the status row shows the Latest hint between mode and model. */
+  scrolledBack?: boolean
 }) {
   const { height, width } = useTerminalSize()
   // The live session for queued key tasks, which run after the render that queued them.
@@ -2956,7 +3004,10 @@ function Composer({
   const mode = modeMark(snap.global.agent_mode, session)
   const modeColor = mode.color === "success" ? theme.success : mode.color === "warn" ? theme.warn : mode.color === "error" ? theme.error : theme.info
   // Inside the root padding (4): the header's own padding (2), the chips' left inset (1).
-  const header = fitHeader(version, snap.global.latest_version, mode.label, modelLabel(session.resolved_model_id, session.effort), Math.max(0, width - 6))
+  const headerRoom = Math.max(0, width - 6)
+  const latest = latestSlot(scrolledBack, headerRoom)
+  const header = fitHeader(version, snap.global.latest_version, mode.label, modelLabel(session.resolved_model_id, session.effort), latest ? latest.room : headerRoom)
+  const latestAt = latest ? latestColumn(header, headerRoom) : 0
   const staged = snap.global.pending_attachments
   const chips = staged.length ? chipLayout(staged.map(attachmentLabel), Math.max(0, width - 5)) : null
   const overflow = above > 0 || below > 0 ? ` ${[above > 0 ? `↑ ${above} more` : "", below > 0 ? `↓ ${below} more` : ""].filter(Boolean).join(" · ")} ` : ""
@@ -2999,6 +3050,9 @@ function Composer({
           <span fg={theme.dim}> | </span>
           <span fg={modeColor}>{header.mode}</span>
         </text>
+        {latest ? <box height={1} flexShrink={0} width={latestAt - cellWidth(headerLeft(header))} /> : null}
+        {latest ? <LatestLink theme={theme} onPress={() => latestRef?.current?.()} label={LATEST_LABEL} /> : null}
+        {latest ? <box height={1} flexGrow={1} minWidth={0} /> : null}
         {header.model ? <text height={1} flexShrink={0} wrapMode="none" fg={theme.dim}>{header.model}</text> : null}
       </box>
       {paletteVisible && !interaction ? <PaletteHint theme={theme} width={width} files={!commandSuggestions(snap.global.command_palette, snap.global.palette_sel).rows.length} /> : <Tips theme={theme} width={width} />}
