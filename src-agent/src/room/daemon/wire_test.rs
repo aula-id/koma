@@ -457,11 +457,15 @@ async fn the_hello_names_the_optional_frames_the_build_and_the_template() {
     ));
     let with_template = bench_with(dir, book);
     let (_r, _w, _reader, welcome) = with_template.attach_hello().await;
-    let RoomServer::Hello { kind, replayed, features, version, template_revision } = welcome else { panic!("{welcome:?}") };
+    let RoomServer::Hello { kind, replayed, features, version, template_revision, preset, layout, commands, lineup, lineup_total } = welcome else { panic!("{welcome:?}") };
     assert_eq!((kind.as_str(), replayed), ("secure", 0));
     assert_eq!(features, vec!["sdk_user".to_string(), "sdk_reload".to_string()]);
     assert_eq!(version, crate::model::store::build_fingerprint());
     assert_eq!(template_revision, revision);
+    // The security room says so: its layout, its commands and its roster, additively.
+    assert_eq!((preset.as_str(), layout.as_str()), ("security", "security"));
+    assert!(commands.iter().any(|c| c == "shelf") && !commands.iter().any(|c| c == "target"));
+    assert!(lineup.iter().any(|m| m.avatar == "chief") && lineup_total == lineup.len());
     with_template.stop();
 
     // A room started without a template sends no revision.
@@ -483,6 +487,9 @@ fn a_hello_from_an_older_room_still_parses_and_the_terminal_frames_are_unchanged
     let json = serde_json::to_value(&new).expect("encode");
     assert_eq!(json["hello"]["kind"], "secure", "the terminal reads only the kind");
     assert!(json["hello"].get("template_revision").is_none());
+    for key in ["preset", "layout", "commands", "lineup", "lineup_total"] {
+        assert!(json["hello"].get(key).is_none(), "{key} is omitted when empty");
+    }
     assert_eq!(serde_json::to_string(&RoomClient::User { text: "hi".into() }).expect("encode"), r#"{"user":{"text":"hi"}}"#);
     assert_eq!(serde_json::to_string(&RoomClient::Paste { text: "pwd".into() }).expect("encode"), r#"{"paste":{"text":"pwd"}}"#);
     assert_eq!(serde_json::to_string(&RoomClient::Hello).expect("encode"), r#""hello""#);

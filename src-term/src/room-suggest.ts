@@ -1,7 +1,10 @@
 export type Suggestion = { label: string; detail: string; insert: string }
 
+/** What a draft is checked against: who can be addressed, the commands, and which commands take no argument. */
+export type Roster = { people: Suggestion[]; commands: Suggestion[]; screens: string[] }
+
 /** Who the user can address. The clerk speaks only to the Chief, so it is not listed. */
-const PEOPLE: Suggestion[] = [
+export const PEOPLE: Suggestion[] = [
   { label: "@chief", detail: "coordinates the room", insert: "@chief " },
   { label: "@red", detail: "probes the target", insert: "@red " },
   { label: "@reviewer", detail: "verifies findings independently", insert: "@reviewer " },
@@ -14,7 +17,7 @@ const PEOPLE: Suggestion[] = [
   { label: "@blue", detail: "defends and hardens", insert: "@blue " },
 ]
 
-const COMMANDS: Suggestion[] = [
+export const COMMANDS: Suggestion[] = [
   { label: "/model", detail: "choose the model each minion runs", insert: "/model" },
   { label: "/status", detail: "every lane at a glance", insert: "/status" },
   { label: "/shelf", detail: "findings on the shelf, full screen", insert: "/shelf" },
@@ -30,6 +33,9 @@ const COMMANDS: Suggestion[] = [
 export const SCREEN_COMMANDS = ["/model", "/status", "/shelf", "/trajectory", "/report"]
 
 export const KNOWN_COMMANDS = COMMANDS.map((c) => c.label)
+
+/** The security room's roster: today's lists, unchanged. */
+export const SECURITY_ROSTER: Roster = { people: PEOPLE, commands: COMMANDS, screens: SCREEN_COMMANDS }
 
 /** What a line starting with a slash is. Anything else is a message for the Chief. */
 export type Typed =
@@ -54,34 +60,35 @@ function distance(a: string, b: string): number {
 }
 
 /** A typo of a command must not reach the Chief as if it were a message. A path may. */
-export function classify(text: string): Typed {
+export function classify(text: string, roster: Roster = SECURITY_ROSTER): Typed {
+  const known = roster.commands.map((c) => c.label)
   const trimmed = text.trim()
   if (!trimmed.startsWith("/")) return { kind: "message" }
   const [word = "", ...rest] = trimmed.split(/\s+/)
   const lower = word.toLowerCase()
   if (lower.slice(1).includes("/")) return { kind: "message" }
-  if (lower === "/leave" && rest[0] && !["switch", "stop"].includes(rest[0].toLowerCase())) return { kind: "unknown", word: `/leave ${rest[0]}`, near: "/leave switch" }
-  if (lower === "/screen") {
+  if (lower === "/leave" && known.includes("/leave") && rest[0] && !["switch", "stop"].includes(rest[0].toLowerCase())) return { kind: "unknown", word: `/leave ${rest[0]}`, near: "/leave switch" }
+  if (lower === "/screen" && known.includes("/screen")) {
     const mode = (rest[0] ?? "").toLowerCase()
     if (mode === "combine" || mode === "split" || mode === "user" || mode === "team") return { kind: "screen", mode }
     return { kind: "unknown", word: rest[0] ? `/screen ${rest[0]}` : "/screen", near: "/screen combine" }
   }
   if (lower === "/stop") return { kind: "stop", who: (rest[0] ?? "all").replace(/^@/, "").toLowerCase() }
-  if (SCREEN_COMMANDS.includes(lower) && rest.length > 0) return { kind: "args", word: lower }
-  if (KNOWN_COMMANDS.includes(lower)) return { kind: "message" }
-  const near = KNOWN_COMMANDS.find((c) => c.startsWith(lower)) ?? KNOWN_COMMANDS.find((c) => distance(c, lower) <= 2) ?? ""
+  if (roster.screens.includes(lower) && rest.length > 0) return { kind: "args", word: lower }
+  if (known.includes(lower)) return { kind: "message" }
+  const near = known.find((c) => c.startsWith(lower)) ?? known.find((c) => distance(c, lower) <= 2) ?? ""
   return { kind: "unknown", word, near }
 }
 
 /** Suggestions for a draft that is still one `@name` or `/command` word. */
-export function suggest(draft: string): { title: string; rows: Suggestion[] } {
+export function suggest(draft: string, roster: Roster = SECURITY_ROSTER): { title: string; rows: Suggestion[] } {
   const stop = /^\/stop\s+(\S*)$/i.exec(draft)
   if (stop) {
     const word = (stop[1] ?? "").replace(/^@/, "").toLowerCase()
-    const rows = [{ label: "all", detail: "every lane", insert: "/stop all" }, ...PEOPLE.filter((p) => p.label !== "@chief").map((p) => ({ label: p.label.slice(1), detail: p.detail, insert: `/stop ${p.label.slice(1)}` }))]
+    const rows = [{ label: "all", detail: "every lane", insert: "/stop all" }, ...roster.people.filter((p) => p.label !== "@chief").map((p) => ({ label: p.label.slice(1), detail: p.detail, insert: `/stop ${p.label.slice(1)}` }))]
     return { title: " stop ", rows: rows.filter((row) => row.label.startsWith(word)) }
   }
-  const screen = /^\/screen\s+(\S*)$/i.exec(draft)
+  const screen = roster.commands.some((c) => c.label === "/screen") ? /^\/screen\s+(\S*)$/i.exec(draft) : null
   if (screen) {
     const word = (screen[1] ?? "").toLowerCase()
     const rows = [
@@ -102,7 +109,7 @@ export function suggest(draft: string): { title: string; rows: Suggestion[] } {
     return { title: " leave ", rows: rows.filter((row) => row.label.startsWith(word)) }
   }
   if (/\s/.test(draft)) return { title: "", rows: [] }
-  const pool = draft.startsWith("@") ? PEOPLE : draft.startsWith("/") ? COMMANDS : []
+  const pool = draft.startsWith("@") ? roster.people : draft.startsWith("/") ? roster.commands : []
   const word = draft.toLowerCase()
   return {
     title: draft.startsWith("@") ? " people " : " commands ",

@@ -86,6 +86,11 @@ impl ModelBook {
         rows
     }
 
+    /// The registry as it is now: the hello reads the preset's layout and roster from it.
+    pub fn registry_snapshot(&self) -> Arc<crate::room::registry::Registry> {
+        self.registry.current()
+    }
+
     /// Re-read the registry files so the next lane turn uses them, and return
     /// the registry version and the warnings of that load. A running turn keeps
     /// its snapshot.

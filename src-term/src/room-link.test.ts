@@ -61,3 +61,28 @@ test("a message sent before the daemon answers is delivered once it connects", a
   server.close()
   expect(got).toEqual(["hello", { user: { text: "first words" } }, { paste: { text: "pasted" } }])
 })
+
+test("a hello from an older daemon is the bare kind; a newer one names its layout, commands and roster", () => {
+  expect(parseRoomFrame({ hello: { kind: "secure", replayed: 2 } })).toEqual({ type: "hello", kind: "secure" })
+  const hello = parseRoomFrame({ hello: { kind: "secure", preset: "casual", layout: "chat", commands: ["status", "target"], lineup: [{ avatar: "coder", role: "coder", display: "Coder", alias: "CD", origin: "preset", order: 2, ink: "success" }], lineup_total: 3 } })
+  expect(hello).toEqual({
+    type: "hello", kind: "secure", preset: "casual", layout: "chat", commands: ["status", "target"],
+    lineup: [{ avatar: "coder", role: "coder", display: "Coder", alias: "CD", origin: "preset", order: 2, ink: "success" }], lineup_total: 3,
+  })
+  // A hello with a layout and no roster still parses, with empty defaults.
+  expect(parseRoomFrame({ hello: { kind: "secure", layout: "security" } })).toMatchObject({ layout: "security", commands: [], lineup: [], lineup_total: 0 })
+})
+
+test("checklist and target-ask frames parse with defaults", () => {
+  expect(parseRoomFrame({ checklist: { slots: [{ slot: "target_branch", hard: true }, { slot: "target_branch", hard: true, value: { kind: "branch", name: "feat/login" }, set_by: "user", locked_by: "w1" }] } })).toEqual({
+    type: "checklist",
+    slots: [
+      { slot: "target_branch", hard: true, value: undefined, set_by: undefined, locked_by: undefined },
+      { slot: "target_branch", hard: true, value: { kind: "branch", name: "feat/login", from: undefined }, set_by: "user", locked_by: "w1" },
+    ],
+  })
+  expect(parseRoomFrame({ target_ask: { reason: "r", current: "feat/login", default_branch: "main", candidates: ["a", "b"] } })).toEqual({
+    type: "target_ask", ask: { reason: "r", current: "feat/login", default_branch: "main", candidates: ["a", "b"], repo: true, detached: undefined },
+  })
+  expect(parseRoomFrame({ target_ask: { repo: false, detached: "3f2a91c" } })).toMatchObject({ ask: { repo: false, detached: "3f2a91c", candidates: [] } })
+})

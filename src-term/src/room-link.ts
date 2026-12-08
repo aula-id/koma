@@ -7,7 +7,9 @@ export type Audience = "user" | "team"
 const audienceOf = (value: unknown): Audience | undefined => value === "user" || value === "team" ? value : undefined
 
 export type RoomFrame =
-  | { type: "hello"; kind: string }
+  | ({ type: "hello"; kind: string } & Partial<HelloInfo>)
+  | { type: "checklist"; slots: ChecklistSlot[] }
+  | { type: "target_ask"; ask: TargetAsk }
   | { type: "chief"; text: string }
   | { type: "lane"; avatar: string; text: string }
   | { type: "visible"; author: string; text: string; audience?: Audience }
@@ -19,6 +21,16 @@ export type RoomFrame =
   | { type: "browse"; shelf: ShelfRow[]; goals: Goal[]; reports: Report[] }
   | { type: "item"; key: string; revision: number; updated: number; content: string }
   | { type: "closed" }
+
+/** One member of the room's roster, from `hello.lineup`. `ink` names a theme color. */
+export type LineupMember = { avatar: string; role: string; display: string; alias: string; origin: string; order: number; ink: string }
+/** What the hello says about the preset: the layout to draw, the commands, the roster. Older daemons send none of it. */
+export type HelloInfo = { preset: string; layout: string; commands: string[]; lineup: LineupMember[]; lineup_total: number }
+/** What a checklist slot holds: a branch, a branch to create, or the workspace itself. */
+export type TargetValue = { kind: string; name?: string; from?: string }
+export type ChecklistSlot = { slot: string; hard: boolean; value?: TargetValue; set_by?: string; locked_by?: string }
+/** The target card's facts: where the user is and what they may pick. */
+export type TargetAsk = { reason: string; current: string; default_branch: string; candidates: string[]; repo: boolean; detached?: string }
 
 /** One row of the shelf tree. */
 export type ShelfRow = { key: string; revision: number; updated: number; kind: string; title: string; status: string }
@@ -74,6 +86,34 @@ export type ModelChoice = { id: string; name: string; model_id: string; provider
 /** What one lane of one avatar runs. */
 export type LaneRow = { avatar: string; display: string; lane: string; model: string }
 
+function slotOf(r: Record<string, unknown>): ChecklistSlot {
+  const value = r.value && typeof r.value === "object" ? r.value as Record<string, unknown> : null
+  return {
+    slot: String(r.slot ?? ""),
+    hard: Boolean(r.hard),
+    value: value ? { kind: String(value.kind ?? ""), name: typeof value.name === "string" ? value.name : undefined, from: typeof value.from === "string" ? value.from : undefined } : undefined,
+    set_by: typeof r.set_by === "string" ? r.set_by : undefined,
+    locked_by: typeof r.locked_by === "string" ? r.locked_by : undefined,
+  }
+}
+
+/** A hello keeps only what was sent: an older daemon's is the bare kind, and the screen reads that as `security`. */
+function helloFrame(hello: Record<string, unknown>): RoomFrame {
+  const frame: RoomFrame = { type: "hello", kind: String(hello.kind ?? "") }
+  if (typeof hello.layout !== "string" && typeof hello.preset !== "string") return frame
+  const strings = (value: unknown) => Array.isArray(value) ? (value as unknown[]).map(String) : []
+  return Object.assign(frame, {
+    preset: String(hello.preset ?? ""),
+    layout: String(hello.layout ?? ""),
+    commands: strings(hello.commands),
+    lineup: (Array.isArray(hello.lineup) ? hello.lineup as Record<string, unknown>[] : []).map((m, i) => ({
+      avatar: String(m.avatar ?? ""), role: String(m.role ?? ""), display: String(m.display ?? ""), alias: String(m.alias ?? ""),
+      origin: String(m.origin ?? "preset"), order: Number(m.order ?? i), ink: String(m.ink ?? "success"),
+    })),
+    lineup_total: Number(hello.lineup_total ?? 0),
+  })
+}
+
 /** One room wire value, or null when it is not a room frame. */
 export function parseRoomFrame(value: unknown): RoomFrame | null {
   if (value === "hello") return { type: "hello", kind: "" }
@@ -85,7 +125,26 @@ export function parseRoomFrame(value: unknown): RoomFrame | null {
     return found && typeof found === "object" ? found as Record<string, unknown> : null
   }
   const hello = body("hello")
-  if (hello) return { type: "hello", kind: String(hello.kind ?? "") }
+  if (hello) return helloFrame(hello)
+  const checklist = body("checklist")
+  if (checklist) {
+    const slots = Array.isArray(checklist.slots) ? checklist.slots as Record<string, unknown>[] : []
+    return { type: "checklist", slots: slots.map(slotOf) }
+  }
+  const ask = body("target_ask")
+  if (ask) {
+    return {
+      type: "target_ask",
+      ask: {
+        reason: String(ask.reason ?? ""),
+        current: String(ask.current ?? ""),
+        default_branch: String(ask.default_branch ?? ""),
+        candidates: Array.isArray(ask.candidates) ? (ask.candidates as unknown[]).map(String).slice(0, 64) : [],
+        repo: ask.repo !== false,
+        detached: typeof ask.detached === "string" ? ask.detached : undefined,
+      },
+    }
+  }
   const chief = body("chief")
   if (chief) return { type: "chief", text: String(chief.text ?? "") }
   const lane = body("lane_chat")
@@ -242,6 +301,25 @@ export class RoomLink {
   /** An empty `model` returns the lane to the session default. */
   setModel(avatar: string, lane: string, model: string): void {
     this.send({ set_model: { avatar, lane, model } })
+  }
+
+  /** The user's answer to the target card. Only a user frame fills the slot. */
+  setTarget(target: TargetValue, confirmDefaultBranch = false): void {
+    this.send({ set_target: { target, confirm_default_branch: confirmDefaultBranch } })
+  }
+
+  /** Empty the target slot, or decline to set one ("not now"). */
+  clearTarget(): void {
+    this.send("clear_target")
+  }
+
+  getChecklist(): void {
+    this.send("get_checklist")
+  }
+
+  /** `/target`: ask the daemon to open the target card. */
+  askTarget(): void {
+    this.send("ask_target")
   }
 
   close(): void {
