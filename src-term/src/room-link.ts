@@ -17,6 +17,8 @@ export type RoomFrame =
   | { type: "status"; digest: string; timeline: string; shelf: string; trajectory: string; open: number; verified: number; returned: number; reports: number; lanes: LaneInfo[]; events: EventInfo[]; now_ms: number }
   | { type: "models"; choices: ModelChoice[]; lanes: LaneRow[] }
   | { type: "notice"; text: string }
+  | ({ type: "proposal" } & Proposal)
+  | { type: "proposal_closed"; id: string; outcome: string }
   | { type: "pasted"; insert: string }
   | { type: "browse"; shelf: ShelfRow[]; goals: Goal[]; reports: Report[] }
   | { type: "item"; key: string; revision: number; updated: number; content: string }
@@ -81,8 +83,10 @@ export type LaneInfo = {
 /** One milestone on the timeline. */
 export type EventInfo = { at_ms: number; avatar: string; marker: string; label: string }
 
-/** A model registered in the coding agent. */
-export type ModelChoice = { id: string; name: string; model_id: string; provider: string }
+/** A model registered in the coding agent. `available: false` rows (ClaudeAI (Plan) in /ultra) are listed but cannot be picked. */
+export type ModelChoice = { id: string; name: string; model_id: string; provider: string; available?: boolean; reason?: string }
+/** A save waiting for the user's yes or no. `base_revision` goes back unchanged in `decide`. */
+export type Proposal = { id: string; what: string; title: string; body: string; warnings: string[]; base_revision: string }
 /** What one lane of one avatar runs. */
 export type LaneRow = { avatar: string; display: string; lane: string; model: string }
 
@@ -191,7 +195,11 @@ export function parseRoomFrame(value: unknown): RoomFrame | null {
     const rows = (key: string) => Array.isArray(models[key]) ? models[key] as Record<string, unknown>[] : []
     return {
       type: "models",
-      choices: rows("choices").map((c) => ({ id: String(c.id ?? ""), name: String(c.name ?? ""), model_id: String(c.model_id ?? ""), provider: String(c.provider ?? "") })),
+      choices: rows("choices").map((c) => ({
+        id: String(c.id ?? ""), name: String(c.name ?? ""), model_id: String(c.model_id ?? ""), provider: String(c.provider ?? ""),
+        // Only a row the room cannot use carries these, so an older daemon's rows are unchanged.
+        ...(c.available === false ? { available: false, reason: String(c.reason ?? "") } : {}),
+      })),
       lanes: rows("lanes").map((l) => ({ avatar: String(l.avatar ?? ""), display: String(l.display ?? ""), lane: String(l.lane ?? ""), model: String(l.model ?? "") })),
     }
   }
@@ -217,6 +225,15 @@ export function parseRoomFrame(value: unknown): RoomFrame | null {
   }
   const item = body("item")
   if (item) return { type: "item", key: String(item.key ?? ""), revision: Number(item.revision ?? 0), updated: Number(item.updated ?? 0), content: String(item.content ?? "") }
+  const proposal = body("proposal")
+  if (proposal) {
+    return {
+      type: "proposal", id: String(proposal.id ?? ""), what: String(proposal.what ?? ""), title: String(proposal.title ?? ""), body: String(proposal.body ?? ""),
+      warnings: Array.isArray(proposal.warnings) ? (proposal.warnings as unknown[]).map(String) : [], base_revision: String(proposal.base_revision ?? ""),
+    }
+  }
+  const proposalClosed = body("proposal_closed")
+  if (proposalClosed) return { type: "proposal_closed", id: String(proposalClosed.id ?? ""), outcome: String(proposalClosed.outcome ?? "") }
   const pasted = body("pasted")
   if (pasted) return { type: "pasted", insert: String(pasted.insert ?? "") }
   const notice = body("notice")
@@ -320,6 +337,16 @@ export class RoomLink {
   /** `/target`: ask the daemon to open the target card. */
   askTarget(): void {
     this.send("ask_target")
+  }
+
+  /** `/model` in an ultra room: ask what saving this choice for every project would change. An empty `choice` is the session default. Answered by a `proposal` frame; nothing is saved yet. */
+  proposeModel(avatar: string, lane: string, choice: string): void {
+    this.send({ propose_model: { avatar, lane, choice } })
+  }
+
+  /** The user's answer to a `proposal`. Send `yes: true` only after an explicit confirmation whose default is No. */
+  decide(id: string, yes: boolean, baseRevision: string): void {
+    this.send({ decide: { id, yes, base_revision: baseRevision } })
   }
 
   close(): void {

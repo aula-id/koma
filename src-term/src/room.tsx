@@ -9,7 +9,7 @@ import { CLOSED, chosen, completion, dismissed, moved, popupView, type PopupStat
 import { syntaxStyles } from "./syntax.ts"
 import { capLines, forSide, mountedFrom, reduceLines, say, teamCount, userCount, type Item, type Line, type Screen } from "./room-turns.ts"
 import { saveScreen, savedScreen, splitLayout } from "./room-screen.ts"
-import { RoomLink, type ChecklistSlot, type EventInfo, type HelloInfo, type LaneInfo, type LaneRow, type ModelChoice, type RoomFrame, type TargetAsk, type TargetValue } from "./room-link.ts"
+import { RoomLink, type ChecklistSlot, type EventInfo, type HelloInfo, type LaneInfo, type LaneRow, type ModelChoice, type Proposal, type RoomFrame, type TargetAsk, type TargetValue } from "./room-link.ts"
 import { busySummary, clip, eventCells, laneCells, laneHeader, phaseMark, standing } from "./room-status.ts"
 import { classify } from "./room-suggest.ts"
 import { paletteWindowRows } from "./palette.ts"
@@ -53,6 +53,9 @@ export function RoomScreen({
   const [counts, setCounts] = useState<Counts>({ open: 0, verified: 0, returned: 0, reports: 0 })
   const [models, setModels] = useState<ModelList>({ choices: [], lanes: [] })
   const [notice, setNotice] = useState("")
+  // An ultra room saves a model after a yes or no; a secure room applies it at once.
+  const [ultra, setUltra] = useState(false)
+  const [proposal, setProposal] = useState<Proposal | null>(null)
   const [flash, setFlash] = useState("")
   const [inserted, setInserted] = useState<Inserted | null>(null)
   const [browse, setBrowse] = useState<BrowseData | null>(null)
@@ -82,6 +85,9 @@ export function RoomScreen({
     const room = new RoomLink(
       (frame) => {
         if (dead) return
+        if (frame.type === "hello") setUltra(frame.kind === "ultra")
+        if (frame.type === "proposal") { setProposal(frame); return }
+        if (frame.type === "proposal_closed") { setProposal(null); setNotice(closedNotice(frame.outcome)); return }
         if (frame.type === "hello" && frame.layout) {
           setHello({ preset: frame.preset ?? "", layout: frame.layout, commands: frame.commands ?? [], lineup: frame.lineup ?? [], lineup_total: frame.lineup_total ?? 0 })
           // Each preset remembers its own screen; the security room keeps today's file.
@@ -190,6 +196,10 @@ export function RoomScreen({
         if (target) link.current?.setTarget(target, confirmDefault)
         else link.current?.clearTarget()
       }}
+      ultra={ultra}
+      proposal={proposal}
+      onPropose={(avatar, lane, choice) => { setNotice(""); link.current?.proposeModel(avatar, lane, choice) }}
+      onDecide={(yes) => { if (proposal) link.current?.decide(proposal.id, yes, proposal.base_revision) }}
     />
   )
 }
@@ -202,7 +212,7 @@ export type Roster = { table: LaneInfo[]; events: EventInfo[]; nowMs: number }
 export type Panes = { lanes: string; swim: string; shelf: string; map: string } & Partial<Roster>
 
 /** The room, drawn from plain data. The screen above owns the link; this owns the layout. */
-export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScreen = () => {}, panes, counts, phase, draft, onDraft, onSend, models = { choices: [], lanes: [] }, notice = "", flash = "", inserted = null, onPaste = () => {}, onPasteImage = () => {}, onInterrupt = () => {}, onStop = () => {}, browse = null, item = null, onBrowse = () => {}, onOpenItem = () => {}, onOpenModels = () => {}, onSetModel = () => {}, hello = null, checklist = [], ask = null, onAskTarget = () => {}, onGetChecklist = () => {}, onTarget = () => {} }: {
+export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScreen = () => {}, panes, counts, phase, draft, onDraft, onSend, models = { choices: [], lanes: [] }, notice = "", flash = "", inserted = null, onPaste = () => {}, onPasteImage = () => {}, onInterrupt = () => {}, onStop = () => {}, browse = null, item = null, onBrowse = () => {}, onOpenItem = () => {}, onOpenModels = () => {}, onSetModel = () => {}, hello = null, checklist = [], ask = null, onAskTarget = () => {}, onGetChecklist = () => {}, onTarget = () => {}, ultra = false, proposal = null, onPropose = () => {}, onDecide = () => {} }: {
   theme: Theme
   syntaxStyle?: SyntaxStyle
   lines: Line[]
@@ -244,6 +254,11 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   onGetChecklist?: () => void
   /** The card's answer: a target to set, or null for "not now". */
   onTarget?: (target: TargetValue | null, confirmDefault: boolean) => void
+  /** An ultra room: a model choice is proposed, then answered yes or no. */
+  ultra?: boolean
+  proposal?: Proposal | null
+  onPropose?: (avatar: string, lane: string, choice: string) => void
+  onDecide?: (yes: boolean) => void
 }) {
   const vocab = useMemo(() => vocabFor(hello), [hello])
   const chat = vocab.layout === "chat"
@@ -383,7 +398,7 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
 
   const view = full
   if (view === "model") {
-    return <ModelPicker theme={theme} choices={models.choices} lanes={models.lanes} notice={notice} onSet={onSetModel} onBack={() => setFull(null)} />
+    return <ModelPicker theme={theme} choices={models.choices} lanes={models.lanes} notice={notice} onSet={onSetModel} onBack={() => setFull(null)} ultra={ultra} proposal={proposal} onPropose={onPropose} onDecide={onDecide} />
   }
   if (view === "shelf" || view === "trajectory" || view === "report") {
     return <BrowseScreen view={view} theme={theme} syntaxStyle={ownStyle} data={browse} item={item} onOpenItem={onOpenItem} onRefresh={onBrowse} onBack={() => setFull(null)} />
@@ -792,6 +807,11 @@ export function inkFor(author: string, theme: Theme, ink?: Record<string, string
 function chatStatus(slots: ChecklistSlot[], theme: Theme): { text: string; color: string } {
   const head = headerTarget(slots)
   return head ? { text: head.text, color: head.tone === "error" ? theme.error : theme.success } : { text: "", color: theme.dim }
+}
+
+/** The line under the picker once a proposal is over. A refusal arrives as its own notice frame. */
+export function closedNotice(outcome: string): string {
+  return outcome === "saved" ? "Saved for every project." : outcome === "discarded" ? "Not saved." : ""
 }
 
 function applyFrame(

@@ -144,6 +144,8 @@ pub struct RegistryHandle {
     base: Registry,
     template: Option<Template>,
     overlay: Option<PathBuf>,
+    /// The global store an ultra room reads instead of a template and an overlay.
+    user: Option<crate::room::ultra::layer::UserSource>,
     current: RwLock<Arc<Registry>>,
     report: Mutex<LoadReport>,
 }
@@ -158,6 +160,7 @@ impl RegistryHandle {
             base,
             template: None,
             overlay: None,
+            user: None,
             report: Mutex::new(LoadReport::default()),
         })
     }
@@ -170,6 +173,7 @@ impl RegistryHandle {
             base,
             template: None,
             overlay: None,
+            user: None,
             report: Mutex::new(LoadReport::default()),
         }
     }
@@ -183,6 +187,7 @@ impl RegistryHandle {
             base,
             template: None,
             overlay: None,
+            user: None,
             report: Mutex::new(LoadReport::default()),
         })
     }
@@ -207,6 +212,60 @@ impl RegistryHandle {
         handle.overlay = Some(overlay);
         handle.reload();
         Ok(handle)
+    }
+
+    /// The registry of an ultra room: the embedded files of `preset` plus the global store `source`
+    /// reads. No template and no session overlay is ever read (rule L14).
+    pub fn for_user_layer(preset: &str, source: crate::room::ultra::layer::UserSource) -> Result<Self, String> {
+        let base = load::build_base(preset, &source::embedded_tree(preset))?;
+        let handle = Self {
+            current: RwLock::new(Arc::new(base.clone())),
+            base,
+            template: None,
+            overlay: None,
+            user: Some(source),
+            report: Mutex::new(LoadReport::default()),
+        };
+        handle.reload_user_layer();
+        Ok(handle)
+    }
+
+    /// The preset's own registry, with no user layer: what a store write is checked against.
+    pub fn base(&self) -> &Registry {
+        &self.base
+    }
+
+    /// The global store this handle reads, for an ultra room.
+    pub fn user_source(&self) -> Option<&crate::room::ultra::layer::UserSource> {
+        self.user.as_ref()
+    }
+
+    /// On the room's 1 s tick: reload when the store's files look different (a stat of two files).
+    /// Returns whether the registry changed.
+    pub fn poll_user_layer(&self) -> bool {
+        match &self.user {
+            Some(user) if user.changed() => self.reload_user_layer(),
+            _ => false,
+        }
+    }
+
+    /// Re-read the global store and swap in the result; the version advances only when the
+    /// content changed. Running turns keep their snapshot.
+    pub fn reload_user_layer(&self) -> bool {
+        let Some(user) = &self.user else { return false };
+        let (mut next, warnings) = user.load(&self.base);
+        let changed = {
+            let mut slot = self.current.write().unwrap_or_else(|e| e.into_inner());
+            next.version = slot.version;
+            let changed = next != **slot;
+            if changed {
+                next.version = slot.version + 1;
+                *slot = Arc::new(next);
+            }
+            changed
+        };
+        *self.report.lock().unwrap_or_else(|e| e.into_inner()) = LoadReport { warnings };
+        changed
     }
 
     pub fn overlay_dir(&self) -> Option<&Path> {
@@ -312,6 +371,9 @@ impl RegistryHandle {
     /// result. Returns whether the content changed; the version only advances
     /// when it did.
     pub fn reload(&self) -> bool {
+        if self.user.is_some() {
+            return self.reload_user_layer();
+        }
         let mut warnings = Vec::new();
         let mut next = self.below_overlay(&mut warnings);
         if let Some(dir) = &self.overlay {

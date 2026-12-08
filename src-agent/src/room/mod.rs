@@ -23,6 +23,7 @@ pub mod shelf;
 pub mod trajectory;
 pub mod transition;
 pub mod types;
+pub mod ultra;
 pub mod wire;
 pub mod work;
 
