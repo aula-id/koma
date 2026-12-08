@@ -1,0 +1,20 @@
+# Who is in the room. Each avatar points at a role, which supplies its prompt,
+# tools and shelf permissions. The chief and the clerk are single: their avatar
+# id is the role id. `alias` is the short tag shown under the composer; every
+# alias is explicit and unique.
+
+[[avatar]]
+id = "chief"
+role = "chief"
+alias = "CF"
+
+[[avatar]]
+id = "clerk"
+role = "clerk"
+alias = "CK"
+
+[[avatar]]
+id = "coder"
+role = "coder"
+alias = "CD"
+display = "Coder"

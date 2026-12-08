@@ -282,6 +282,20 @@ impl RoomToolRouter {
         ToolRun { result: json!({ "ok": true, "stopped": avatar, "note": "Its lanes are cut off now. Tell the user what you stopped and why." }).to_string(), ..Default::default() }
     }
 
+    /// The Chief asks the user for the target branch. It writes nothing: the actor opens the card and
+    /// the user's answer reaches the Chief as its next input.
+    fn run_ask_target(&self, args: &Value) -> ToolRun {
+        if !self.lane.is_chief {
+            return ToolRun { result: "error: only the Chief may ask for the target branch".to_string(), ..Default::default() };
+        }
+        let reason = args.get("reason").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        if reason.is_empty() {
+            return ToolRun { result: "error: ask_target_branch needs a reason".to_string(), ..Default::default() };
+        }
+        self.tell_actor(ActorMsg::AskTarget { reason, by_chief: true });
+        ToolRun { result: json!({ "ok": true, "note": "asked the user; wait for their answer" }).to_string(), ..Default::default() }
+    }
+
     fn run_message_user(&self, args: &Value) -> ToolRun {
         match args.get("text").and_then(Value::as_str) {
             Some(text) if !text.trim().is_empty() => {
@@ -331,17 +345,20 @@ impl ToolRouter for RoomToolRouter {
                 ..Default::default()
             };
         }
+        let args = Self::args_of(call);
         // Gate 6: with a hard checklist slot empty, no lane but the Chief may change files or run
         // commands. Asked on every call, so a lane built before the slot was set stays correct.
-        // M4/M7 hook: CtxBuiltins read-only for chat lanes.
+        // What the lane's own assignment is (read-only, owned paths) is asked first, on every call too.
         if !self.lane.is_chief && WRITE_TOOLS.contains(&name) {
-            if let Some(refusal) = self.coordinator.chat_write_refusal() {
+            let own = self.lane.assignment_id.as_deref().and_then(|id| self.coordinator.lane_write_refusal(id, name, &args));
+            if let Some(refusal) = own.or_else(|| self.coordinator.chat_write_refusal()) {
                 return ToolRun { result: refusal, events: Vec::new(), ..Default::default() };
             }
         }
-        let args = Self::args_of(call);
         if COORDINATOR_TOOLS.contains(&name) {
             self.run_coordinator(name, &args)
+        } else if name == "ask_target_branch" {
+            self.run_ask_target(&args)
         } else if name == "message_user" {
             self.run_message_user(&args)
         } else if name == "room_stop" {

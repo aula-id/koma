@@ -10,8 +10,11 @@
 //! The hooks mirror the seams of the old hard-wired coordinator in the order
 //! the code ran them, so the order of refusals does not change.
 
+pub mod casual;
 pub mod checklist;
+pub mod paths;
 pub mod security;
+pub mod target;
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -42,6 +45,10 @@ pub struct Draft {
     pub reviews_id: Option<String>,
     pub retry_of: Option<String>,
     pub references: Option<Vec<Reference>>,
+    /// The files and folders a code assignment may change (casual with coders
+    /// side by side). Relative to the workspace.
+    #[serde(default)]
+    pub owned_paths: Option<Vec<String>>,
 }
 
 /// A checklist slot a policy declares. A hard slot blocks code-writing work
@@ -97,12 +104,16 @@ pub struct ItemCtx<'a> {
     /// The work's assignments before this call.
     pub existing: &'a [Assignment],
     pub item: &'a mut Draft,
+    /// The folder the lanes work in, when the room knows it.
+    pub workspace: Option<&'a std::path::Path>,
 }
 
 pub struct FinishCtx<'a> {
     pub conn: &'a Connection,
     pub shelf: &'a Shelf,
     pub active: &'a Work,
+    /// The Chief passed `ack_clerk_flags` to `group_finish`.
+    pub acknowledged: bool,
 }
 
 pub struct DispatchCtx<'a> {
@@ -175,16 +186,35 @@ pub trait PresetPolicy: Send + Sync {
     /// The slots this policy declares. Empty for a policy with no checklist,
     /// which then never creates the checklist table.
     fn checklist(&self) -> &[SlotDecl];
+
+    // ---- per-call lane rules (defaults: none, so a policy opts in) ----
+    /// Whether a work lane running `kind` may not change files or run commands,
+    /// whatever the checklist says. Asked on every tool call.
+    fn read_only_kind(&self, _kind: AssignmentKind) -> bool {
+        false
+    }
+    /// Whether the slot's value names a branch that must still be the checked-out
+    /// one at each code dispatch (casual). Asked by the coordinator.
+    fn branch_bound(&self) -> bool {
+        false
+    }
+    /// Whether code lanes are confined to their `owned_paths` under this registry.
+    fn confines_writes(&self, _registry: &Registry) -> bool {
+        false
+    }
 }
 
 type PolicyFactory = fn() -> Arc<dyn PresetPolicy>;
 
 /// Every compiled policy, by `workflow` id.
-const POLICIES: &[(&str, PolicyFactory)] = &[("security", || Arc::new(security::SecurityPolicy))];
+const POLICIES: &[(&str, PolicyFactory)] = &[
+    ("security", || Arc::new(security::SecurityPolicy)),
+    ("casual", || Arc::new(casual::CasualPolicy)),
+];
 
 /// The workflow ids a manifest may name. The manifest check and [`resolve`]
 /// read the same table, so they cannot disagree.
-pub const WORKFLOW_IDS: &[&str] = &["security"];
+pub const WORKFLOW_IDS: &[&str] = &["security", "casual"];
 
 /// The policy for a manifest's `workflow`. An unknown id is a hard error.
 pub fn resolve(workflow: &str) -> R<Arc<dyn PresetPolicy>> {

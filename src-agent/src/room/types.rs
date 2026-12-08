@@ -21,6 +21,8 @@ pub enum AssignmentKind {
     Report,
     /// Builder implements and tests a bounded coding task, publishing under `results/`.
     Execution,
+    /// A coder changes files in the workspace (casual). It waits for the target branch.
+    Code,
 }
 
 impl AssignmentKind {
@@ -31,6 +33,7 @@ impl AssignmentKind {
             AssignmentKind::Verification => "verification",
             AssignmentKind::Report => "report",
             AssignmentKind::Execution => "execution",
+            AssignmentKind::Code => "code",
         }
     }
 
@@ -43,6 +46,7 @@ impl AssignmentKind {
             AssignmentKind::Verification => &["reviewer"],
             AssignmentKind::Report => &["reporter"],
             AssignmentKind::Execution => &["builder", "blue"],
+            AssignmentKind::Code => &["coder"],
         }
     }
 

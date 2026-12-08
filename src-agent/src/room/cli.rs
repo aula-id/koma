@@ -278,6 +278,8 @@ mod attach {
         let mut out = std::io::stdout().lock();
         match frame {
             RoomServer::Hello { .. } | RoomServer::Pasted { .. } | RoomServer::Browse { .. } | RoomServer::Item { .. } => {}
+            RoomServer::Checklist { .. } => {}
+            RoomServer::TargetAsk { reason, current, .. } => { let _ = writeln!(out, "room: target branch? {reason} (on {current})"); }
             RoomServer::Chief { text } => { let _ = writeln!(out, "chief: {text}"); }
             RoomServer::LaneChat { avatar, text } => { let _ = writeln!(out, "{avatar}: {text}"); }
             RoomServer::Part { author, part, .. } => {

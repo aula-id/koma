@@ -289,6 +289,9 @@ pub fn set_work_status(conn: &Connection, id: &str, status: WorkStatus, report: 
     ))?;
     if status != WorkStatus::Active {
         purge_work_nonces(conn, id)?;
+        // The goal no longer holds code work: its checklist lock goes. A room with no
+        // checklist has no table, and the failed update changes nothing.
+        let _ = conn.execute("UPDATE ultra_checklist SET locked_by = NULL WHERE locked_by = ?1", params![id]);
     }
     Ok(())
 }

@@ -1,0 +1,140 @@
+//! The `target_branch` checklist slot: its value, who may write it, and its lock.
+//!
+//! Only the handlers for a user frame (`SetTarget`, `ClearTarget`) write a hard
+//! slot; no model tool does. The slot is read at the moment of action, never
+//! cached. Stored in `ultra_checklist` (see `checklist.rs`).
+
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+
+use super::R;
+
+pub const SLOT: &str = "target_branch";
+
+/// What the user chose. `workspace` is the value outside a git repo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Target {
+    /// `branch`, `new` or `workspace`.
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// For `new`: the commit the branch starts from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+}
+
+/// One slot as the checklist shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlotView {
+    pub slot: String,
+    pub hard: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<Target>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locked_by: Option<String>,
+}
+
+fn err(e: rusqlite::Error) -> String {
+    format!("room storage error: {e}")
+}
+
+/// The slot's value, if it holds one that parses.
+pub fn value(conn: &Connection) -> Option<Target> {
+    let text: Option<Option<String>> = conn
+        .query_row("SELECT value FROM ultra_checklist WHERE slot = ?1", [SLOT], |r| r.get(0))
+        .optional()
+        .ok()?;
+    serde_json::from_str(&text??).ok()
+}
+
+/// The goal that holds code work under this target, if any.
+pub fn locked_by(conn: &Connection) -> Option<String> {
+    conn.query_row("SELECT locked_by FROM ultra_checklist WHERE slot = ?1", [SLOT], |r| r.get::<_, Option<String>>(0))
+        .optional()
+        .ok()
+        .flatten()
+        .flatten()
+        .filter(|s| !s.is_empty())
+}
+
+/// Fill the slot. The caller has checked the user's frame and the lock.
+pub fn set(conn: &Connection, target: &Target, base_sha: Option<&str>, now_ms: i64) -> R<()> {
+    let text = serde_json::to_string(target).map_err(|e| e.to_string())?;
+    conn.execute(
+        "UPDATE ultra_checklist SET value = ?2, set_by = 'user', set_at = ?3, base_sha = ?4 WHERE slot = ?1",
+        params![SLOT, text, now_ms, base_sha],
+    )
+    .map_err(err)?;
+    Ok(())
+}
+
+/// Empty the slot and drop its lock.
+pub fn clear(conn: &Connection) -> R<()> {
+    conn.execute(
+        "UPDATE ultra_checklist SET value = NULL, set_by = NULL, set_at = NULL, base_sha = NULL, locked_by = NULL WHERE slot = ?1",
+        [SLOT],
+    )
+    .map_err(err)?;
+    Ok(())
+}
+
+/// A goal now holds code work under the target.
+pub fn lock(conn: &Connection, work_id: &str) -> R<()> {
+    conn.execute("UPDATE ultra_checklist SET locked_by = ?2 WHERE slot = ?1", params![SLOT, work_id]).map_err(err)?;
+    Ok(())
+}
+
+/// Every declared slot, for the `Checklist` frame.
+pub fn views(conn: &Connection, declared: &[super::SlotDecl]) -> Vec<SlotView> {
+    declared
+        .iter()
+        .map(|d| {
+            let row: Option<(Option<String>, Option<String>, Option<String>)> = conn
+                .query_row("SELECT value, set_by, locked_by FROM ultra_checklist WHERE slot = ?1", [d.id], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })
+                .optional()
+                .ok()
+                .flatten();
+            let (value, set_by, locked_by) = row.unwrap_or((None, None, None));
+            SlotView {
+                slot: d.id.to_string(),
+                hard: d.hard,
+                value: value.and_then(|v| serde_json::from_str(&v).ok()),
+                set_by,
+                locked_by: locked_by.filter(|s| !s.is_empty()),
+            }
+        })
+        .collect()
+}
+
+/// What the target card needs: where the user is and what they may pick.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ask {
+    pub reason: String,
+    /// The checked-out branch; empty when none (detached, or no repo).
+    pub current: String,
+    pub default_branch: String,
+    /// Local branches, at most 64.
+    pub candidates: Vec<String>,
+    /// False outside a git repository: the card offers "edit in place".
+    pub repo: bool,
+    /// The short sha when HEAD is detached: the card has no Yes.
+    pub detached: Option<String>,
+}
+
+/// Why `value` no longer matches the checked-out `head`, or `None` when it does.
+pub fn mismatch(value: &Target, head: Option<crate::gitx::Head>) -> Option<String> {
+    use crate::gitx::Head;
+    match (value.kind.as_str(), head) {
+        ("branch", Some(Head::Branch(now))) if value.name.as_deref() == Some(now.as_str()) => None,
+        ("branch", Some(Head::Branch(now))) => Some(format!("You switched to {now}. Code changes go on {now}?")),
+        ("branch", Some(Head::Detached(sha))) => {
+            Some(format!("You're not on a branch any more (detached at {sha}). Switch to a branch in the chat first."))
+        }
+        ("branch", None) => Some("This folder is no longer a git repository. Coders would edit files in place.".to_string()),
+        _ => None,
+    }
+}

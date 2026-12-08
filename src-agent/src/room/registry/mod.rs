@@ -162,17 +162,29 @@ impl RegistryHandle {
         })
     }
 
-    /// A handle that serves `registry` as it is, for tests that need a roster
-    /// or limits the embedded files do not have.
+    /// A handle over an already built base registry (a test may alter a preset's files first).
     #[cfg(test)]
-    pub(crate) fn from_registry(registry: Registry) -> Self {
+    pub(crate) fn from_registry(base: Registry) -> Self {
         Self {
-            current: RwLock::new(Arc::new(registry.clone())),
-            base: registry,
+            current: RwLock::new(Arc::new(base.clone())),
+            base,
             template: None,
             overlay: None,
             report: Mutex::new(LoadReport::default()),
         }
+    }
+
+    /// A registry made of the embedded files of `preset` only (no template, no
+    /// overlay). The user layer arrives with the global minion store.
+    pub fn embedded_preset(preset: &str) -> Result<Self, String> {
+        let base = load::build_base(preset, &source::embedded_tree(preset))?;
+        Ok(Self {
+            current: RwLock::new(Arc::new(base.clone())),
+            base,
+            template: None,
+            overlay: None,
+            report: Mutex::new(LoadReport::default()),
+        })
     }
 
     /// The embedded files plus the overlay at `dir`, read once now. A missing

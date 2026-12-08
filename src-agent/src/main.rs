@@ -49,6 +49,7 @@ mod coding;
 mod config;
 mod controller;
 mod dto;
+mod gitx;
 mod internet;
 mod ipc;
 #[cfg(feature = "linker")]

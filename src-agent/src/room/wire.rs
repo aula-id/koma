@@ -47,6 +47,19 @@ pub enum RoomClient {
     /// Re-read the room's registry files, answered by [`RoomAck::SdkAck`]
     /// with the registry version and its load warnings.
     SdkReload { id: String },
+    /// The user's answer to the target card. A user frame only; refused with
+    /// `TargetLocked` while a goal holds code work, and for the default branch
+    /// unless `confirm_default_branch` is true.
+    SetTarget {
+        target: crate::room::policy::target::Target,
+        #[serde(default)]
+        confirm_default_branch: bool,
+    },
+    /// Empty the target (or decline to set one).
+    ClearTarget,
+    GetChecklist,
+    /// `/target`: open the target card.
+    AskTarget,
 }
 
 /// One attachment of an [`RoomClient::SdkUser`] message.
@@ -150,6 +163,19 @@ pub enum RoomServer {
     Models { choices: Vec<ModelChoice>, lanes: Vec<LaneRow> },
     /// A one-line result for the client that asked, such as a refused model.
     Notice { text: String },
+    /// The checklist, sent on attach and on every change.
+    Checklist { slots: Vec<crate::room::policy::target::SlotView> },
+    /// Opens the target-branch card.
+    TargetAsk {
+        reason: String,
+        current: String,
+        default_branch: String,
+        candidates: Vec<String>,
+        #[serde(default = "yes")]
+        repo: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detached: Option<String>,
+    },
     Closed,
 }
 
@@ -207,6 +233,10 @@ impl RoomAck {
     }
 }
 
+fn yes() -> bool {
+    true
+}
+
 /// A control line, in the same shape the actor already applies.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -259,6 +289,15 @@ impl RoomServer {
             RoomEvent::Browse(b) => RoomServer::Browse { shelf: b.shelf, goals: b.goals, reports: b.reports },
             RoomEvent::Item(i) => RoomServer::Item { key: i.key, revision: i.revision, updated: i.updated, content: i.content },
             RoomEvent::Notice(text) => RoomServer::Notice { text },
+            RoomEvent::Checklist(slots) => RoomServer::Checklist { slots },
+            RoomEvent::TargetAsk(a) => RoomServer::TargetAsk {
+                reason: a.reason,
+                current: a.current,
+                default_branch: a.default_branch,
+                candidates: a.candidates,
+                repo: a.repo,
+                detached: a.detached,
+            },
             RoomEvent::Closed => RoomServer::Closed,
         }
     }

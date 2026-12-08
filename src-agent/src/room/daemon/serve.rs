@@ -304,6 +304,18 @@ async fn handle_conn(
                         };
                         write_json(&mut write, &ack).await?;
                     }
+                    RoomClient::SetTarget { target, confirm_default_branch } => {
+                        let _ = to_actor.send(ActorMsg::SetTarget { target, confirm_default_branch });
+                    }
+                    RoomClient::ClearTarget => {
+                        let _ = to_actor.send(ActorMsg::ClearTarget);
+                    }
+                    RoomClient::GetChecklist => {
+                        let _ = to_actor.send(ActorMsg::GetChecklist);
+                    }
+                    RoomClient::AskTarget => {
+                        let _ = to_actor.send(ActorMsg::AskTarget { reason: String::new(), by_chief: false });
+                    }
                     RoomClient::SdkReload { id } => {
                         let (version, warnings) = book.reload_registry();
                         write_json(&mut write, &RoomAck::reloaded(id, version, warnings)).await?;
