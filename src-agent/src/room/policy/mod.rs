@@ -1,0 +1,196 @@
+//! Preset policy: the rules that differ between rooms, behind one trait.
+//!
+//! The room engine (coordinator skeleton, actor, shelf, clerk rhythm) is
+//! generic. What a preset decides lives in a [`PresetPolicy`]: which kinds of
+//! assignment exist, who may take them, what a delegate call must satisfy, when
+//! the Chief may finish, what the clerk audits. The manifest (`preset.toml`)
+//! picks a policy by its `workflow` id; the id maps to compiled code in
+//! [`POLICIES`], so data selects among code and never defines it.
+//!
+//! The hooks mirror the seams of the old hard-wired coordinator in the order
+//! the code ran them, so the order of refusals does not change.
+
+pub mod checklist;
+pub mod security;
+
+#[cfg(test)]
+pub(crate) mod tests;
+
+use std::sync::Arc;
+
+use rusqlite::Connection;
+use serde::Deserialize;
+use serde_json::Value;
+
+use crate::room::browse::Browse;
+use crate::room::clerk::{AuditInput, Finding};
+use crate::room::registry::Registry;
+use crate::room::shelf::{Shelf, ShelfEntry};
+use crate::room::trajectory::gate;
+use crate::room::types::{AssignmentKind, Outcome, Reference};
+use crate::room::work::{Assignment, Effect, Work};
+
+pub type R<T> = Result<T, String>;
+
+/// One assignment as the Chief asks for it in `group_delegate`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Draft {
+    pub avatar: String,
+    pub kind: AssignmentKind,
+    pub prompt: String,
+    pub reviews_id: Option<String>,
+    pub retry_of: Option<String>,
+    pub references: Option<Vec<Reference>>,
+}
+
+/// A checklist slot a policy declares. A hard slot blocks code-writing work
+/// while it is empty.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlotDecl {
+    pub id: &'static str,
+    pub hard: bool,
+}
+
+/// What the host offers the lanes for git.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GitMode {
+    /// No git tools (the security room).
+    #[default]
+    None,
+}
+
+/// What a `delegate` call does after the queue checks: carry on, or answer now
+/// with a non-error "pending" payload and no effects.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Gate {
+    Proceed,
+    Defer(Value),
+}
+
+pub struct GoalCtx<'a> {
+    pub goal_key: &'a str,
+    pub goal: &'a str,
+    pub batch: &'a [Draft],
+    /// The work already registered under this goal key.
+    pub previous: Option<&'a Work>,
+    /// The engagement that is active now.
+    pub active: Option<&'a Work>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GoalPlan {
+    /// A follow-up probe round on an existing key: it alone may add goal text.
+    pub follow_up_probe: bool,
+}
+
+pub struct BatchCtx<'a> {
+    pub conn: &'a Connection,
+    pub work: &'a Work,
+    pub batch: &'a [Draft],
+}
+
+pub struct ItemCtx<'a> {
+    pub conn: &'a Connection,
+    pub shelf: &'a Shelf,
+    pub registry: &'a Registry,
+    /// The work's assignments before this call.
+    pub existing: &'a [Assignment],
+    pub item: &'a mut Draft,
+}
+
+pub struct FinishCtx<'a> {
+    pub conn: &'a Connection,
+    pub shelf: &'a Shelf,
+    pub active: &'a Work,
+}
+
+pub struct DispatchCtx<'a> {
+    pub conn: &'a Connection,
+    pub shelf: &'a Shelf,
+    pub registry: &'a Registry,
+    pub work: &'a Work,
+    pub lane_idle: &'a dyn Fn(&str) -> bool,
+}
+
+pub trait PresetPolicy: Send + Sync {
+    fn id(&self) -> &'static str;
+
+    // ---- kinds and routing ----
+    fn kinds(&self) -> &[AssignmentKind];
+    /// The roles that may take `kind`, from the manifest's `[routing]`.
+    fn roles_for(&self, kind: AssignmentKind, registry: &Registry) -> Vec<String>;
+    /// The refusal text when the role may not take `kind`, from `[messages]`.
+    fn refusal(&self, kind: AssignmentKind, registry: &Registry) -> String;
+    fn is_production(&self, kind: AssignmentKind) -> bool;
+    fn may_reference(&self, kind: AssignmentKind) -> bool;
+    /// Whether this kind changes code (and so waits for a hard checklist slot).
+    fn writes_code(&self, kind: AssignmentKind) -> bool;
+    fn specialists(&self) -> &[&'static str];
+
+    /// Whether any kind writes code; a chat lane has no kind to look at.
+    fn any_writes_code(&self) -> bool {
+        self.kinds().iter().any(|k| self.writes_code(*k))
+    }
+
+    // ---- `group_delegate` seams, in the order they run ----
+    fn check_goal(&self, c: &GoalCtx<'_>) -> R<GoalPlan>;
+    fn queue_gate(&self, c: &BatchCtx<'_>) -> R<Gate>;
+    fn check_first_batch(&self, work: &Work, batch: &[Draft]) -> R<()>;
+    fn check_item(&self, c: &mut ItemCtx<'_>) -> R<()>;
+
+    // ---- other coordinator seams ----
+    /// Extra rules on a specialist's `group_task_complete`. `Err` is the gap to
+    /// report (the coordinator counts it as a failed attempt).
+    fn on_task_complete(&self, own: &Assignment, outcome: Outcome, refs: &[Reference], shelf: &Shelf) -> R<()>;
+    /// A lane wrote to the shelf. The reason a claim was not queued, if any.
+    #[allow(clippy::too_many_arguments)]
+    fn on_publish(
+        &self,
+        conn: &Connection,
+        shelf: &Shelf,
+        work: &Work,
+        avatar: &str,
+        assignment_id: &str,
+        tool: &str,
+        args: &Value,
+    ) -> R<Option<String>>;
+    fn assert_finishable(&self, c: &FinishCtx<'_>) -> R<()>;
+    /// Effects the reconciler applies after its pass (reviews, hand-overs).
+    fn dispatch(&self, c: &DispatchCtx<'_>) -> R<Vec<Effect>>;
+
+    // ---- clerk ----
+    fn audit(&self, input: &AuditInput<'_>) -> R<Vec<Finding>>;
+    /// The roles the clerk may flag.
+    fn clerk_flag_roles(&self) -> &[&'static str];
+
+    // ---- world ----
+    /// Whether claims get a program proof check (the oracle).
+    fn oracle(&self) -> bool;
+    fn host(&self) -> GitMode;
+    fn browse(&self, shelf: &Shelf) -> Browse;
+    fn gate_counts(&self, items: &[ShelfEntry]) -> gate::Counts;
+
+    // ---- checklist ----
+    /// The slots this policy declares. Empty for a policy with no checklist,
+    /// which then never creates the checklist table.
+    fn checklist(&self) -> &[SlotDecl];
+}
+
+type PolicyFactory = fn() -> Arc<dyn PresetPolicy>;
+
+/// Every compiled policy, by `workflow` id.
+const POLICIES: &[(&str, PolicyFactory)] = &[("security", || Arc::new(security::SecurityPolicy))];
+
+/// The workflow ids a manifest may name. The manifest check and [`resolve`]
+/// read the same table, so they cannot disagree.
+pub const WORKFLOW_IDS: &[&str] = &["security"];
+
+/// The policy for a manifest's `workflow`. An unknown id is a hard error.
+pub fn resolve(workflow: &str) -> R<Arc<dyn PresetPolicy>> {
+    POLICIES
+        .iter()
+        .find(|(id, _)| *id == workflow)
+        .map(|(_, make)| make())
+        .ok_or_else(|| format!("unknown workflow '{workflow}'"))
+}

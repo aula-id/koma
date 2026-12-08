@@ -13,10 +13,10 @@
 //! breaks the narrowing rule, that file is skipped with a warning and the
 //! embedded version stays in force.
 
-mod load;
+pub(crate) mod load;
 mod model;
-mod preset;
-mod source;
+pub(crate) mod preset;
+pub(crate) mod source;
 mod template;
 mod watch;
 

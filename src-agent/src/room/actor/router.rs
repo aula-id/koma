@@ -15,6 +15,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use super::message::ActorMsg;
 use crate::dto::chat::ToolCall;
 use crate::room::clerk::Clerk;
+use crate::room::policy::checklist::WRITE_TOOLS;
 use crate::room::lane::{LaneEvent, LaneKind, ToolRouter, ToolRun, ToolSpec};
 use crate::room::registry::{is_host_handler, Registry};
 use crate::room::shelf::Shelf;
@@ -317,6 +318,14 @@ impl ToolRouter for RoomToolRouter {
                 events: Vec::new(),
                 ..Default::default()
             };
+        }
+        // Gate 6: with a hard checklist slot empty, no lane but the Chief may change files or run
+        // commands. Asked on every call, so a lane built before the slot was set stays correct.
+        // M4/M7 hook: CtxBuiltins read-only for chat lanes.
+        if !self.lane.is_chief && WRITE_TOOLS.contains(&name) {
+            if let Some(refusal) = self.coordinator.chat_write_refusal() {
+                return ToolRun { result: refusal, events: Vec::new(), ..Default::default() };
+            }
         }
         let args = Self::args_of(call);
         if COORDINATOR_TOOLS.contains(&name) {

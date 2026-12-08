@@ -14,24 +14,29 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::effects::{Audience, Effect};
-use super::finish::{assert_finishable, required_review_references};
-use super::goals::{append_goal, open_trajectory_goals};
-use super::model::{Assignment, ReviewItem, ReviewStatus, Work};
-use super::dispatch::{report_dispatch, review_queue};
-use super::queue::{complete_review_queue, enqueue_claim};
+use super::goals::append_goal;
+use super::model::{Assignment, ReviewItem, Work};
+#[allow(unused_imports)]
+use super::model::ReviewStatus;
+#[allow(unused_imports)]
+use super::queue::enqueue_claim;
+use super::queue::complete_review_queue;
 use super::reconcile::{ReconcileOutcome, Reconciler};
 use super::store::{self, new_id, WorkStore, R};
+use crate::room::policy::{
+    self, BatchCtx, DispatchCtx, Draft, FinishCtx, Gate, GoalCtx, ItemCtx, PresetPolicy,
+};
 use crate::room::registry::RegistryHandle;
 use crate::room::shelf::Shelf;
 use crate::room::transition::Observation;
 use crate::room::types::{
-    covers_references, same_references, validate_references, AssignmentKind, AssignmentStatus, Outcome,
-    Reference, WorkStatus,
+    covers_references, same_references, validate_references, AssignmentKind, AssignmentStatus, Outcome, Reference, WorkStatus,
 };
 
 /// A specialist that fails `group_task_complete` this many times is told to stop calling it.
 const COMPLETE_FAIL_LIMIT: u32 = 2;
-const SPECIALISTS: [&str; 7] = ["red", "re", "reviewer", "researcher", "reporter", "builder", "blue"];
+#[allow(unused_imports)]
+pub(crate) use crate::room::policy::security::SPECIALISTS;
 
 /// Who is calling a tool.
 #[derive(Debug, Clone, PartialEq)]
@@ -50,16 +55,8 @@ pub struct ToolOutcome {
 
 type Out = (Value, Vec<Effect>);
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct AssignmentInput {
-    avatar: String,
-    kind: AssignmentKind,
-    prompt: String,
-    reviews_id: Option<String>,
-    retry_of: Option<String>,
-    references: Option<Vec<Reference>>,
-}
+/// One assignment as the Chief asks for it; the policy owns the shape.
+type AssignmentInput = Draft;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -120,23 +117,18 @@ fn validate_delegate(input: &DelegateInput) -> R<()> {
     Ok(())
 }
 
-fn is_production_done(a: &Assignment) -> bool {
-    a.kind.is_production() && a.status == AssignmentStatus::Completed && a.outcome == Some(Outcome::Passed)
-}
-
-fn is_result_ref(key: &str) -> bool {
-    ["claim/", "claims/", "evidence/", "results/", "findings/"].iter().any(|p| key.starts_with(p))
-}
-
 pub struct Coordinator {
     store: WorkStore,
     shelf: Arc<Shelf>,
     registry: Arc<RegistryHandle>,
     complete_fails: Mutex<HashMap<String, u32>>,
     lane_settled: Box<dyn Fn(&str) -> bool + Send + Sync>,
+    policy: Arc<dyn PresetPolicy>,
 }
 
 impl Coordinator {
+    /// A coordinator under the security policy; [`with_policy`](Self::with_policy)
+    /// picks another.
     pub fn new(store: WorkStore, shelf: Arc<Shelf>, registry: Arc<RegistryHandle>) -> Self {
         Self {
             store,
@@ -144,6 +136,7 @@ impl Coordinator {
             registry,
             complete_fails: Mutex::new(HashMap::new()),
             lane_settled: Box::new(|_| true),
+            policy: Arc::new(policy::security::SecurityPolicy),
         }
     }
 
@@ -152,6 +145,59 @@ impl Coordinator {
     pub fn with_lane_settled(mut self, f: impl Fn(&str) -> bool + Send + Sync + 'static) -> Self {
         self.lane_settled = Box::new(f);
         self
+    }
+
+    /// Run the room under `policy`. A policy that declares checklist slots gets
+    /// its table and one empty row per slot; one that declares none leaves the
+    /// database as it was.
+    pub fn with_policy(mut self, policy: Arc<dyn PresetPolicy>) -> Self {
+        if !policy.checklist().is_empty() {
+            let slots = policy.checklist().to_vec();
+            // A failure here would surface again at the first gate read, which refuses.
+            let _ = self.store.with_tx(|conn| policy::checklist::migrate(conn, &slots));
+        }
+        self.policy = policy;
+        self
+    }
+
+    /// The policy this room runs under; the clerk, actor and router read it here.
+    pub fn policy(&self) -> Arc<dyn PresetPolicy> {
+        Arc::clone(&self.policy)
+    }
+
+    /// The refusal a code-writing action gets now, or `None`. The slot is read
+    /// here, at the moment of action: with `conn` (inside a transaction) or, when
+    /// `None`, in a transaction of its own. A policy that has no kind writing
+    /// code or no hard slot never reads anything.
+    pub fn checklist_refusal(&self, conn: Option<&Connection>, kinds: &[AssignmentKind]) -> Option<String> {
+        if !kinds.iter().any(|k| self.policy.writes_code(*k)) {
+            return None;
+        }
+        self.slot_refusal(conn)
+    }
+
+    /// The same check for a chat lane's write tool, which has no assignment kind.
+    pub fn chat_write_refusal(&self) -> Option<String> {
+        if !self.policy.any_writes_code() {
+            return None;
+        }
+        self.slot_refusal(None)
+    }
+
+    fn slot_refusal(&self, conn: Option<&Connection>) -> Option<String> {
+        let slots = self.policy.checklist();
+        if !slots.iter().any(|s| s.hard) {
+            return None;
+        }
+        match conn {
+            Some(conn) => policy::checklist::refusal(conn, slots),
+            None => self.store.with_tx(|c| Ok(policy::checklist::refusal(c, slots))).unwrap_or_else(|_| Some(policy::checklist::REFUSAL.to_string())),
+        }
+    }
+
+    /// Cancel a queued assignment whose start was refused by the checklist.
+    pub fn cancel_for_checklist(&self, assignment_id: &str, text: &str) {
+        let _ = self.store.with_tx(|conn| store::cancel_assignment(conn, assignment_id, text));
     }
 
     pub fn store(&self) -> &WorkStore {
@@ -170,9 +216,7 @@ impl Coordinator {
     ) -> R<ReconcileOutcome> {
         let registry = self.registry.current();
         reconciler.tick_with(&self.store, observe, now_ms, |conn, work| {
-            let mut effects = review_queue(conn, &self.shelf, &registry, work, &lane_idle)?;
-            effects.extend(report_dispatch(conn, &self.shelf, &registry, work, &lane_idle)?);
-            Ok(effects)
+            self.policy.dispatch(&DispatchCtx { conn, shelf: &self.shelf, registry: &registry, work, lane_idle: &lane_idle })
         })
     }
 
@@ -180,25 +224,12 @@ impl Coordinator {
     /// queue the claim for review now instead of waiting for the lane to end.
     /// Returns why the claim was not queued, so the lane can fix it.
     pub fn on_publish(&self, avatar: &str, assignment_id: &str, tool: &str, args: &Value) -> Option<String> {
-        let claim_key = match tool {
-            "put_claim" => args.get("key"),
-            "put_evidence" => args.get("claim_key"),
-            _ => return None,
-        }?
-        .as_str()?
-        .to_string();
         self.store
             .with_tx(|conn| {
                 let Some(work) = store::active_work(conn)? else {
                     return Ok(None);
                 };
-                let source = work.assignments.iter().find(|a| {
-                    a.id == assignment_id && a.avatar == avatar && a.kind == AssignmentKind::Probe && a.status.is_pending()
-                });
-                match source {
-                    Some(source) => enqueue_claim(conn, &self.shelf, source, &claim_key),
-                    None => Ok(None),
-                }
+                self.policy.on_publish(conn, &self.shelf, &work, avatar, assignment_id, tool, args)
             })
             .unwrap_or(None)
     }
@@ -273,9 +304,7 @@ impl Coordinator {
     }
 
     fn open_goals(&self) -> R<Vec<String>> {
-        let rows = self.shelf.scan("trajectory/").map_err(|e| e.0)?;
-        let contents: Vec<String> = rows.into_iter().filter_map(|r| r.content).collect();
-        Ok(open_trajectory_goals(&contents))
+        super::goals::open_goals_of(&self.shelf)
     }
 
     fn status(&self, conn: &Connection) -> R<Out> {
@@ -323,36 +352,21 @@ impl Coordinator {
     }
 
     fn delegate(&self, conn: &Connection, input: DelegateInput) -> R<Out> {
+        // Gate 1: code work waits for a hard checklist slot, before anything is written.
+        let kinds: Vec<AssignmentKind> = input.assignments.iter().map(|a| a.kind).collect();
+        if let Some(refusal) = self.checklist_refusal(Some(conn), &kinds) {
+            return Err(refusal);
+        }
         let previous = store::work_by_key(conn, &input.goal_key)?;
         let active = store::active_work(conn)?;
-        let follow_up_probe = previous.is_some()
-            && input
-                .assignments
-                .iter()
-                .all(|a| matches!(a.kind, AssignmentKind::Probe | AssignmentKind::Investigation));
-        if let Some(prev) = &previous {
-            let only_follow_ups = input
-                .assignments
-                .iter()
-                .all(|a| matches!(a.kind, AssignmentKind::Verification | AssignmentKind::Report) || a.retry_of.is_some());
-            if prev.prompt != input.goal && !follow_up_probe && !only_follow_ups {
-                return Err(format!(
-                    "Goal key '{}' already names different work. Continue its original goal or finish it before starting another goal.",
-                    input.goal_key
-                ));
-            }
-            if prev.status != WorkStatus::Active {
-                return Err(format!("Goal '{}' is closed. Pick a new goal_key for follow-up work.", input.goal_key));
-            }
-        }
-        if let Some(act) = &active {
-            if act.key != input.goal_key {
-                return Err(format!(
-                    "Continue active goal_key '{}' for verification, reporting, and retries. Do not finish the goal before verifying it.",
-                    act.key
-                ));
-            }
-        }
+        let plan = self.policy.check_goal(&GoalCtx {
+            goal_key: &input.goal_key,
+            goal: &input.goal,
+            batch: &input.assignments,
+            previous: previous.as_ref(),
+            active: active.as_ref(),
+        })?;
+        let follow_up_probe = plan.follow_up_probe;
         let mut work: Work = match previous {
             Some(w) => w,
             None => store::insert_work(conn, &input.goal_key, &input.goal)?,
@@ -382,62 +396,8 @@ impl Coordinator {
             return Ok((json!({ "assignments": replay, "replayed": true }), effects));
         }
 
-        let pending: Vec<&Assignment> = work.assignments.iter().filter(|a| a.status.is_pending()).collect();
-
-        if input.assignments.iter().any(|a| a.kind == AssignmentKind::Verification && a.retry_of.is_none()) {
-            let items: Vec<ReviewItem> = store::review_items(conn, &work.id)?
-                .into_iter()
-                .filter(|i| i.status != ReviewStatus::Superseded)
-                .collect();
-            if items.iter().any(|i| i.status != ReviewStatus::Completed) {
-                return Ok((
-                    json!({
-                        "pending": true,
-                        "note": "The confirmation queue owns these reviews and returned-claim follow-ups. Do not dispatch duplicate verification. Use group_status for failed items and retry_of for a failed review; otherwise end this turn and wait for queue progress."
-                    }),
-                    Vec::new(),
-                ));
-            }
-            let requested: Vec<Reference> = input
-                .assignments
-                .iter()
-                .flat_map(|a| match &a.references {
-                    Some(refs) => refs.clone(),
-                    None => work
-                        .assignments
-                        .iter()
-                        .filter(|s| is_production_done(s))
-                        .flat_map(|s| required_review_references(&s.references))
-                        .collect(),
-                })
-                .collect();
-            if !items.is_empty()
-                && !requested.is_empty()
-                && requested
-                    .iter()
-                    .all(|r| items.iter().any(|i| i.references.iter().any(|o| o.key == r.key && o.revision >= r.revision)))
-            {
-                return Err("These claim/evidence revisions are already verified by the confirmation queue. Continue reporting or group_finish; do not review them again.".to_string());
-            }
-        }
-
-        if !pending.is_empty() {
-            // A running batch may take more probe/investigation work for idle avatars; anything else waits.
-            // This returns instead of failing so the Chief's turn ends and it is woken when the batch settles.
-            let additive = input
-                .assignments
-                .iter()
-                .all(|a| matches!(a.kind, AssignmentKind::Probe | AssignmentKind::Investigation));
-            let no_busy_duplicate = input.assignments.iter().all(|a| !pending.iter().any(|p| p.avatar == a.avatar));
-            if !additive || !no_busy_duplicate {
-                return Ok((
-                    json!({
-                        "pending": true,
-                        "note": "A batch is still running. End your turn now — you are woken automatically when it settles or needs attention. To add parallel work mid-batch, dispatch only probe/investigation to idle specialists (one assignment per avatar)."
-                    }),
-                    Vec::new(),
-                ));
-            }
+        if let Gate::Defer(value) = self.policy.queue_gate(&BatchCtx { conn, work: &work, batch: &input.assignments })? {
+            return Ok((value, Vec::new()));
         }
 
         let mut avatars: Vec<&str> = input.assignments.iter().map(|a| a.avatar.as_str()).collect();
@@ -458,14 +418,7 @@ impl Coordinator {
             }
         }
 
-        if work.assignments.is_empty() {
-            if input.assignments.iter().any(|a| a.kind == AssignmentKind::Report) {
-                return Err("Manager report follows verification; start a probe first".to_string());
-            }
-            if !input.assignments.iter().any(|a| matches!(a.kind, AssignmentKind::Probe | AssignmentKind::Execution)) {
-                return Err("Start a probe or an execution; Reviewer verifies the published results afterward".to_string());
-            }
-        }
+        self.policy.check_first_batch(&work, &input.assignments)?;
 
         let existing = work.assignments.clone();
         let registry = self.registry.current();
@@ -485,101 +438,15 @@ impl Coordinator {
                 store::set_assignment_status(conn, &old.id, AssignmentStatus::Superseded)?;
             }
 
-            // The avatar's role decides what it may take.
-            let role = registry.avatar(&item.avatar).map(|a| a.role.as_str());
-            if role == Some("clerk") {
-                return Err("The Clerk keeps its own loop".to_string());
-            }
-            if !role.is_some_and(|r| SPECIALISTS.contains(&r)) || role.and_then(|r| registry.role(r)).is_none() {
-                return Err("Specialist membership required".to_string());
-            }
-            if !role.is_some_and(|r| item.kind.allows(r)) {
-                return Err(match item.kind {
-                    AssignmentKind::Probe => "Only Lab Red or Lab RE may take probe",
-                    AssignmentKind::Investigation => "Only Reviewer, Lab Researcher or Lab Blue may take investigation",
-                    AssignmentKind::Verification => "Only Reviewer may take verification",
-                    AssignmentKind::Report => "Only Lab Reporter may take report",
-                    AssignmentKind::Execution => "Only Lab Builder or Lab Blue may take execution",
-                }
-                .to_string());
-            }
+            self.policy.check_item(&mut ItemCtx {
+                conn,
+                shelf: &self.shelf,
+                registry: &registry,
+                existing: &existing,
+                item: &mut item,
+            })?;
 
-            match item.kind {
-                AssignmentKind::Verification => {
-                    let reviewed_id = item
-                        .reviews_id
-                        .clone()
-                        .or_else(|| existing.iter().find(|a| is_production_done(a)).map(|a| a.id.clone()));
-                    item.reviews_id = reviewed_id.clone();
-                    let reviewed = existing
-                        .iter()
-                        .find(|a| Some(&a.id) == reviewed_id.as_ref() && is_production_done(a))
-                        .filter(|a| a.avatar != item.avatar)
-                        .ok_or("Verification must follow completed independent probe")?;
-                    let mut snapshot = match &item.references {
-                        Some(refs) => refs.clone(),
-                        None => {
-                            let mut by_key: Vec<Reference> = Vec::new();
-                            for r in existing.iter().filter(|a| is_production_done(a)).flat_map(|a| a.references.iter()) {
-                                match by_key.iter_mut().find(|k| k.key == r.key) {
-                                    Some(slot) => *slot = r.clone(),
-                                    None => by_key.push(r.clone()),
-                                }
-                            }
-                            for r in &mut by_key {
-                                if let Some(row) = self.shelf.peek(&r.key).map_err(|e| e.0)? {
-                                    r.revision = row.revision.max(0) as u64;
-                                }
-                            }
-                            by_key
-                        }
-                    };
-                    snapshot.sort_by(|a, b| a.key.cmp(&b.key));
-                    if snapshot.is_empty() {
-                        return Err("Verification requires published claim, evidence, or result references".to_string());
-                    }
-                    if !snapshot.iter().any(|r| is_result_ref(&r.key)) {
-                        return Err("Reviewer needs published claims, evidence, or results before verification; an asset map alone is not ready for review".to_string());
-                    }
-                    if !covers_references(&reviewed.references, &snapshot) {
-                        return Err("Review must cover every published result key at its current revision".to_string());
-                    }
-                    self.shelf.verify_references(&snapshot).map_err(|e| e.0)?;
-                    item.references = Some(snapshot);
-                    for old in existing.iter().filter(|a| {
-                        a.kind == AssignmentKind::Investigation
-                            && a.avatar == item.avatar
-                            && !a.status.is_pending()
-                            && a.status != AssignmentStatus::Superseded
-                    }) {
-                        store::set_assignment_status(conn, &old.id, AssignmentStatus::Superseded)?;
-                    }
-                }
-                AssignmentKind::Report => {
-                    let verified = existing
-                        .iter()
-                        .find(|a| {
-                            Some(&a.id) == item.reviews_id.as_ref()
-                                && a.kind == AssignmentKind::Verification
-                                && a.status == AssignmentStatus::Completed
-                                && a.outcome == Some(Outcome::Passed)
-                        })
-                        .filter(|a| a.avatar != item.avatar)
-                        .ok_or("Manager report must follow a completed independent verification")?;
-                    let snapshot = item.references.clone().unwrap_or_else(|| verified.references.clone());
-                    self.shelf.verify_references(&snapshot).map_err(|e| e.0)?;
-                }
-                _ => {
-                    if item.reviews_id.is_some() {
-                        return Err("Only verification or report can reference prior work".to_string());
-                    }
-                    if item.references.is_some() {
-                        return Err("Only verification or report can select result revisions".to_string());
-                    }
-                }
-            }
-
-            let review_refs = if item.kind.may_reference() {
+            let review_refs = if self.policy.may_reference(item.kind) {
                 match &item.references {
                     Some(refs) => refs.clone(),
                     None => existing
@@ -674,17 +541,8 @@ impl Coordinator {
         }
         let fail = |msg: &str| Err(self.fail_complete(&own.id, msg));
 
-        let passed = input.outcome == Outcome::Passed;
-        if passed && own.kind == AssignmentKind::Probe && input.references.is_empty() {
-            return fail("Probe must publish claim/evidence shelf references.");
-        }
-        if passed && own.kind == AssignmentKind::Report && !input.references.iter().any(|r| r.key.starts_with("reports/")) {
-            return fail("Report must publish reports/ shelf references (technical per finding + manager executive).");
-        }
-        if passed && own.kind == AssignmentKind::Report {
-            if let Err(e) = self.shelf.assert_reporter_pack_complete() {
-                return fail(&e.0);
-            }
+        if let Err(e) = self.policy.on_task_complete(own, input.outcome, &input.references, &self.shelf) {
+            return fail(&e);
         }
         if own.kind == AssignmentKind::Verification {
             match complete_review_queue(conn, &self.shelf, own, input.outcome, &input.references) {
@@ -733,33 +591,7 @@ impl Coordinator {
 
     fn finish(&self, conn: &Connection, input: FinishInput) -> R<Out> {
         let active = store::active_work(conn)?.ok_or("No active group goal")?;
-        let blocking = store::review_items(conn, &active.id)?.iter().any(|i| i.status.blocks_finish());
-        if blocking {
-            return Err("Confirmation queue remains unresolved; wait for Reviewer or address returned/failed items before group_finish".to_string());
-        }
-        assert_finishable(&active.assignments)?;
-        self.shelf.assert_reporter_pack_complete().map_err(|e| e.0)?;
-        let open = self.open_goals()?;
-        if !open.is_empty() {
-            return Err(format!(
-                "Open trajectory goals remain: {}. Dispatch another probe round, or mark each met, done, stopped, or budget exhausted. group_finish waits until every goal is exhausted.",
-                open.join("; ")
-            ));
-        }
-        // The newest revision of everything a passed verification covered must still exist.
-        let mut reviewed: Vec<Reference> = Vec::new();
-        for review in active.assignments.iter().filter(|a| {
-            a.kind == AssignmentKind::Verification && a.status == AssignmentStatus::Completed && a.outcome == Some(Outcome::Passed)
-        }) {
-            for r in &review.references {
-                match reviewed.iter_mut().find(|k| k.key == r.key) {
-                    Some(slot) if slot.revision < r.revision => *slot = r.clone(),
-                    Some(_) => {}
-                    None => reviewed.push(r.clone()),
-                }
-            }
-        }
-        self.shelf.verify_references(&reviewed).map_err(|e| e.0)?;
+        self.policy.assert_finishable(&FinishCtx { conn, shelf: &self.shelf, active: &active })?;
 
         store::set_work_status(conn, &active.id, WorkStatus::Completed, Some(&input.report))?;
         Ok((

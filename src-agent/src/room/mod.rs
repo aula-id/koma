@@ -16,6 +16,7 @@ pub mod daemon;
 pub mod lane;
 pub mod ledger;
 pub mod oracle;
+pub mod policy;
 pub mod registry;
 pub mod shelf;
 pub mod trajectory;

@@ -129,13 +129,26 @@ fn harness(replies: Vec<((&str, usize), ModelReply)>) -> Harness {
 }
 
 fn harness_with(replies: Vec<((&str, usize), ModelReply)>, config: RoomConfig) -> Harness {
+    harness_under(replies, config, None)
+}
+
+/// A harness whose coordinator runs under `policy` (the security one when `None`).
+fn harness_under(
+    replies: Vec<((&str, usize), ModelReply)>,
+    config: RoomConfig,
+    policy: Option<Arc<dyn crate::room::policy::PresetPolicy>>,
+) -> Harness {
     let shelf = Arc::new(Shelf::open_in_memory().expect("shelf"));
     let registry = Arc::new(RegistryHandle::embedded().expect("registry"));
-    let coordinator = Arc::new(Coordinator::new(
+    let mut coordinator = Coordinator::new(
         WorkStore::open_in_memory().expect("store"),
         Arc::clone(&shelf),
         Arc::clone(&registry),
-    ));
+    );
+    if let Some(policy) = policy {
+        coordinator = coordinator.with_policy(policy);
+    }
+    let coordinator = Arc::new(coordinator);
     let script = Script {
         replies: replies
             .into_iter()
@@ -1072,4 +1085,65 @@ async fn the_clerk_starts_no_pass_when_no_specialist_is_working() {
     let status = status_after_ticks(&mut handle).await;
     assert_eq!(phase_of(&status, "clerk", "work"), "");
     assert_eq!(clerk_passes(&status), 0);
+}
+
+/// Gate 5: a code assignment that reaches `apply_effects` while a hard slot is empty is cancelled
+/// with the canonical refusal, and no lane starts for it.
+#[tokio::test]
+async fn gate_5_cancels_a_queued_code_assignment_and_starts_no_lane() {
+    use crate::room::policy::{checklist, tests::HardSlotPolicy};
+    let mut h = harness_under(vec![], RoomConfig::default(), Some(Arc::new(HardSlotPolicy::new())));
+    // A probe is the test policy's code-writing kind; put one in the store, as a resumed room would.
+    let assignment = h
+        .coordinator
+        .store()
+        .with_tx(|c| {
+            let work = crate::room::work::store::insert_work(c, "g", "goal")?;
+            let a = crate::room::work::Assignment {
+                id: "a1".into(),
+                work_id: work.id,
+                dispatch_key: "d1".into(),
+                avatar: "red".into(),
+                kind: crate::room::types::AssignmentKind::Probe,
+                prompt: "scan".into(),
+                reviews_id: None,
+                status: crate::room::types::AssignmentStatus::Queued,
+                result: None,
+                outcome: None,
+                references: Vec::new(),
+            };
+            crate::room::work::store::insert_assignment(c, &a)?;
+            Ok(a)
+        })
+        .expect("assignment");
+    h.send(ActorMsg::Effects(vec![Effect::StartLane { assignment: assignment.clone(), goal: "goal".into() }]));
+    let events = h
+        .wait_for("the refusal", |e| matches!(e, RoomEvent::Visible { text, .. } if text == checklist::REFUSAL))
+        .await;
+    assert!(events.iter().any(|e| matches!(e, RoomEvent::Visible { text, .. } if text == checklist::REFUSAL)));
+    let stored = h.coordinator.active_work().expect("work").assignments;
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].status, crate::room::types::AssignmentStatus::Cancelled);
+    assert_eq!(stored[0].result.as_deref(), Some(checklist::REFUSAL));
+    assert!(h.systems.lock().unwrap().is_empty(), "a lane started for a refused assignment");
+
+    // With the slot filled the same effect starts the lane.
+    h.coordinator
+        .store()
+        .with_tx(|c| {
+            crate::room::work::store::set_assignment_status(c, &assignment.id, crate::room::types::AssignmentStatus::Queued)?;
+            c.execute("UPDATE ultra_checklist SET value='{\"kind\":\"branch\",\"name\":\"x\"}' WHERE slot='target_branch'", [])
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .expect("fill");
+    h.send(ActorMsg::Effects(vec![Effect::StartLane { assignment, goal: "goal".into() }]));
+    h.wait_for("the lane", |e| !matches!(e, RoomEvent::Status(_))).await;
+    for _ in 0..50 {
+        if !h.systems.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(!h.systems.lock().unwrap().is_empty(), "the lane did not start once the slot was set");
 }

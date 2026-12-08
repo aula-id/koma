@@ -403,10 +403,14 @@ fn watcher_reloads_after_an_edit() {
     })
     .expect("watcher starts");
 
-    tmp.write("roles/red/prompt.md", "Hot reloaded.");
+    // FSEvents can drop the first event for a write that lands right after
+    // the watcher starts, so re-write the same content every tick until a
+    // changed outcome arrives. The content is identical each time, so this
+    // only ever proves the reload path, never a different edit.
     let deadline = std::time::Instant::now() + Duration::from_secs(15);
     let mut seen = None;
     while std::time::Instant::now() < deadline {
+        tmp.write("roles/red/prompt.md", "Hot reloaded.");
         if let Ok(outcome) = rx.recv_timeout(Duration::from_millis(500)) {
             if outcome.changed {
                 seen = Some(outcome);

@@ -67,3 +67,10 @@ pub fn open_trajectory_goals<S: AsRef<str>>(contents: &[S]) -> Vec<String> {
     }
     open
 }
+
+/// Labels of the open trajectory goals on the shelf.
+pub fn open_goals_of(shelf: &crate::room::shelf::Shelf) -> Result<Vec<String>, String> {
+    let rows = shelf.scan("trajectory/").map_err(|e| e.0)?;
+    let contents: Vec<String> = rows.into_iter().filter_map(|r| r.content).collect();
+    Ok(open_trajectory_goals(&contents))
+}

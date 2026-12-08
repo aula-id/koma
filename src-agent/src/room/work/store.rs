@@ -318,6 +318,15 @@ pub fn set_assignment_status(conn: &Connection, id: &str, status: AssignmentStat
     Ok(())
 }
 
+/// Cancel an assignment and record why in its result.
+pub fn cancel_assignment(conn: &Connection, id: &str, reason: &str) -> R<()> {
+    db(conn.execute(
+        "UPDATE assignments SET status = ?2, result = ?3 WHERE id = ?1",
+        params![id, enc(&AssignmentStatus::Cancelled), reason],
+    ))?;
+    Ok(())
+}
+
 pub fn submit_assignment(
     conn: &Connection,
     id: &str,

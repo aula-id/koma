@@ -5,14 +5,14 @@
 //! lanes, and the queue's dispatch half, come with the lane runner.
 
 mod coordinator;
-mod dispatch;
-mod effects;
-mod finish;
-mod goals;
-mod model;
-mod queue;
+pub(crate) mod dispatch;
+pub(crate) mod effects;
+pub(crate) mod finish;
+pub(crate) mod goals;
+pub(crate) mod model;
+pub(crate) mod queue;
 mod reconcile;
-mod store;
+pub(crate) mod store;
 
 #[cfg(test)]
 mod tests;

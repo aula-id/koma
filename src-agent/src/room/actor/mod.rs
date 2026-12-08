@@ -46,7 +46,6 @@ use crate::room::lane::{
 use crate::room::registry::{Registry, RegistryHandle};
 use crate::room::shelf::Shelf;
 use crate::room::transition::{LaneRunState, Observation};
-use crate::room::trajectory::gate;
 use crate::room::work::{Audience, Coordinator, Effect, Reconciler};
 
 /// Limits and cadences for a room.
@@ -170,13 +169,14 @@ pub fn spawn_room_in(
     builtins.bind_registry(Arc::clone(&registry));
     let (to_actor, rx) = unbounded_channel();
     let (out, events) = unbounded_channel();
+    let clerk = Clerk::with_policy(coordinator.policy());
     let actor = RoomActor {
         coordinator,
         shelf,
         registry,
         model,
         builtins,
-        clerk: Arc::new(Mutex::new(Clerk::new())),
+        clerk: Arc::new(Mutex::new(clerk)),
         reconciler: Reconciler::new(),
         inbox: Inbox::new(),
         control: ControlState::default(),
@@ -277,7 +277,7 @@ impl RoomActor {
                     });
                 }
                 ActorMsg::Resync => self.emit_status(),
-                ActorMsg::Browse => self.emit(RoomEvent::Browse(crate::room::browse::build(&self.shelf))),
+                ActorMsg::Browse => self.emit(RoomEvent::Browse(self.coordinator.policy().browse(&self.shelf))),
                 ActorMsg::Open { key } => match crate::room::browse::item(&self.shelf, &key) {
                     Some(item) => self.emit(RoomEvent::Item(item)),
                     None => self.emit(RoomEvent::Notice(format!("{key} is not on the shelf"))),
@@ -626,6 +626,14 @@ impl RoomActor {
         for effect in effects {
             match effect {
                 Effect::StartLane { assignment, goal } => {
+                    // Gate 5: defence in depth. The coordinator refuses a code assignment while a
+                    // hard slot is empty; this catches one that arrives anyway (a resumed room).
+                    if let Some(text) = self.coordinator.checklist_refusal(None, &[assignment.kind]) {
+                        self.coordinator.cancel_for_checklist(&assignment.id, &text);
+                        // TODO(M7): record a clerk flag; it needs the lane context.
+                        self.emit(RoomEvent::Visible { author: "chief".to_string(), text, audience: Audience::Team });
+                        continue;
+                    }
                     let slot = Slot::new(&assignment.avatar, LaneKind::Work);
                     if self.lanes.get(&slot).is_some_and(|lane| !lane.ended) {
                         continue; // one work lane per avatar; chat may already be open
@@ -748,7 +756,7 @@ impl RoomActor {
     /// Start the proof check for every claim that is queued and has none yet. It runs off the actor's
     /// thread; the review of that claim waits for it, and the others do not.
     fn start_proof_checks(&mut self) {
-        if self.config.oracle_roots.is_empty() {
+        if !self.coordinator.policy().oracle() || self.config.oracle_roots.is_empty() {
             return;
         }
         for (claim_key, revision) in self.coordinator.queued_claims() {
@@ -891,7 +899,7 @@ impl RoomActor {
 
     fn emit_status(&self) {
         let items = self.shelf.list_items(&[], true, 40).unwrap_or_default();
-        let counts = gate::count(&self.shelf.list_items(&[], true, 400).unwrap_or_default());
+        let counts = self.coordinator.policy().gate_counts(&self.shelf.list_items(&[], true, 400).unwrap_or_default());
         let shelf = items.iter().map(|item| item.key.as_str()).collect::<Vec<_>>().join("\n");
         let trajectory = crate::room::trajectory::project(&self.shelf, None)
             .ok()

@@ -9,7 +9,7 @@ use serde::Deserialize;
 /// Layout ids the terminal knows how to draw.
 pub const LAYOUTS: &[&str] = &["chat", "swarm", "security"];
 /// Compiled `PresetPolicy` ids.
-pub const WORKFLOWS: &[&str] = &["casual", "ultracode", "security"];
+pub const WORKFLOWS: &[&str] = crate::room::policy::WORKFLOW_IDS;
 /// Slash commands a preset may offer.
 pub const COMMANDS: &[&str] = &[
     "model", "minion", "preset", "status", "budget", "target", "checklist", "plan", "lane",

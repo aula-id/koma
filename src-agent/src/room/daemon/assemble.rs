@@ -56,7 +56,8 @@ impl RoomSession {
         let shelf = Arc::new(Shelf::open(&db).map_err(|e| e.0)?);
         let store = WorkStore::open(&db)?;
         let registry = Arc::new(RegistryHandle::with_layers(template, overlay_dir_for(session_dir))?);
-        let coordinator = Arc::new(Coordinator::new(store, Arc::clone(&shelf), Arc::clone(&registry)));
+        let policy = crate::room::policy::resolve(&registry.current().preset.workflow)?;
+        let coordinator = Arc::new(Coordinator::new(store, Arc::clone(&shelf), Arc::clone(&registry)).with_policy(policy));
         let room = spawn_room_in(
             coordinator,
             shelf,

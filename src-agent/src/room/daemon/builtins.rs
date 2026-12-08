@@ -30,6 +30,8 @@ pub struct CtxBuiltins {
     skills: super::skill_book::SkillBook,
     /// Read for a role's `skills_allow`; bound when the room starts.
     registry: std::sync::OnceLock<Arc<crate::room::registry::RegistryHandle>>,
+    /// What the policy lets the lanes do with git. Only `None` exists today, so `NO_GIT` holds.
+    git: crate::room::policy::GitMode,
 }
 
 impl CtxBuiltins {
@@ -44,11 +46,18 @@ impl CtxBuiltins {
             state: Default::default(),
             skills: Default::default(),
             registry: Default::default(),
+            git: Default::default(),
             by_avatar,
             fallback,
             chat_specs,
             work_specs,
         }
+    }
+
+    /// Set what the policy lets the lanes do with git.
+    pub fn with_host(mut self, git: crate::room::policy::GitMode) -> Self {
+        self.git = git;
+        self
     }
 
     /// One session context for every avatar. Host specs are the compiled tool
@@ -60,6 +69,7 @@ impl CtxBuiltins {
             state: Default::default(),
             skills: Default::default(),
             registry: Default::default(),
+            git: Default::default(),
             by_avatar: BTreeMap::new(),
             fallback: Arc::new(ctx),
             chat_specs: host_tool_specs(),
