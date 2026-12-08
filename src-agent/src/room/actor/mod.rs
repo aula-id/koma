@@ -66,6 +66,8 @@ pub struct RoomConfig {
     pub admission: Option<AdmissionLimits>,
     /// The folder the lanes work in. The room daemon reads its git branch (read-only).
     pub workspace: Option<std::path::PathBuf>,
+    /// Where an ultracode room's git runs (repo, room id, worktrees folder). `None` for the other presets.
+    pub git: Option<crate::room::git::GitEnv>,
 }
 
 impl Default for RoomConfig {
@@ -77,6 +79,7 @@ impl Default for RoomConfig {
             oracle_roots: Vec::new(),
             admission: None,
             workspace: None,
+            git: None,
         }
     }
 }
@@ -183,6 +186,15 @@ pub fn spawn_room_in(
     lanes_dir: Option<std::path::PathBuf>,
 ) -> RoomHandle {
     builtins.bind_registry(Arc::clone(&registry));
+    if coordinator.git_env().is_some() {
+        // Each lane's tools are rooted where the engine says: a coder in its worktree, a reviewer in
+        // the author's. Asked on every call, so a lane that moves to a new task follows it.
+        let roots = Arc::clone(&coordinator);
+        builtins.bind_lane_roots(Arc::new(move |avatar, kind| match kind {
+            LaneKind::Chat => crate::room::ultra::LaneRoot::Primary,
+            LaneKind::Work => roots.lane_root(avatar),
+        }));
+    }
     let (to_actor, rx) = unbounded_channel();
     let (out, events) = unbounded_channel();
     let clerk = Clerk::with_policy(coordinator.policy());
@@ -277,6 +289,9 @@ fn now_ms() -> u64 {
 
 impl RoomActor {
     async fn run(mut self, mut rx: UnboundedReceiver<ActorMsg>) {
+        // The journal is settled before anything else moves: an op that already happened is marked
+        // done, one that did not is run again, then lanes resume.
+        self.recover_swarm();
         self.resume_work();
         while let Some(msg) = rx.recv().await {
             match msg {
@@ -317,6 +332,11 @@ impl RoomActor {
                     self.emit_status();
                 }
                 ActorMsg::GetChecklist => self.emit_checklist(),
+                ActorMsg::GitDone { op_id, result } => {
+                    let effects = self.coordinator.git_done(&op_id, &result);
+                    self.apply_effects(effects);
+                    self.emit_status();
+                }
                 ActorMsg::SetTarget { target, confirm_default_branch } => self.on_set_target(target, confirm_default_branch),
                 ActorMsg::ClearTarget => self.on_clear_target(),
                 ActorMsg::AskTarget { reason, by_chief } => self.on_ask_target(reason, by_chief),
@@ -751,6 +771,34 @@ impl RoomActor {
         self.resuming = false;
     }
 
+    // ---- the swarm's git ----
+
+    /// Settle the write-ahead journal after a crash. A policy with no daemon git has nothing to do.
+    fn recover_swarm(&mut self) {
+        if self.coordinator.git_env().is_none() {
+            return;
+        }
+        let effects = self.coordinator.recover();
+        if !effects.is_empty() {
+            self.apply_effects(effects);
+        }
+    }
+
+    /// Run one journaled git op on a blocking task, off the transaction and the actor's thread, and
+    /// post the result back as `GitDone`.
+    fn run_git(&mut self, op: crate::room::git::GitOp) {
+        let Some(env) = self.coordinator.git_env().cloned() else {
+            let effects = self.coordinator.git_done(&op.op_id, &Err("this room has no repository".to_string()));
+            self.apply_effects(effects);
+            return;
+        };
+        let back = self.to_actor.clone();
+        tokio::task::spawn_blocking(move || {
+            let result = crate::room::git::ops::execute(&env, &op);
+            let _ = back.send(ActorMsg::GitDone { op_id: op.op_id, result });
+        });
+    }
+
     // ---- effects from coordinator tool calls ----
 
     fn apply_effects(&mut self, effects: Vec<Effect>) {
@@ -769,7 +817,7 @@ impl RoomActor {
                     if self.admission.contains(&assignment.id) || self.admission.contains_avatar(&assignment.avatar) {
                         continue; // already waiting for a slot
                     }
-                    let code = self.coordinator.policy().writes_code(assignment.kind);
+                    let code = self.coordinator.policy().counts_as_code(assignment.kind);
                     self.admission.push(Queued {
                         assignment,
                         goal,
@@ -778,6 +826,20 @@ impl RoomActor {
                         images: self.turn_images.clone(),
                         steers: Vec::new(),
                     });
+                }
+                Effect::Git(op) => {
+                    // Gate 5, defence in depth: a git op that arrives with a hard slot empty is dropped,
+                    // its journal row marked failed. The stepper and the plan never emit one then.
+                    if let Some(text) = self.coordinator.checklist_refusal(None, &[crate::room::types::AssignmentKind::Code]) {
+                        self.coordinator.fail_git_op(&op.op_id, &text);
+                        self.inbox.push(InboxItem::ClerkFlag { avatar: "chief".to_string(), severity: "warn".to_string(), note: format!("A git operation was dropped. {text}") });
+                        continue;
+                    }
+                    self.run_git(op);
+                }
+                Effect::Flag { avatar, severity, note } => {
+                    self.inbox.push(InboxItem::ClerkFlag { avatar, severity, note });
+                    self.maybe_start_chief();
                 }
                 Effect::Steer { avatar, text } => {
                     // A waiting lane has nothing to steer yet: the text goes with its first turn.

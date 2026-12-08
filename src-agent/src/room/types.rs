@@ -23,6 +23,8 @@ pub enum AssignmentKind {
     Execution,
     /// A coder changes files in the workspace (casual). It waits for the target branch.
     Code,
+    /// A reviewer reads a coder's committed work and judges it (ultracode). Read-only.
+    Review,
 }
 
 impl AssignmentKind {
@@ -34,6 +36,7 @@ impl AssignmentKind {
             AssignmentKind::Report => "report",
             AssignmentKind::Execution => "execution",
             AssignmentKind::Code => "code",
+            AssignmentKind::Review => "review",
         }
     }
 
@@ -47,6 +50,7 @@ impl AssignmentKind {
             AssignmentKind::Report => &["reporter"],
             AssignmentKind::Execution => &["builder", "blue"],
             AssignmentKind::Code => &["coder"],
+            AssignmentKind::Review => &["code-reviewer"],
         }
     }
 

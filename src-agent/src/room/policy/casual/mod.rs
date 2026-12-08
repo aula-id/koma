@@ -266,7 +266,7 @@ fn pending_code_paths(conn: &Connection) -> Vec<(String, Vec<String>)> {
 const ACK_DDL: &str = "CREATE TABLE IF NOT EXISTS ultra_flag_acks(flag_key TEXT PRIMARY KEY)";
 
 /// Clerk flags of warn or stop severity the Chief has not acknowledged: (key, note).
-fn open_flags(conn: &Connection, shelf: &Shelf) -> R<Vec<(String, String)>> {
+pub(crate) fn open_flags(conn: &Connection, shelf: &Shelf) -> R<Vec<(String, String)>> {
     let entries = shelf.scan("notes/clerk/flag-").map_err(|e| e.0)?;
     let acked: Vec<String> = conn
         .prepare("SELECT flag_key FROM ultra_flag_acks")
@@ -290,7 +290,7 @@ fn open_flags(conn: &Connection, shelf: &Shelf) -> R<Vec<(String, String)>> {
 
 /// Record the acknowledgement. It runs inside the finish transaction, so a
 /// finish that fails afterwards leaves nothing behind.
-fn acknowledge(conn: &Connection, open: &[(String, String)]) -> R<()> {
+pub(crate) fn acknowledge(conn: &Connection, open: &[(String, String)]) -> R<()> {
     let err = |e: rusqlite::Error| format!("room storage error: {e}");
     conn.execute(ACK_DDL, []).map_err(err)?;
     for (key, _) in open {

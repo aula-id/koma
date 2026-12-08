@@ -13,6 +13,7 @@ pub mod browse;
 pub mod clerk;
 pub mod cli;
 pub mod daemon;
+pub mod git;
 pub mod lane;
 pub mod ledger;
 pub mod oracle;
@@ -22,6 +23,7 @@ pub mod shelf;
 pub mod trajectory;
 pub mod transition;
 pub mod types;
+pub mod ultra;
 pub mod wire;
 pub mod work;
 

@@ -131,6 +131,8 @@ pub struct Coordinator {
     workspace: Option<std::path::PathBuf>,
     /// Set when the checked-out branch no longer matches the target: why the card must open again.
     reask: Mutex<Option<String>>,
+    /// Where the swarm's git runs (ultracode). `None` for a policy with no daemon git.
+    git_env: Option<crate::room::git::GitEnv>,
 }
 
 impl Coordinator {
@@ -146,7 +148,25 @@ impl Coordinator {
             policy: Arc::new(policy::security::SecurityPolicy),
             workspace: None,
             reask: Mutex::new(None),
+            git_env: None,
         }
+    }
+
+    /// Tell a policy that runs git where it works: the repo, the room id and the worktrees folder.
+    /// Recorded in the database so the stepper needs only the connection. Other policies ignore it.
+    pub fn with_git_env(mut self, env: Option<crate::room::git::GitEnv>) -> Self {
+        if let (Some(env), crate::room::policy::GitMode::Daemon) = (&env, self.policy.host()) {
+            let _ = self.store.with_tx(|conn| {
+                self.policy.migrate(conn)?;
+                crate::room::ultra::write_env(conn, env)
+            });
+            self.git_env = Some(env.clone());
+        }
+        self
+    }
+
+    pub fn git_env(&self) -> Option<&crate::room::git::GitEnv> {
+        self.git_env.as_ref()
     }
 
     /// The folder the lanes work in, for the branch check and the candidate list.
@@ -185,6 +205,7 @@ impl Coordinator {
             // A failure here would surface again at the first gate read, which refuses.
             let _ = self.store.with_tx(|conn| policy::checklist::migrate(conn, &slots));
         }
+        let _ = self.store.with_tx(|conn| policy.migrate(conn));
         self.policy = policy;
         self
     }
@@ -312,6 +333,33 @@ impl Coordinator {
                 }
             }
         }
+        // A swarm works in worktrees, so any branch may be the target; its tip is the plan's base.
+        if !self.policy.branch_bound() {
+            if let Some(ws) = ws.filter(|w| crate::gitx::is_repo(w)) {
+                match target.kind.as_str() {
+                    "branch" => {
+                        base_sha = crate::gitx::rev_parse(ws, &name);
+                        if base_sha.is_none() {
+                            return Err(format!("There is no branch called {name}. Pick an existing branch, or a new one from a commit."));
+                        }
+                        if !confirm_default_branch && crate::gitx::default_branch(ws).as_deref() == Some(name.as_str()) {
+                            return Err(format!("{name} is your default branch. Confirm it to use it as the target."));
+                        }
+                    }
+                    "new" => {
+                        let from = target.from.clone().unwrap_or_default();
+                        base_sha = crate::gitx::rev_parse(ws, &from);
+                        if base_sha.is_none() {
+                            return Err(format!("A new branch needs a commit to start from; '{from}' is not one."));
+                        }
+                        if crate::gitx::list_heads(ws).contains(&name) {
+                            return Err(format!("{name} already exists: pick it as an existing branch instead."));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
         self.store.with_tx(|conn| {
             if policy::target::locked_by(conn).is_some() {
@@ -385,6 +433,82 @@ impl Coordinator {
             }
         }
         None
+    }
+
+    /// What a chat lane's write is refused with when the policy keeps chat lanes read-only.
+    pub fn chat_lane_refusal(&self) -> Option<String> {
+        self.policy.chat_lanes_read_only().then(|| policy::ultracode::CHAT_REFUSAL.to_string())
+    }
+
+    /// The chief's plan (`put_plan`). It is checked and recorded in one transaction; a refusal
+    /// writes nothing, and the journal row for the integration branch exists only on success.
+    pub fn put_plan(&self, args: &Value) -> ToolOutcome {
+        let registry = self.registry.current();
+        let run = |dry: bool| {
+            self.store.with_tx(|conn| {
+                self.policy.put_plan(&policy::PlanCtx { conn, shelf: &self.shelf, registry: &registry, workspace: self.workspace.as_deref(), args, dry })
+            })
+        };
+        // Check without writing, put the plan record (a stale revision fails the call whole), then
+        // record the rows and the journal intent in one transaction.
+        let result = run(true).and_then(|(record, _)| {
+            self.shelf.call("put_plan", &record).map_err(|e| e.0)?;
+            run(false)
+        });
+        match result {
+            Ok((value, effects)) => ToolOutcome { value, effects },
+            Err(error) => ToolOutcome { value: json!({ "error": error }), effects: Vec::new() },
+        }
+    }
+
+    /// The check before a lane's shelf write lands. `Some` is the refusal the lane reads.
+    pub fn pre_publish(&self, avatar: &str, assignment_id: &str, tool: &str, args: &Value) -> Option<String> {
+        self.store
+            .with_tx(|conn| {
+                let Some(work) = store::active_work(conn)? else { return Ok(None) };
+                Ok(self.policy.pre_publish(conn, &work, avatar, assignment_id, tool, args).err())
+            })
+            .unwrap_or(None)
+    }
+
+    /// A daemon git op finished. Settles the journal and moves its task on.
+    pub fn git_done(&self, op_id: &str, result: &Result<Value, String>) -> Vec<Effect> {
+        let registry = self.registry.current();
+        let effects = self.store.with_tx(|conn| self.policy.git_done(conn, &self.shelf, &registry, op_id, result)).unwrap_or_default();
+        if self.git_env.is_some() {
+            crate::room::ultra::flush_outbox(&self.store, &self.shelf);
+        }
+        effects
+    }
+
+    /// Settle the journal after a crash. Runs before the first reconcile.
+    pub fn recover(&self) -> Vec<Effect> {
+        let registry = self.registry.current();
+        self.store.with_tx(|conn| self.policy.recover(conn, &self.shelf, &registry)).unwrap_or_default()
+    }
+
+    /// Where an avatar's tools are rooted now. Read on every tool call.
+    pub fn lane_root(&self, avatar: &str) -> crate::room::ultra::LaneRoot {
+        if self.git_env.is_none() {
+            return crate::room::ultra::LaneRoot::Primary;
+        }
+        let registry = self.registry.current();
+        self.store
+            .with_tx(|conn| Ok(self.policy.lane_root(conn, &registry, avatar)))
+            .unwrap_or(crate::room::ultra::LaneRoot::Denied)
+    }
+
+    /// Mark a journal row failed when its Effect was dropped before it ran (the hard check).
+    pub fn fail_git_op(&self, op_id: &str, why: &str) {
+        let _ = self.store.with_tx(|conn| {
+            use crate::room::git::{journal, GitKind};
+            journal::settle(conn, op_id, journal::FAILED, why)?;
+            // A lane that was being prepared goes back to the queue; nothing was started for it.
+            if let Some(row) = journal::get(conn, op_id)?.filter(|r| r.op.kind == GitKind::PrepareLane) {
+                crate::room::ultra::store::release(conn, row.op.arg("task"))?;
+            }
+            Ok(())
+        });
     }
 
     /// Cancel a queued assignment whose start was refused by the checklist.

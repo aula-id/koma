@@ -1,0 +1,7 @@
+id = "code-tester"
+display = "Code tester"
+# put_test_report arrives with the test gate (M12).
+shelf_allow = ["get", "list"]
+
+[chat]
+[work]

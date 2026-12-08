@@ -1,0 +1,42 @@
+# Who is in the room. Every alias is explicit and unique: the fallback (the
+# first two letters of the id) would make every coder "CO".
+
+[[avatar]]
+id = "chief"
+role = "chief"
+alias = "CF"
+
+[[avatar]]
+id = "clerk"
+role = "clerk"
+alias = "CK"
+
+[[avatar]]
+id = "coder-alice"
+role = "coder"
+alias = "AL"
+display = "Alice"
+
+[[avatar]]
+id = "coder-bob"
+role = "coder"
+alias = "BO"
+display = "Bob"
+
+[[avatar]]
+id = "coder-charlie"
+role = "coder"
+alias = "CH"
+display = "Charlie"
+
+[[avatar]]
+id = "code-tester"
+role = "code-tester"
+alias = "TS"
+display = "Tester"
+
+[[avatar]]
+id = "code-reviewer"
+role = "code-reviewer"
+alias = "RV"
+display = "Reviewer"

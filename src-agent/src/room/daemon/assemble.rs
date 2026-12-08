@@ -58,7 +58,7 @@ impl RoomSession {
         let registry = Arc::new(RegistryHandle::with_layers(template, overlay_dir_for(session_dir))?);
         let policy = crate::room::policy::resolve(&registry.current().preset.workflow)?;
         let coordinator = Arc::new(
-            Coordinator::new(store, Arc::clone(&shelf), Arc::clone(&registry)).with_policy(policy).with_workspace(config.workspace.clone()),
+            Coordinator::new(store, Arc::clone(&shelf), Arc::clone(&registry)).with_policy(policy).with_workspace(config.workspace.clone()).with_git_env(config.git.clone()),
         );
         let room = spawn_room_in(
             coordinator,
