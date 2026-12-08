@@ -67,6 +67,16 @@ pub enum RoomClient {
     GetChecklist,
     /// `/target`: open the target card.
     AskTarget,
+    /// `/budget`: ask for the panel's data. Answered by [`RoomServer::Budget`].
+    GetBudget,
+    /// A cell edit of the `/budget` panel: a dry run, answered by [`RoomServer::DraftCheck`]. Writes nothing.
+    BudgetDraft { edits: Vec<crate::room::ultra::budget::BudgetEdit> },
+    /// `s` in the `/budget` panel: ask what saving these edits for every project would change.
+    /// Answered by [`RoomServer::Proposal`]; nothing is written until [`RoomClient::Decide`].
+    ProposeBudget { edits: Vec<crate::room::ultra::budget::BudgetEdit> },
+    /// `/budget +5`: ask to raise this goal's all-of limits. Answered by a [`RoomServer::Proposal`]
+    /// (`what: "goal_budget"`) that only [`RoomClient::Decide`] applies. Never a global write.
+    GoalBudget { delta: f64 },
 }
 
 /// One attachment of an [`RoomClient::SdkUser`] message.
@@ -85,7 +95,7 @@ pub enum SdkAttachment {
 pub const SDK_FEATURES: &[&str] = &["sdk_user", "sdk_reload"];
 
 /// What an ultra room adds to [`SDK_FEATURES`] in its hello: capability flags, not methods.
-pub const ULTRA_FEATURES: &[&str] = &["presets", "proposals"];
+pub const ULTRA_FEATURES: &[&str] = &["presets", "proposals", "budget"];
 
 /// A model registered in the coding agent.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -193,6 +203,9 @@ pub enum RoomServer {
         events: Vec<EventInfo>,
         #[serde(default)]
         now_ms: u64,
+        /// What the goal has cost and the all-of limits in force. Absent while there is nothing to show.
+        #[serde(default, skip_serializing_if = "crate::room::actor::SpendInfo::is_idle")]
+        spend: crate::room::actor::SpendInfo,
     },
     /// The answer to [`RoomClient::Models`], and to every `SetModel`.
     Models { choices: Vec<ModelChoice>, lanes: Vec<LaneRow> },
@@ -215,6 +228,10 @@ pub enum RoomServer {
     },
     /// A proposal is over: `saved`, `discarded`, `conflict`, `expired`, `stale` or `failed`.
     ProposalClosed { id: String, outcome: String },
+    /// The `/budget` panel's data: limits, spend, concurrency (windowed like `Hello.lineup`).
+    Budget(crate::room::actor::BudgetView),
+    /// The answer to [`RoomClient::BudgetDraft`]: whether the edits would be accepted, and what is wrong.
+    DraftCheck { ok: bool, errors: Vec<crate::room::ultra::budget::FieldError> },
     /// Opens the target-branch card.
     TargetAsk {
         reason: String,
@@ -393,6 +410,17 @@ impl RoomServer {
                 repo: a.repo,
                 detached: a.detached,
             },
+            RoomEvent::Budget(view) => RoomServer::Budget(view),
+            RoomEvent::GoalAsk { id, title, body, base_revision } => RoomServer::Proposal {
+                id,
+                what: "goal_budget".into(),
+                title,
+                body,
+                draft: serde_json::Value::Null,
+                warnings: Vec::new(),
+                base_revision,
+            },
+            RoomEvent::GoalClosed { id, outcome } => RoomServer::ProposalClosed { id, outcome },
             RoomEvent::Closed => RoomServer::Closed,
         }
     }
@@ -411,6 +439,7 @@ impl RoomServer {
             lanes: status.lanes,
             events: status.events,
             now_ms: status.now_ms,
+            spend: status.spend,
         }
     }
 }

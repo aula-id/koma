@@ -20,9 +20,11 @@ export function helperItems(rows: LaneInfo[]): Helper[] {
   for (const [avatar, lanes] of byAvatar) {
     const pick = (phase: string) => lanes.find((l) => l.phase === phase)
     const running = pick("running")
+    const waiting = pick("waiting")
     const stuck = pick("paused") ?? pick("failed")
     const name = (running ?? stuck ?? lanes[0]!).display || avatar
     if (running) out.push({ avatar, name, glyph: "●", spinning: true, tone: "info", text: running.task || running.last_tool || "working" })
+    else if (waiting) out.push({ avatar, name: waiting.display || avatar, glyph: "◷", spinning: false, tone: "warn", text: `waiting: ${waiting.waiting || "a slot"}` })
     else if (stuck) out.push({ avatar, name, glyph: stuck.phase === "failed" ? "✕" : "‖", spinning: false, tone: stuck.phase === "failed" ? "error" : "warn", text: stuck.phase === "failed" ? stuck.error || "failed" : "paused" })
   }
   return out
@@ -61,13 +63,14 @@ export function HelperStrip({ items, tick, theme, room }: { items: Helper[]; tic
 }
 
 /** The body of the chat layout: the transcript, then the strips. The transcript is the room's own, passed in. */
-export function ChatBody({ transcript, helpers, tick, strip, theme }: { transcript: ReactNode; helpers: Helper[]; tick: number; strip: string | null; theme: Theme }) {
+export function ChatBody({ transcript, helpers, tick, strip, theme, banner = null }: { transcript: ReactNode; helpers: Helper[]; tick: number; strip: string | null; theme: Theme; banner?: { tone: "soft" | "hard"; text: string } | null }) {
   const { width } = useTerminalDimensions()
   return (
     <box flexDirection="column" flexGrow={1} flexBasis={0} minHeight={0} overflow="hidden">
       <box flexDirection="column" flexGrow={1} flexBasis={0} minHeight={0} overflow="hidden">{transcript}</box>
       <HelperStrip items={helpers} tick={tick} theme={theme} room={width - 4 - 2} />
       {strip ? <box height={1} flexShrink={0} paddingLeft={1}><text fg={theme.error} wrapMode="none">{clip(strip, Math.max(1, width - 6))}</text></box> : null}
+      {banner ? <box height={1} flexShrink={0} paddingLeft={1}><text fg={banner.tone === "hard" ? theme.error : theme.warn} wrapMode="none">{clip(banner.text, Math.max(1, width - 6))}</text></box> : null}
     </box>
   )
 }

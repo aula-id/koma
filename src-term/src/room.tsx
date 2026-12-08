@@ -9,7 +9,7 @@ import { CLOSED, chosen, completion, dismissed, moved, popupView, type PopupStat
 import { syntaxStyles } from "./syntax.ts"
 import { capLines, forSide, mountedFrom, reduceLines, say, teamCount, userCount, type Item, type Line, type Screen } from "./room-turns.ts"
 import { saveScreen, savedScreen, splitLayout } from "./room-screen.ts"
-import { RoomLink, type ChecklistSlot, type EventInfo, type HelloInfo, type LaneInfo, type LaneRow, type ModelChoice, type Proposal, type RoomFrame, type TargetAsk, type TargetValue } from "./room-link.ts"
+import { RoomLink, type BudgetEdit, type BudgetView, type FieldError, type SpendInfo, type ChecklistSlot, type EventInfo, type HelloInfo, type LaneInfo, type LaneRow, type ModelChoice, type Proposal, type RoomFrame, type TargetAsk, type TargetValue } from "./room-link.ts"
 import { busySummary, clip, eventCells, laneCells, laneHeader, phaseMark, standing } from "./room-status.ts"
 import { classify } from "./room-suggest.ts"
 import { paletteWindowRows } from "./palette.ts"
@@ -17,6 +17,9 @@ import { ModelPicker } from "./room-model.tsx"
 import { BrowseScreen, type BrowseData, type OpenItem } from "./room-browse.tsx"
 import { openRoom, stopRoom } from "./paths.ts"
 import { ChatBody, ChecklistCard, ChecklistRows, TargetCard, helperItems, useSpinner } from "./room-chat.tsx"
+import { BudgetPanel } from "./room-budget.tsx"
+import { parseRaise, spendLabel, spendRows } from "./room-budget.ts"
+import { SavePrompt } from "./room-save.tsx"
 import { headerTarget, targetStrip } from "./room-checklist.ts"
 import { vocabFor } from "./room-vocab.ts"
 import { prettyText, toolDigest } from "./room-pretty.ts"
@@ -65,6 +68,9 @@ export function RoomScreen({
   const [hello, setHello] = useState<HelloInfo | null>(null)
   const [checklist, setChecklist] = useState<ChecklistSlot[]>([])
   const [ask, setAsk] = useState<TargetAsk | null>(null)
+  const [budget, setBudget] = useState<BudgetView | null>(null)
+  const [budgetCheck, setBudgetCheck] = useState<{ ok: boolean; errors: FieldError[] } | null>(null)
+  const [spend, setSpend] = useState<SpendInfo | null>(null)
   const setScreen = (next: Screen) => { setScreenNow(next); saveScreen(next, hello?.preset) }
   const [phase, setPhase] = useState("starting the secure daemon")
   // The loading screen covers the wait on both sides: until the room answers, and from the
@@ -86,6 +92,9 @@ export function RoomScreen({
       (frame) => {
         if (dead) return
         if (frame.type === "hello") setUltra(frame.kind === "ultra")
+        if (frame.type === "budget") { setBudget(frame.view); return }
+        if (frame.type === "draft_check") { setBudgetCheck({ ok: frame.ok, errors: frame.errors }); return }
+        if (frame.type === "status") setSpend(frame.spend ?? null)
         if (frame.type === "proposal") { setProposal(frame); return }
         if (frame.type === "proposal_closed") { setProposal(null); setNotice(closedNotice(frame.outcome)); return }
         if (frame.type === "hello" && frame.layout) {
@@ -200,6 +209,13 @@ export function RoomScreen({
       proposal={proposal}
       onPropose={(avatar, lane, choice) => { setNotice(""); link.current?.proposeModel(avatar, lane, choice) }}
       onDecide={(yes) => { if (proposal) link.current?.decide(proposal.id, yes, proposal.base_revision) }}
+      budget={budget}
+      budgetCheck={budgetCheck}
+      spend={spend}
+      onOpenBudget={() => { setBudgetCheck(null); link.current?.getBudget() }}
+      onBudgetDraft={(edits) => { if (edits.length) link.current?.budgetDraft(edits); else setBudgetCheck(null) }}
+      onProposeBudget={(edits) => { setNotice(""); link.current?.proposeBudget(edits) }}
+      onGoalBudget={(delta) => { setNotice(""); link.current?.goalBudget(delta) }}
     />
   )
 }
@@ -212,7 +228,7 @@ export type Roster = { table: LaneInfo[]; events: EventInfo[]; nowMs: number }
 export type Panes = { lanes: string; swim: string; shelf: string; map: string } & Partial<Roster>
 
 /** The room, drawn from plain data. The screen above owns the link; this owns the layout. */
-export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScreen = () => {}, panes, counts, phase, draft, onDraft, onSend, models = { choices: [], lanes: [] }, notice = "", flash = "", inserted = null, onPaste = () => {}, onPasteImage = () => {}, onInterrupt = () => {}, onStop = () => {}, browse = null, item = null, onBrowse = () => {}, onOpenItem = () => {}, onOpenModels = () => {}, onSetModel = () => {}, hello = null, checklist = [], ask = null, onAskTarget = () => {}, onGetChecklist = () => {}, onTarget = () => {}, ultra = false, proposal = null, onPropose = () => {}, onDecide = () => {} }: {
+export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScreen = () => {}, panes, counts, phase, draft, onDraft, onSend, models = { choices: [], lanes: [] }, notice = "", flash = "", inserted = null, onPaste = () => {}, onPasteImage = () => {}, onInterrupt = () => {}, onStop = () => {}, browse = null, item = null, onBrowse = () => {}, onOpenItem = () => {}, onOpenModels = () => {}, onSetModel = () => {}, hello = null, checklist = [], ask = null, onAskTarget = () => {}, onGetChecklist = () => {}, onTarget = () => {}, ultra = false, proposal = null, onPropose = () => {}, onDecide = () => {}, budget = null, budgetCheck = null, spend = null, onOpenBudget = () => {}, onBudgetDraft = () => {}, onProposeBudget = () => {}, onGoalBudget = () => {} }: {
   theme: Theme
   syntaxStyle?: SyntaxStyle
   lines: Line[]
@@ -259,8 +275,21 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   proposal?: Proposal | null
   onPropose?: (avatar: string, lane: string, choice: string) => void
   onDecide?: (yes: boolean) => void
+  /** `/budget` (ultra rooms): the panel's data, the dry run of its edits, and the goal's spend with its limits. */
+  budget?: BudgetView | null
+  budgetCheck?: { ok: boolean; errors: FieldError[] } | null
+  spend?: SpendInfo | null
+  onOpenBudget?: () => void
+  onBudgetDraft?: (edits: BudgetEdit[]) => void
+  onProposeBudget?: (edits: BudgetEdit[]) => void
+  onGoalBudget?: (delta: number) => void
 }) {
-  const vocab = useMemo(() => vocabFor(hello), [hello])
+  const baseVocab = useMemo(() => vocabFor(hello), [hello])
+  // `/budget` exists in every ultra preset, whatever its layout. The shipping /security room never offers it.
+  const budgetOn = ultra && Boolean(hello?.commands?.includes("budget"))
+  const vocab = useMemo(() => budgetOn && !baseVocab.roster.commands.some((c) => c.label === "/budget")
+    ? { ...baseVocab, roster: { ...baseVocab.roster, commands: [...baseVocab.roster.commands, BUDGET_ROW] } }
+    : baseVocab, [baseVocab, budgetOn])
   const chat = vocab.layout === "chat"
   const renderer = useRenderer()
   const { width, height } = useTerminalDimensions()
@@ -369,6 +398,20 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
       return
     }
     const word = text.trim().toLowerCase()
+    const asked = /^\/budget(?:\s+(.*))?$/i.exec(text.trim())
+    if (budgetOn && asked) {
+      const arg = (asked[1] ?? "").trim()
+      if (!arg) {
+        onOpenBudget()
+        setFull("budget")
+      } else {
+        const raise = parseRaise(arg)
+        if (raise === null) { setHint("/budget opens the limits; /budget +5 raises this goal's limit by $5"); return }
+        onGoalBudget(raise)
+      }
+      onDraft("")
+      return
+    }
     if (chat && word === "/target") {
       onAskTarget()
       onDraft("")
@@ -396,7 +439,17 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
     run(draft)
   }
 
+  // Spend is always visible in an ultra room, with or without a limit (§3.11).
+  const headSpend = ultra ? spendLabel(spend) : ""
+  const banner = ultra ? spend?.banner ?? null : null
+  const spendInk = banner?.tone === "hard" ? theme.error : banner?.tone === "soft" ? theme.warn : theme.dim
+  const withSpend = (status: { text: string; color: string }) => headSpend ? { text: [status.text, headSpend].filter(Boolean).join(" · "), color: banner ? spendInk : status.color } : status
   const view = full
+  if (view === "budget") {
+    return <BudgetPanel theme={theme} view={budget} check={budgetCheck} proposal={proposal} onDraft={onBudgetDraft} onSave={onProposeBudget} onDecide={onDecide} onBack={() => setFull(null)} />
+  }
+  // `/budget +5` asks outside the panel: the same No-default prompt, over the room.
+  if (proposal && proposal.what === "goal_budget") return <SavePrompt theme={theme} proposal={proposal} onAnswer={onDecide} />
   if (view === "model") {
     return <ModelPicker theme={theme} choices={models.choices} lanes={models.lanes} notice={notice} onSet={onSetModel} onBack={() => setFull(null)} ultra={ultra} proposal={proposal} onPropose={onPropose} onDecide={onDecide} />
   }
@@ -407,7 +460,14 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
     return <ChecklistCard slots={checklist} preset={vocab.preset} theme={theme} onTarget={() => { setFull(null); onAskTarget() }} onBack={() => setFull(null)} />
   }
   if (view) {
-    return <FullScreenView view={view} theme={theme} panes={panes} counts={counts} phase={phase} head={vocab.head} ink={vocab.ink} top={chat ? <ChecklistRows slots={checklist} theme={theme} /> : undefined} onBack={() => setFull(null)} />
+    const lines = ultra ? spendRows(spend) : []
+    const top = chat || lines.length ? (
+      <box flexDirection="column" flexShrink={0}>
+        {chat ? <ChecklistRows slots={checklist} theme={theme} /> : null}
+        {lines.map((line, i) => <text key={i} fg={i === 0 ? theme.fg : theme.dim} wrapMode="none">{line}</text>)}
+      </box>
+    ) : undefined
+    return <FullScreenView view={view} theme={theme} panes={panes} counts={counts} phase={phase} head={vocab.head} ink={vocab.ink} top={top} onBack={() => setFull(null)} />
   }
   // The casual one-confirm card replaces the room while it is open, like the model picker.
   if (chat && ask) return <TargetCard ask={ask} theme={theme} onPick={onTarget} />
@@ -430,6 +490,7 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
             helpers={helpers}
             tick={tick}
             strip={targetStrip(checklist)}
+            banner={banner}
             transcript={<Transcript lines={lines} theme={theme} syntaxStyle={ownStyle} reduced={pressure.reduced} empty={vocab.empty} scrollers={scrollers.current} ink={vocab.ink} />}
           />
         ) : (
@@ -468,8 +529,8 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
             <Ram tone={ramTone(pressure)} theme={theme} />
           </box>
         }
-        hint={hint ? { text: hint, color: theme.warn } : flash ? { text: flash, color: theme.warn } : null}
-        status={escNotice ? { text: "Esc again clears the draft", color: theme.warn } : ready ? (chat ? chatStatus(checklist, theme) : { text: `${tally(counts, width - 4 >= 70)}${mark}`, color: theme.success }) : { text: phase, color: phase === "the room closed" ? theme.warn : theme.dim }}
+        hint={hint ? { text: hint, color: theme.warn } : flash ? { text: flash, color: theme.warn } : banner && !chat ? { text: banner.text, color: spendInk } : null}
+        status={escNotice ? { text: "Esc again clears the draft", color: theme.warn } : ready ? withSpend(chat ? chatStatus(checklist, theme) : { text: `${tally(counts, width - 4 >= 70)}${mark}`, color: theme.success }) : { text: phase, color: phase === "the room closed" ? theme.warn : theme.dim }}
         popupOpen={options.open}
         popup={options.open ? (
           <SuggestPopup
@@ -534,7 +595,9 @@ export function standingsFit(widths: number[], room: number): number {
   return count
 }
 
-export type FullView = "status" | "shelf" | "trajectory" | "report" | "model" | "checklist"
+export type FullView = "status" | "shelf" | "trajectory" | "report" | "model" | "checklist" | "budget"
+/** The `/budget` suggestion for a layout whose manifest vocabulary does not carry it (the security layout in an ultra room). */
+const BUDGET_ROW = { label: "/budget", detail: "spend limits per lane and for all of /ultra; /budget +5 raises this goal's", insert: "/budget" }
 const FULL_COMMANDS: Record<string, FullView> = { "/status": "status", "/shelf": "shelf", "/trajectory": "trajectory", "/report": "report", "/model": "model" }
 
 const PANELS = ["Lanes", "Goals and gates", "Activity"] as const

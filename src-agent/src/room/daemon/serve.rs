@@ -222,6 +222,7 @@ async fn handle_conn(
     let replayed = replayed_rx.await.unwrap_or(0);
     let hello = if book.is_ultra() {
         RoomServer::hello_ultra(replayed, crate::model::store::build_fingerprint())
+            .with_preset(crate::room::hello::hello_preset(&book.registry_snapshot()))
     } else {
         RoomServer::hello(replayed, crate::model::store::build_fingerprint(), book.template_revision())
             .with_preset(crate::room::hello::hello_preset(&book.registry_snapshot()))
@@ -298,16 +299,51 @@ async fn handle_conn(
                         };
                         write_json(&mut write, &frame).await?;
                     }
+                    RoomClient::GetBudget => {
+                        if book.is_ultra() {
+                            let _ = to_actor.send(ActorMsg::GetBudget);
+                        } else {
+                            write_json(&mut write, &RoomServer::Notice { text: "This room has no /budget.".into() }).await?;
+                        }
+                    }
+                    RoomClient::BudgetDraft { edits } => {
+                        write_json(&mut write, &book.budget_draft(&edits)).await?;
+                    }
+                    RoomClient::ProposeBudget { edits } => {
+                        let frame = match book.propose_budget(edits) {
+                            Ok(proposal) => proposal,
+                            Err(text) => RoomServer::Notice { text },
+                        };
+                        write_json(&mut write, &frame).await?;
+                    }
+                    RoomClient::GoalBudget { delta } => {
+                        if book.is_ultra() {
+                            let _ = to_actor.send(ActorMsg::GoalBudget { delta });
+                        } else {
+                            write_json(&mut write, &RoomServer::Notice { text: "This room has no /budget.".into() }).await?;
+                        }
+                    }
+                    RoomClient::Decide { id, yes, base_revision } if id.starts_with("gb-") => {
+                        // This goal's own raise lives in the room, not in the store.
+                        let _ = to_actor.send(ActorMsg::DecideGoal { id, yes, base_revision });
+                    }
                     RoomClient::Decide { id, yes, base_revision } => {
                         // A commit can wait on another process's lock and fsyncs: off the async workers.
                         let blocking = Arc::clone(&book);
                         let frames = tokio::task::spawn_blocking(move || blocking.decide(&id, yes, &base_revision))
                             .await
                             .unwrap_or_else(|_| vec![RoomServer::Notice { text: "Couldn't save. Nothing changed.".into() }]);
+                        let saved = frames.iter().any(|f| matches!(f, RoomServer::ProposalClosed { outcome, .. } if outcome == "saved"));
                         for frame in frames {
                             write_json(&mut write, &frame).await?;
                         }
                         write_json(&mut write, &models_frame(&book)).await?;
+                        // A saved budget takes effect at the next admission: this room does not wait for the poll.
+                        if saved {
+                            if let Some(applied) = book.budget_apply() {
+                                let _ = to_actor.send(ActorMsg::ApplyBudget(applied));
+                            }
+                        }
                     }
                     RoomClient::Quit => {
                         let _ = write_json(&mut write, &RoomServer::Closed).await;
@@ -402,6 +438,7 @@ mod tests {
             lanes: Vec::new(),
             events: Vec::new(),
             now_ms: 0,
+            spend: Default::default(),
         }
     }
 

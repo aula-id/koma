@@ -86,6 +86,12 @@ impl RoomSession {
         builtins: Arc<dyn BuiltinHost>,
         config: RoomConfig,
     ) -> Result<Self, String> {
+        // An ultra room reads `budget.toml` before its first admission, then follows it on the ticker.
+        let budget_store = registry.user_source().map(|user| user.store().clone());
+        let mut config = config;
+        if let Some(read) = budget_store.as_ref().and_then(|store| store.read_budget().ok()) {
+            config.budget = Some(crate::room::actor::BudgetApply { file: read.file, revision: read.revision });
+        }
         let db = super::super::room_db_path(session_dir);
         let shelf = Arc::new(Shelf::open(&db).map_err(|e| e.0)?);
         let store = WorkStore::open(&db)?;
@@ -105,6 +111,7 @@ impl RoomSession {
 
         let to_actor = room.to_actor.clone();
         let polled = Arc::clone(&registry);
+        let mut budget_stamp = budget_store.as_ref().map(|store| store.budget_stamp());
         let ticker = tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_millis(TICK_MS));
             interval.tick().await; // the first tick fires immediately; skip it
@@ -112,6 +119,17 @@ impl RoomSession {
                 interval.tick().await;
                 // An ultra room picks up what another room saved (a stat of two files, nothing else).
                 polled.poll_user_layer();
+                // Another room's save of budget.toml (a stat of one file; sha256 only when it moved).
+                if let Some(store) = &budget_store {
+                    let stamp = Some(store.budget_stamp());
+                    if stamp != budget_stamp {
+                        budget_stamp = stamp;
+                        // A file that cannot be used leaves the last good limits in force.
+                        if let Ok(read) = store.read_budget() {
+                            let _ = to_actor.send(super::super::actor::ActorMsg::ApplyBudget(crate::room::actor::BudgetApply { file: read.file, revision: read.revision }));
+                        }
+                    }
+                }
                 if to_actor.send(super::super::actor::ActorMsg::Tick).is_err() {
                     break; // the actor is gone
                 }

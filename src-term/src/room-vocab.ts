@@ -67,6 +67,7 @@ export function peopleFrom(lineup: LineupMember[]): Suggestion[] {
 const COMMAND_COPY: Record<string, { detail: string; screen: boolean }> = {
   model: { detail: "choose the model each minion runs", screen: true },
   status: { detail: "the checklist and every lane at a glance", screen: true },
+  budget: { detail: "spend limits per lane and for all of /ultra; /budget +5 raises this goal's", screen: false },
   target: { detail: "pick the branch the finished work lands on", screen: true },
   checklist: { detail: "what must be set before code work starts", screen: true },
   stop: { detail: "stop a minion, or everything: /stop coder, /stop all", screen: false },

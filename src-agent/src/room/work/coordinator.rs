@@ -536,6 +536,33 @@ impl Coordinator {
         });
     }
 
+    /// A lane stopped at its spend limit: close its unfinished assignment as failed (a cancelled
+    /// one would cancel the whole goal) and, for an ultracode code run, hand the task back to the
+    /// queue with its branch and worktree kept. Returns the task id when one went back.
+    pub fn requeue_for_budget(&self, assignment_id: &str, why: &str) -> Option<String> {
+        let found = self.active_work().and_then(|w| w.assignments.into_iter().find(|a| a.id == assignment_id));
+        self.store
+            .with_tx(|conn| {
+                let Some(a) = found else { return Ok(None) };
+                // A lane that already submitted its result has nothing to hand back.
+                if !a.status.is_pending() || a.status == crate::room::types::AssignmentStatus::Submitted || a.result.is_some() {
+                    return Ok(None);
+                }
+                store::set_assignment_status(conn, assignment_id, crate::room::types::AssignmentStatus::Failed)?;
+                let _ = why;
+                match crate::room::ultra::task_of_key(&a.dispatch_key) {
+                    Some(("code", task)) => {
+                        let task = task.to_string();
+                        crate::room::ultra::store::release(conn, &task)?;
+                        Ok(Some(task))
+                    }
+                    _ => Ok(None),
+                }
+            })
+            .ok()
+            .flatten()
+    }
+
     /// Cancel a queued assignment whose start was refused by the checklist.
     pub fn cancel_for_checklist(&self, assignment_id: &str, text: &str) {
         let _ = self.store.with_tx(|conn| store::cancel_assignment(conn, assignment_id, text));

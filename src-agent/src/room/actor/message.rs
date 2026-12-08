@@ -47,6 +47,14 @@ pub enum ActorMsg {
     SetAdmission(crate::room::actor::AdmissionLimits),
     /// Change the spend limits (empty means none).
     SetBudget(crate::room::actor::BudgetLimits),
+    /// `budget.toml` changed on disk (or was read at start): take it into force.
+    ApplyBudget(crate::room::actor::BudgetApply),
+    /// A client opened `/budget`: send the panel's data.
+    GetBudget,
+    /// `/budget +usd`: ask to raise this goal's all-of limits. Applied only by [`ActorMsg::DecideGoal`].
+    GoalBudget { delta: f64 },
+    /// The user's answer to a [`RoomEvent::GoalAsk`].
+    DecideGoal { id: String, yes: bool, base_revision: String },
     /// A proof check finished in the background.
     Oracle { claim_key: String, revision: u64, report: crate::room::oracle::Report },
     /// The user's answer to the target card (a user frame, never a model tool).
@@ -89,6 +97,12 @@ pub enum RoomEvent {
     Checklist(Vec<crate::room::policy::target::SlotView>),
     /// Open the target-branch card.
     TargetAsk(crate::room::policy::target::Ask),
+    /// The `/budget` panel's data (sent on request and after a change).
+    Budget(crate::room::actor::BudgetView),
+    /// `/budget +usd` waiting for its yes or no (No is the default).
+    GoalAsk { id: String, title: String, body: String, base_revision: String },
+    /// The raise is over: `saved`, `discarded`, `expired`, `stale` or `failed`.
+    GoalClosed { id: String, outcome: String },
     /// The room is closing.
     Closed,
 }
@@ -137,6 +151,9 @@ pub struct LaneInfo {
     /// Some calls had no price, so `spend_usd` undercounts ("spend unknown").
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub spend_unknown: bool,
+    /// `soft` or `hard` when this lane's own spend limit is reached; empty otherwise.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub spend_limit: String,
 }
 
 fn is_zero_f64(v: &f64) -> bool {
@@ -161,6 +178,21 @@ pub struct PhaseSpend {
 pub struct SpendInfo {
     pub total: PhaseSpend,
     pub by_phase: std::collections::BTreeMap<String, PhaseSpend>,
+    /// The all-of-/ultra limits in force for this goal (the file's, plus this goal's raise).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soft: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hard: Option<f64>,
+    /// The line the status bar shows while a limit is reached.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub banner: Option<crate::room::actor::Banner>,
+}
+
+impl SpendInfo {
+    /// Nothing to show: no spend yet and no limit.
+    pub fn is_idle(&self) -> bool {
+        self.total == PhaseSpend::default() && self.by_phase.is_empty() && self.soft.is_none() && self.hard.is_none() && self.banner.is_none()
+    }
 }
 
 /// One thing that happened, for the timeline.

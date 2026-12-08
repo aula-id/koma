@@ -14,7 +14,9 @@ export type RoomFrame =
   | { type: "lane"; avatar: string; text: string }
   | { type: "visible"; author: string; text: string; audience?: Audience }
   | { type: "part"; author: string; lane: string; part: LanePart; audience?: Audience }
-  | { type: "status"; digest: string; timeline: string; shelf: string; trajectory: string; open: number; verified: number; returned: number; reports: number; lanes: LaneInfo[]; events: EventInfo[]; now_ms: number }
+  | { type: "status"; digest: string; timeline: string; shelf: string; trajectory: string; open: number; verified: number; returned: number; reports: number; lanes: LaneInfo[]; events: EventInfo[]; now_ms: number; spend?: SpendInfo }
+  | { type: "budget"; view: BudgetView }
+  | { type: "draft_check"; ok: boolean; errors: FieldError[] }
   | { type: "models"; choices: ModelChoice[]; lanes: LaneRow[] }
   | { type: "notice"; text: string }
   | ({ type: "proposal" } & Proposal)
@@ -79,7 +81,41 @@ export type LaneInfo = {
   steps: number
   last_tool: string
   error: string
+  /** Why a queued lane has not started: `live lanes 5/5`, `coding lanes 3/3` or `budget`. */
+  waiting?: string
+  spend_usd?: number
+  spend_tokens?: number
+  /** Some calls had no price: show "spend unknown", not `$0.00`. */
+  spend_unknown?: boolean
+  /** `soft` (amber) or `hard` (red) when this lane's own limit is reached. */
+  spend_limit?: string
 }
+/** What the goal has cost: the total, per phase, and the all-of-/ultra limits in force with the line the bar shows when one is reached. */
+export type PhaseSpend = { usd: number; tokens: number; unpriced_calls: number }
+export type Banner = { tone: "soft" | "hard"; text: string }
+export type SpendInfo = { total: PhaseSpend; by_phase: Record<string, PhaseSpend>; soft?: number; hard?: number; banner?: Banner }
+
+/** One lane row of the `/budget` panel. The daemon windows these like `hello.lineup`; `lanes_total` counts all. */
+export type BudgetLaneRow = { avatar: string; display: string; origin: string; soft?: number; hard?: number; spent: number; tokens: number; spend_unknown: boolean; no_hard: boolean }
+export type BudgetView = {
+  preset: string
+  preset_display: string
+  all: { soft?: number; hard?: number; spent: number; unpriced: boolean }
+  lanes: BudgetLaneRow[]
+  lanes_total: number
+  concurrency: { live: number; parallel_code?: number; default_live: number; default_parallel_code?: number; ceiling: number }
+  goal_extra: number
+  revision: string
+  banner?: Banner
+}
+/** One cell edit; a `null` value clears the cell (no limit, or the preset default). */
+export type BudgetEdit =
+  | { kind: "all"; field: "soft" | "hard"; value: number | null }
+  | { kind: "lane"; avatar: string; field: "soft" | "hard"; value: number | null }
+  | { kind: "live"; value: number | null }
+  | { kind: "parallel"; value: number | null }
+export type FieldError = { field: string; text: string }
+
 /** One milestone on the timeline. */
 export type EventInfo = { at_ms: number; avatar: string; marker: string; label: string }
 
@@ -116,6 +152,54 @@ function helloFrame(hello: Record<string, unknown>): RoomFrame {
     })),
     lineup_total: Number(hello.lineup_total ?? 0),
   })
+}
+
+const num = (v: unknown, fallback = 0) => typeof v === "number" && Number.isFinite(v) ? v : fallback
+const opt = (v: unknown) => typeof v === "number" && Number.isFinite(v) ? v : undefined
+
+function phaseSpendOf(v: unknown): PhaseSpend {
+  const r = v && typeof v === "object" ? v as Record<string, unknown> : {}
+  return { usd: num(r.usd), tokens: num(r.tokens), unpriced_calls: num(r.unpriced_calls) }
+}
+
+function bannerOf(v: unknown): Banner | undefined {
+  const r = v && typeof v === "object" ? v as Record<string, unknown> : null
+  return r && typeof r.text === "string" && r.text ? { tone: r.tone === "hard" ? "hard" : "soft", text: r.text } : undefined
+}
+
+function spendOf(spend: Record<string, unknown>): SpendInfo {
+  const phases = spend.by_phase && typeof spend.by_phase === "object" ? spend.by_phase as Record<string, unknown> : {}
+  return {
+    total: phaseSpendOf(spend.total),
+    by_phase: Object.fromEntries(Object.entries(phases).map(([k, v]) => [k, phaseSpendOf(v)])),
+    ...(opt(spend.soft) !== undefined ? { soft: opt(spend.soft) } : {}),
+    ...(opt(spend.hard) !== undefined ? { hard: opt(spend.hard) } : {}),
+    ...(bannerOf(spend.banner) ? { banner: bannerOf(spend.banner) } : {}),
+  }
+}
+
+/** A budget view with every field defaulted, so an older or partial frame draws an empty panel instead of failing. */
+function budgetOf(b: Record<string, unknown>): BudgetView {
+  const all = b.all && typeof b.all === "object" ? b.all as Record<string, unknown> : {}
+  const conc = b.concurrency && typeof b.concurrency === "object" ? b.concurrency as Record<string, unknown> : {}
+  const lanes = Array.isArray(b.lanes) ? b.lanes as Record<string, unknown>[] : []
+  return {
+    preset: String(b.preset ?? ""),
+    preset_display: String(b.preset_display ?? b.preset ?? ""),
+    all: { soft: opt(all.soft), hard: opt(all.hard), spent: num(all.spent), unpriced: all.unpriced === true },
+    lanes: lanes.map((l) => ({
+      avatar: String(l.avatar ?? ""), display: String(l.display ?? l.avatar ?? ""), origin: String(l.origin ?? "preset"),
+      soft: opt(l.soft), hard: opt(l.hard), spent: num(l.spent), tokens: num(l.tokens), spend_unknown: l.spend_unknown === true, no_hard: l.no_hard === true,
+    })),
+    lanes_total: num(b.lanes_total, lanes.length),
+    concurrency: {
+      live: num(conc.live, 1), parallel_code: opt(conc.parallel_code), default_live: num(conc.default_live, 1),
+      default_parallel_code: opt(conc.default_parallel_code), ceiling: num(conc.ceiling, 16),
+    },
+    goal_extra: num(b.goal_extra),
+    revision: String(b.revision ?? ""),
+    banner: bannerOf(b.banner),
+  }
 }
 
 /** One room wire value, or null when it is not a room frame. */
@@ -185,10 +269,24 @@ export function parseRoomFrame(value: unknown): RoomFrame | null {
         avatar: String(l.avatar ?? ""), display: String(l.display ?? ""), alias: String(l.alias ?? ""), role: String(l.role ?? ""), lane: String(l.lane ?? ""),
         phase: String(l.phase ?? "idle"), task: String(l.task ?? ""), started_ms: Number(l.started_ms ?? 0), last_event_ms: Number(l.last_event_ms ?? 0),
         steps: Number(l.steps ?? 0), last_tool: String(l.last_tool ?? ""), error: String(l.error ?? ""),
+        // Only what an ultra room sent, so a security room's rows stay as they were.
+        ...(typeof l.waiting === "string" && l.waiting ? { waiting: l.waiting } : {}),
+        ...(typeof l.spend_usd === "number" ? { spend_usd: l.spend_usd } : {}),
+        ...(typeof l.spend_tokens === "number" ? { spend_tokens: l.spend_tokens } : {}),
+        ...(l.spend_unknown === true ? { spend_unknown: true } : {}),
+        ...(typeof l.spend_limit === "string" && l.spend_limit ? { spend_limit: l.spend_limit } : {}),
       })),
       events: rows(status.events).map((e) => ({ at_ms: Number(e.at_ms ?? 0), avatar: String(e.avatar ?? ""), marker: String(e.marker ?? ""), label: String(e.label ?? "") })),
       now_ms: Number(status.now_ms ?? 0),
+      ...(status.spend && typeof status.spend === "object" ? { spend: spendOf(status.spend as Record<string, unknown>) } : {}),
     }
+  }
+  const budget = body("budget")
+  if (budget) return { type: "budget", view: budgetOf(budget) }
+  const draftCheck = body("draft_check")
+  if (draftCheck) {
+    const errors = Array.isArray(draftCheck.errors) ? draftCheck.errors as Record<string, unknown>[] : []
+    return { type: "draft_check", ok: draftCheck.ok === true, errors: errors.map((e) => ({ field: String(e.field ?? ""), text: String(e.text ?? "") })) }
   }
   const models = body("models")
   if (models) {
@@ -347,6 +445,26 @@ export class RoomLink {
   /** The user's answer to a `proposal`. Send `yes: true` only after an explicit confirmation whose default is No. */
   decide(id: string, yes: boolean, baseRevision: string): void {
     this.send({ decide: { id, yes, base_revision: baseRevision } })
+  }
+
+  /** `/budget`: ask for the panel's data. Answered by a `budget` frame. */
+  getBudget(): void {
+    this.send("get_budget")
+  }
+
+  /** A cell edit of the panel, as a dry run. Answered by a `draft_check` frame; nothing is written. */
+  budgetDraft(edits: BudgetEdit[]): void {
+    this.send({ budget_draft: { edits } })
+  }
+
+  /** `s` in the panel: ask what saving these edits for every project would change. Answered by a `proposal` frame. */
+  proposeBudget(edits: BudgetEdit[]): void {
+    this.send({ propose_budget: { edits } })
+  }
+
+  /** `/budget +5`: ask to raise this goal's limits. Answered by a `proposal` frame; only `decide` applies it. */
+  goalBudget(delta: number): void {
+    this.send({ goal_budget: { delta } })
   }
 
   close(): void {
