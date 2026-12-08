@@ -22,11 +22,14 @@
 //! A bare user line goes to the Chief. `@avatar` opens that specialist's chat
 //! lane. The clerk has no chat lane: it only speaks to the Chief.
 
+mod admission;
 mod message;
 mod router;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod admission_tests;
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -34,7 +37,8 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::task::{AbortHandle, JoinHandle};
 
-pub use message::{ActorMsg, EventInfo, LaneInfo, LanePart, RoomEvent, StatusSnapshot};
+pub use admission::{AdmissionLimits, AdmissionQueue, BudgetLimits, Queued, Running, SpendView, Wait};
+pub use message::{ActorMsg, EventInfo, LaneInfo, LanePart, PhaseSpend, RoomEvent, SpendInfo, StatusSnapshot};
 #[allow(unused_imports)]
 pub use router::{BuiltinHost, LaneRef, NoBuiltins, RoomToolRouter};
 
@@ -56,6 +60,8 @@ pub struct RoomConfig {
     pub audit: AuditConfig,
     /// Directories the proof check may read. Empty turns the check off.
     pub oracle_roots: Vec<std::path::PathBuf>,
+    /// How many work lanes run at once. `None` reads the preset's `[limits]`.
+    pub admission: Option<AdmissionLimits>,
 }
 
 impl Default for RoomConfig {
@@ -65,6 +71,7 @@ impl Default for RoomConfig {
             work_max_steps: 60,
             audit: AuditConfig::default(),
             oracle_roots: Vec::new(),
+            admission: None,
         }
     }
 }
@@ -85,6 +92,10 @@ struct LaneHandle {
     last_event_ms: u64,
     steps: usize,
     last_tool: Option<String>,
+    /// Counts against `parallel_code` (its kind writes code).
+    code: bool,
+    /// What its spend is filed under: the assignment kind, `chat` or `clerk`.
+    phase: String,
 }
 
 /// Chat and work for one avatar are different lanes. The map key keeps them
@@ -170,6 +181,7 @@ pub fn spawn_room_in(
     let (to_actor, rx) = unbounded_channel();
     let (out, events) = unbounded_channel();
     let clerk = Clerk::with_policy(coordinator.policy());
+    let limits = config.admission.unwrap_or_else(|| AdmissionLimits::from_preset(&registry.current().preset)).clamped();
     let actor = RoomActor {
         coordinator,
         shelf,
@@ -184,6 +196,9 @@ pub fn spawn_room_in(
         timeline: Timeline::new(),
         lanes: BTreeMap::new(),
         assignment_lane: BTreeMap::new(),
+        admission: AdmissionQueue::new(),
+        limits,
+        budget: BudgetLimits::default(),
         chief_busy: false,
         chief_user_turn: false,
         resuming: false,
@@ -221,7 +236,13 @@ struct RoomActor {
     digest: Digest,
     timeline: Timeline,
     lanes: BTreeMap<Slot, LaneHandle>,
+    /// Lanes that started, by assignment. A queued assignment is not here: it is
+    /// inserted only when the lane is admitted.
     assignment_lane: BTreeMap<String, String>,
+    /// Dispatched lanes waiting for a slot. In memory; a restart rebuilds it in `resume_work`.
+    admission: AdmissionQueue,
+    limits: AdmissionLimits,
+    budget: BudgetLimits,
     chief_busy: bool,
     /// The Chief's current turn began from something the user said, so its steps belong to the user.
     chief_user_turn: bool,
@@ -275,6 +296,16 @@ impl RoomActor {
                     } else {
                         RoomEvent::LaneChat { avatar: from, text }
                     });
+                }
+                ActorMsg::SetAdmission(limits) => {
+                    self.limits = limits.clamped();
+                    self.admit();
+                    self.emit_status();
+                }
+                ActorMsg::SetBudget(budget) => {
+                    self.budget = budget;
+                    self.admit();
+                    self.emit_status();
                 }
                 ActorMsg::Resync => self.emit_status(),
                 ActorMsg::Browse => self.emit(RoomEvent::Browse(self.coordinator.policy().browse(&self.shelf))),
@@ -433,6 +464,7 @@ impl RoomActor {
     /// `/stop red` stops that avatar's lanes, chat and work; `/stop all` stops every lane,
     /// the clerk's pass included. A stopped clerk stays quiet until new work starts.
     fn stop_avatar(&mut self, who: &str) {
+        let dropped = self.drop_queued(who, "stopped by you before it started");
         if who == "all" || who == "clerk" {
             let working = self.working_keys();
             self.clerk.lock().unwrap_or_else(|e| e.into_inner()).stop(working);
@@ -455,6 +487,10 @@ impl RoomActor {
             .filter(|(slot, lane)| !lane.ended && (who == "all" || slot.avatar == who))
             .map(|(slot, _)| slot.clone())
             .collect();
+        if slots.is_empty() && dropped > 0 {
+            self.emit_status();
+            return;
+        }
         if slots.is_empty() && who == "clerk" {
             self.emit(RoomEvent::Visible { author: "room".into(), text: "the clerk has no pass running; it stays quiet until new work starts".into(), audience: Audience::User });
             return;
@@ -467,6 +503,18 @@ impl RoomActor {
             self.stop_slot(&slot);
         }
         self.emit_status();
+    }
+
+    /// Take `who`'s waiting requests (or all) out of the queue and settle their
+    /// assignments as cancelled: a request that never started has no lane for the
+    /// reconciler to read. Cancel, stop and retire all come here.
+    fn drop_queued(&mut self, who: &str, reason: &str) -> usize {
+        let gone = self.admission.remove_for(who);
+        for q in &gone {
+            self.coordinator.cancel_for_checklist(&q.assignment.id, reason);
+            self.emit(RoomEvent::Visible { author: q.assignment.avatar.clone(), text: format!("{reason} (it was waiting for a lane)"), audience: Audience::User });
+        }
+        gone.len()
     }
 
     /// Esc: the Chief's and the specialists' conversations stop; the work keeps running.
@@ -534,7 +582,8 @@ impl RoomActor {
             LaneEvent::Spent(usage) => {
                 let goal = self.coordinator.active_brief().map_or_else(|| "room".to_string(), |(key, _, _)| key);
                 let shelf = Arc::clone(&self.shelf);
-                self.spend.entry(goal.clone()).or_insert_with(|| crate::room::ledger::load(&shelf, &goal)).add(avatar, usage);
+                let phase = self.lanes.get(&Slot::new(avatar, kind)).map_or_else(|| (if kind == LaneKind::Chat { "chat" } else { "work" }).to_string(), |l| l.phase.clone());
+                self.spend.entry(goal.clone()).or_insert_with(|| crate::room::ledger::load(&shelf, &goal)).add_in(avatar, &phase, usage);
                 self.spend_dirty.insert(goal);
             }
             LaneEvent::Reasoning(text) => self.emit_part(avatar, kind, LanePart::Reasoning { text }),
@@ -590,6 +639,10 @@ impl RoomActor {
         if avatar == "clerk" {
             self.clerk.lock().unwrap_or_else(|e| e.into_inner()).finish_pass();
         }
+        if kind == LaneKind::Work {
+            // A work lane that ended frees its slot for the next in line.
+            self.admit();
+        }
         if kind == LaneKind::Chat {
             self.lanes.remove(&slot);
             let _ = report; // the words already streamed as Chat events
@@ -628,49 +681,32 @@ impl RoomActor {
                 Effect::StartLane { assignment, goal } => {
                     // Gate 5: defence in depth. The coordinator refuses a code assignment while a
                     // hard slot is empty; this catches one that arrives anyway (a resumed room).
-                    if let Some(text) = self.coordinator.checklist_refusal(None, &[assignment.kind]) {
-                        self.coordinator.cancel_for_checklist(&assignment.id, &text);
-                        // TODO(M7): record a clerk flag; it needs the lane context.
-                        self.emit(RoomEvent::Visible { author: "chief".to_string(), text, audience: Audience::Team });
+                    if !self.gate_open(&assignment) {
                         continue;
                     }
                     let slot = Slot::new(&assignment.avatar, LaneKind::Work);
                     if self.lanes.get(&slot).is_some_and(|lane| !lane.ended) {
                         continue; // one work lane per avatar; chat may already be open
                     }
-                    let registry = self.registry.current();
-                    let role = registry.role_of(&assignment.avatar);
-                    let prompt = role.map(|r| r.prompt.clone()).unwrap_or_default();
-                    let prompt = self.with_skills(&registry, &assignment.avatar, LaneKind::Work, prompt);
-                    let mut task = format!("Goal: {goal}\n\nYour assignment:\n{}", assignment.prompt);
-                    if self.resuming {
-                        task = format!(
-                            "The room was closed and has been entered again. Your conversation above is intact. Carry on with this assignment from where you stopped: check the shelf for what is already published, and do not repeat finished work.\n\n{task}"
-                        );
+                    if self.admission.contains(&assignment.id) || self.admission.contains_avatar(&assignment.avatar) {
+                        continue; // already waiting for a slot
                     }
-                    let model = registry.lane_model(&assignment.avatar, LaneKind::Work);
-                    let config = LaneConfig {
-                        avatar: assignment.avatar.clone(),
-                        kind: LaneKind::Work,
-                        system: prompt,
-                        task,
-                        task_images: self.turn_images.clone(),
-                        model,
-                        max_steps: self.config.work_max_steps,
-                        transcript: self.transcript_for(&assignment.avatar, LaneKind::Work),
-                        objective: goal.clone(),
-                    };
-                    self.timeline.open(&assignment.avatar, assignment.kind.as_str(), now_ms());
-                    self.assignment_lane.insert(assignment.id.clone(), assignment.avatar.clone());
-                    self.start_lane(config, LaneRef {
-                        avatar: assignment.avatar.clone(),
-                        kind: LaneKind::Work,
-                        assignment_id: Some(assignment.id),
-                        is_chief: false,
-                        is_clerk: false,
+                    let code = self.coordinator.policy().writes_code(assignment.kind);
+                    self.admission.push(Queued {
+                        assignment,
+                        goal,
+                        code,
+                        resuming: self.resuming,
+                        images: self.turn_images.clone(),
+                        steers: Vec::new(),
                     });
                 }
-                Effect::Steer { avatar, text } => self.inject_work(&avatar, LaneInput::Steer(text)),
+                Effect::Steer { avatar, text } => {
+                    // A waiting lane has nothing to steer yet: the text goes with its first turn.
+                    if !self.admission.steer(&avatar, &text) {
+                        self.inject_work(&avatar, LaneInput::Steer(text));
+                    }
+                }
                 Effect::Visible { author, text, nonce, work_id, audience } => {
                     // The store's unique key decides, so a line posts once even
                     // across a restart. `Ok(false)` means it was already posted. A
@@ -682,6 +718,121 @@ impl RoomActor {
                     }
                 }
             }
+        }
+        self.admit();
+    }
+
+    /// The coordinator's checklist gate for one assignment. A refusal cancels it
+    /// and tells the room; `true` means it may start.
+    fn gate_open(&mut self, assignment: &crate::room::work::Assignment) -> bool {
+        let Some(text) = self.coordinator.checklist_refusal(None, &[assignment.kind]) else { return true };
+        self.coordinator.cancel_for_checklist(&assignment.id, &text);
+        // TODO(M7): record a clerk flag; it needs the lane context.
+        self.emit(RoomEvent::Visible { author: "chief".to_string(), text, audience: Audience::Team });
+        false
+    }
+
+    // ---- admission ----
+
+    /// Running specialist work lanes. Chat lanes are user-paced and the clerk is serial and exempt.
+    fn running_counts(&self) -> Running {
+        let mut running = Running::default();
+        for (slot, lane) in &self.lanes {
+            if slot.kind == LaneKind::Work && !lane.ended && !lane.is_chief && slot.avatar != "clerk" {
+                running.work += 1;
+                running.code += usize::from(lane.code);
+            }
+        }
+        running
+    }
+
+    fn avatar_work_live(&self, avatar: &str) -> bool {
+        self.lanes.get(&Slot::new(avatar, LaneKind::Work)).is_some_and(|lane| !lane.ended)
+    }
+
+    /// The goal's priced spend so far, for the spend limits.
+    fn spend_view(&mut self) -> SpendView {
+        let Some((goal, _, _)) = self.coordinator.active_brief() else { return SpendView::default() };
+        let shelf = Arc::clone(&self.shelf);
+        let book = self.spend.entry(goal.clone()).or_insert_with(|| crate::room::ledger::load(&shelf, &goal));
+        SpendView {
+            total_usd: book.total().cost,
+            by_avatar: book.by_avatar.iter().map(|(who, e)| (who.clone(), e.cost)).collect(),
+        }
+    }
+
+    /// Why this request is not admitted yet, or `None` when it may start now.
+    fn wait_for(&self, q: &Queued, running: Running, spend: Option<&SpendView>) -> Option<Wait> {
+        if let Some(wait) = admission::slot_wait(&self.limits, running, q.code) {
+            return Some(wait);
+        }
+        if spend.is_some_and(|s| self.budget.blocks(s, &q.assignment.avatar, q.code)) {
+            return Some(Wait::Budget);
+        }
+        self.avatar_work_live(&q.assignment.avatar).then_some(Wait::Lane)
+    }
+
+    /// Start every waiting lane a free slot allows, review and test before code.
+    fn admit(&mut self) {
+        loop {
+            if self.admission.is_empty() {
+                return;
+            }
+            let running = self.running_counts();
+            let spend = if self.budget.is_empty() { None } else { Some(self.spend_view()) };
+            let pick = self.admission.order().into_iter().find(|i| self.wait_for(self.admission.get(*i), running, spend.as_ref()).is_none());
+            let Some(index) = pick else { return };
+            let q = self.admission.take(index);
+            // Rule 5: the target slot is read again, because the request may have waited.
+            if !self.gate_open(&q.assignment) {
+                continue;
+            }
+            self.begin_lane(q);
+        }
+    }
+
+    /// Start the lane for an admitted request.
+    fn begin_lane(&mut self, q: Queued) {
+        let Queued { assignment, goal, code, resuming, images, steers } = q;
+        let registry = self.registry.current();
+        let role = registry.role_of(&assignment.avatar);
+        let prompt = role.map(|r| r.prompt.clone()).unwrap_or_default();
+        let prompt = self.with_skills(&registry, &assignment.avatar, LaneKind::Work, prompt);
+        let mut task = format!("Goal: {goal}\n\nYour assignment:\n{}", assignment.prompt);
+        for steer in steers {
+            task.push_str(&format!("\n\nSteer from the room while you waited: {steer}"));
+        }
+        if resuming {
+            task = format!(
+                "The room was closed and has been entered again. Your conversation above is intact. Carry on with this assignment from where you stopped: check the shelf for what is already published, and do not repeat finished work.\n\n{task}"
+            );
+        }
+        let model = registry.lane_model(&assignment.avatar, LaneKind::Work);
+        let config = LaneConfig {
+            avatar: assignment.avatar.clone(),
+            kind: LaneKind::Work,
+            system: prompt,
+            task,
+            task_images: images,
+            model,
+            max_steps: self.config.work_max_steps,
+            transcript: self.transcript_for(&assignment.avatar, LaneKind::Work),
+            objective: goal.clone(),
+        };
+        self.timeline.open(&assignment.avatar, assignment.kind.as_str(), now_ms());
+        // Rule 1: the lane exists from here, so the assignment is recorded as started only now.
+        self.assignment_lane.insert(assignment.id.clone(), assignment.avatar.clone());
+        let (avatar, phase) = (assignment.avatar.clone(), assignment.kind.as_str().to_string());
+        self.start_lane(config, LaneRef {
+            avatar: assignment.avatar.clone(),
+            kind: LaneKind::Work,
+            assignment_id: Some(assignment.id),
+            is_chief: false,
+            is_clerk: false,
+        });
+        if let Some(lane) = self.lanes.get_mut(&Slot::new(avatar, LaneKind::Work)) {
+            lane.code = code;
+            lane.phase = phase;
         }
     }
 
@@ -748,6 +899,7 @@ impl RoomActor {
         self.start_proof_checks();
         self.keep_books();
         self.reconcile();
+        self.admit();
         self.run_clerk();
         self.maybe_start_chief();
         self.emit_status();
@@ -817,20 +969,30 @@ impl RoomActor {
                     .map_or(Observation::default(), |lane| Observation {
                         run: Some(lane.run),
                         unsettled: lane.unsettled,
+                        queued: false,
                     });
                 (id.clone(), obs)
             })
             .collect();
+        // Busy is the avatars with a started lane plus the ones waiting for a slot, so a queued
+        // avatar is never handed a second assignment.
         let busy: HashSet<String> = self
             .lanes
             .iter()
             .filter(|(slot, lane)| slot.kind == LaneKind::Work && !lane.ended)
             .map(|(slot, _)| slot.avatar.clone())
+            .chain(self.admission.avatars().map(str::to_string))
             .collect();
+        let queued: HashSet<String> = self.admission.ids().map(str::to_string).collect();
 
         let outcome = coordinator.reconcile(
             &mut self.reconciler,
-            |id| observations.get(id).copied().unwrap_or_default(),
+            |id| {
+                observations
+                    .get(id)
+                    .copied()
+                    .unwrap_or(Observation { queued: queued.contains(id), ..Observation::default() })
+            },
             |avatar| !busy.contains(avatar),
             now,
         );
@@ -922,7 +1084,23 @@ impl RoomActor {
                 .map(|(at_ms, avatar, marker, label)| EventInfo { at_ms, avatar, marker: marker.to_string(), label })
                 .collect(),
             now_ms: now_ms(),
+            spend: self.spend_info(),
         }));
+    }
+
+    /// The active goal's spend, in total and per phase, with or without a limit.
+    fn spend_info(&self) -> SpendInfo {
+        let Some((goal, _, _)) = self.coordinator.active_brief() else { return SpendInfo::default() };
+        let loaded;
+        let book = match self.spend.get(&goal) {
+            Some(book) => book,
+            None => {
+                loaded = crate::room::ledger::load(&self.shelf, &goal);
+                &loaded
+            }
+        };
+        let of = |e: &crate::room::ledger::Entry| PhaseSpend { usd: e.cost, tokens: e.tokens(), unpriced_calls: e.unpriced_calls };
+        SpendInfo { total: of(&book.total()), by_phase: book.by_phase.iter().map(|(k, e)| (k.clone(), of(e))).collect() }
     }
 
     /// One row per running lane, and one idle row for an avatar with none, so
@@ -939,7 +1117,17 @@ impl RoomActor {
                 .unwrap_or_default()
         };
         let mut rows = Vec::new();
+        let book = self.coordinator.active_brief().map(|(goal, _, _)| match self.spend.get(&goal) {
+            Some(book) => book.clone(),
+            None => crate::room::ledger::load(&self.shelf, &goal),
+        });
+        let running = self.running_counts();
+        let spend = (!self.budget.is_empty()).then(|| {
+            let total_usd = book.as_ref().map_or(0.0, |b| b.total().cost);
+            SpendView { total_usd, by_avatar: book.iter().flat_map(|b| b.by_avatar.iter().map(|(k, e)| (k.clone(), e.cost))).collect() }
+        });
         for avatar in registry.all_avatars() {
+            let own = book.as_ref().and_then(|b| b.by_avatar.get(&avatar.id)).copied().unwrap_or_default();
             let display = registry.display_of(&avatar.id).to_string();
             let alias = registry.alias_of(&avatar.id);
             let mut any = false;
@@ -967,10 +1155,42 @@ impl RoomActor {
                     steps: lane.steps,
                     last_tool: lane.last_tool.clone().unwrap_or_default(),
                     error: digest.and_then(|s| s.error.clone()).unwrap_or_default(),
+                    spend_usd: own.cost,
+                    spend_tokens: own.tokens(),
+                    spend_unknown: own.unknown(),
+                    ..Default::default()
+                });
+            }
+            let waiting_lane = self.lanes.get(&Slot::new(&avatar.id, LaneKind::Work)).is_none_or(|l| l.ended);
+            if let (true, Some(q)) = (waiting_lane, self.admission.for_avatar(&avatar.id)) {
+                any = true;
+                rows.push(LaneInfo {
+                    avatar: avatar.id.clone(),
+                    display: display.clone(),
+                    alias: alias.clone(),
+                    role: avatar.role.clone(),
+                    lane: "work".into(),
+                    phase: "waiting".into(),
+                    task: format!("{}: {}", q.assignment.kind.as_str(), q.assignment.prompt.lines().next().unwrap_or("").chars().take(80).collect::<String>()),
+                    waiting: self.wait_for(q, running, spend.as_ref()).map(|w| w.text()).unwrap_or_default(),
+                    spend_usd: own.cost,
+                    spend_tokens: own.tokens(),
+                    spend_unknown: own.unknown(),
+                    ..Default::default()
                 });
             }
             if !any {
-                rows.push(LaneInfo { avatar: avatar.id.clone(), display, alias, role: avatar.role.clone(), phase: "idle".into(), ..Default::default() });
+                rows.push(LaneInfo {
+                    avatar: avatar.id.clone(),
+                    display,
+                    alias,
+                    role: avatar.role.clone(),
+                    phase: "idle".into(),
+                    spend_usd: own.cost,
+                    spend_tokens: own.tokens(),
+                    spend_unknown: own.unknown(),
+                    ..Default::default()
+                });
             }
         }
         rows
@@ -1039,6 +1259,8 @@ impl RoomActor {
                 last_event_ms: now_ms(),
                 steps: 0,
                 last_tool: None,
+                code: false,
+                phase: if is_clerk { "clerk" } else if kind == LaneKind::Chat { "chat" } else { "work" }.to_string(),
             },
         );
     }

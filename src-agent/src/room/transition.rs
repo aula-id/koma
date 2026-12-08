@@ -36,6 +36,9 @@ pub struct Observation {
     /// The lane's work could not be proven stopped (a tool still running, an
     /// interrupt not acknowledged). Treated as uncertain, never as success.
     pub unsettled: bool,
+    /// The assignment waits in the admission queue: it has no lane yet and is
+    /// not ended. It keeps its status until a slot frees.
+    pub queued: bool,
 }
 
 /// Next status for an assignment given what was observed.
@@ -49,6 +52,9 @@ pub fn derive_assignment_status(
     seen: Observation,
 ) -> AssignmentStatus {
     if !current.is_pending() {
+        return current;
+    }
+    if seen.queued && seen.run.is_none() {
         return current;
     }
     let ended = seen.run.is_none_or(LaneRunState::is_terminal);
@@ -152,7 +158,7 @@ mod tests {
     use AssignmentStatus as S;
 
     fn seen(run: Option<LaneRunState>, unsettled: bool) -> Observation {
-        Observation { run, unsettled }
+        Observation { run, unsettled, queued: false }
     }
 
     #[test]
@@ -205,6 +211,19 @@ mod tests {
                 S::Uncertain
             );
         }
+    }
+
+    #[test]
+    fn a_queued_assignment_keeps_its_status_and_is_never_failed_for_lack_of_a_lane() {
+        let waiting = Observation { run: None, unsettled: false, queued: true };
+        for cur in [S::Queued, S::Running, S::WaitingInput] {
+            assert_eq!(derive_assignment_status(cur, None, false, waiting), cur);
+        }
+        // Without the flag the same observation reads as an ended run.
+        assert_eq!(derive_assignment_status(S::Queued, None, false, Observation::default()), S::Failed);
+        // A lane that exists wins over the flag.
+        let live = Observation { run: Some(LaneRunState::Running), unsettled: false, queued: true };
+        assert_eq!(derive_assignment_status(S::Queued, None, false, live), S::Running);
     }
 
     #[test]
