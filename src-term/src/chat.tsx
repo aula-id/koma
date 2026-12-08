@@ -2473,6 +2473,15 @@ function Composer({
   useEffect(() => { expectedSel.current = null }, [paletteSignature])
   // Prompt recall: the daemon walks earlier prompts while this is set.
   const recalling = useRef(false)
+  // The draft recall started from. The daemon stashes it and gives it back past the newest
+  // prompt; editing a recalled prompt makes that stash unreachable, so it moves to `orphan`.
+  const recallStash = useRef("")
+  // The daemon replaced the draft (a remote change, never our own echo) since recall
+  // started. Up with no history replaces nothing, so the draft on screen is still the
+  // draft and nothing is stashed out of reach.
+  const recallAway = useRef(false)
+  // A draft lost that way, restored once by Up on the next empty composer.
+  const orphan = useRef<string | null>(null)
   // The draft a double Esc cleared, restored once by Up on the empty composer.
   const cleared = useRef<string | null>(null)
   // The text the last Ctrl+U, Ctrl+K, or Ctrl+W removed, for Ctrl+Y.
@@ -2549,7 +2558,7 @@ function Composer({
       return
     }
     const plain = !key.ctrl && !key.meta && !key.shift
-    if (!paletteOpen && session.pending_steer.length > 0 && name === "up" && plain && area.current?.logicalCursor.row === 0) {
+    if (!paletteOpen && session.pending_steer.length > 0 && name === "up" && plain && area.current && area.current.visualCursor.visualRow <= 0) {
       // Up on the top row enters the queued follow-ups before prompt recall.
       key.preventDefault()
       keyQueue.current = keyQueue.current.then(async () => { if (await flush()) send({ SendKey: { code: "Up", mods: 0 } }) })
@@ -2651,21 +2660,31 @@ function Composer({
     if (!plain || paletteOpen || (name !== "up" && name !== "down")) return
     const current = area.current
     if (!current) return
-    if (name === "up" && text === "" && cleared.current !== null) {
-      // Up right after a double Esc brings the cleared draft back once.
+    if (name === "up" && text === "" && (cleared.current !== null || orphan.current !== null)) {
+      // Up right after a double Esc brings the cleared draft back once; otherwise a draft
+      // an edited recall left behind in the daemon's stash.
       key.preventDefault()
-      const restored = cleared.current
-      cleared.current = null
+      const restored = cleared.current ?? orphan.current ?? ""
+      if (cleared.current !== null) cleared.current = null
+      else orphan.current = null
       current.setText(restored)
       current.cursorOffset = current.editBuffer.measureText(restored)
       schedule()
       return
     }
-    if (name === "up" && text === "" && session.pending_steer.length === 0) recalling.current = true
-    if (!recalling.current) return
+    // Recall works at the composer's edges: Up on the top visual row of any draft starts
+    // it (the daemon stashes the draft); Down on the bottom row walks forward only while
+    // recalling, and past the newest prompt the daemon gives the stashed draft back.
     const row = current.visualCursor.visualRow
     const edge = name === "up" ? row <= 0 : row >= Math.max(1, current.virtualLineCount) - 1
     if (!edge) return
+    if (name === "down" && !recalling.current) return
+    if (name === "up" && !recalling.current) {
+      if (session.pending_steer.length > 0) return
+      recalling.current = true
+      recallStash.current = text
+      recallAway.current = false
+    }
     key.preventDefault()
     const code = name === "up" ? "Up" : "Down"
     keyQueue.current = keyQueue.current.then(async () => { if (await flush() && focusRef.current) send({ SendKey: { code, mods: 0 } }) })
@@ -2737,6 +2756,10 @@ function Composer({
         return
       }
     }
+    // Sending a recalled prompt leaves the stashed draft behind in the daemon.
+    if (!paletteOpen && recalling.current && recallAway.current && recallStash.current !== "") orphan.current = recallStash.current
+    recallStash.current = ""
+    recallAway.current = false
     recalling.current = false
     cleared.current = null
     // Captured at the keypress: Enter on a popup row picks it and sends nothing.
@@ -2783,6 +2806,8 @@ function Composer({
       // The daemon emptied the draft: a sent message, a clear, or recall walked past
       // the newest prompt. Recall is over; a double Esc clear can be undone once.
       recalling.current = false
+      recallStash.current = ""
+      recallAway.current = false
       if (escClear.current !== null) cleared.current = escClear.current
       escClear.current = null
     }
@@ -2834,6 +2859,12 @@ function Composer({
       // that caused it can no longer echo; forget them so a later remote text that
       // happens to match one is not mistaken for an echo. Rebase edits the daemon has
       // not seen yet onto it.
+      if (recalling.current && recallStash.current !== "") {
+        // Recall moved the draft. Once the stashed draft itself comes back (Down past the
+        // newest prompt), the daemon holds nothing more: editing it loses nothing.
+        if (text === recallStash.current && recallAway.current) recallStash.current = ""
+        else recallAway.current = true
+      }
       const barrier = keyBarrier.current
       const stale = sent.findIndex((entry) => entry.seq > barrier)
       sent.splice(0, stale < 0 ? sent.length : stale)
@@ -2872,6 +2903,9 @@ function Composer({
     cleared.current = null
     escClear.current = null
     recalling.current = false
+    recallStash.current = ""
+    recallAway.current = false
+    orphan.current = null
     expectedSel.current = null
     armedSteer.current = null
     lastEsc.current = 0
@@ -2977,7 +3011,11 @@ function Composer({
     if (current) {
       if (!applying.current && current.plainText !== localText.current) {
         // A local edit. An edited recalled prompt is an ordinary draft, and the cleared
-        // draft is no longer what Up should bring back.
+        // draft is no longer what Up should bring back. The draft recall stashed is now
+        // out of the daemon's reach: keep it for Up on the next empty composer.
+        if (recalling.current && recallAway.current && recallStash.current !== "") orphan.current = recallStash.current
+        recallStash.current = ""
+        recallAway.current = false
         recalling.current = false
         submitted.current = false
         if (current.plainText !== "") cleared.current = null
@@ -3257,7 +3295,7 @@ export const COMPOSER_TIPS = [
   "Ctrl+V pastes an image from the clipboard",
   "Ctrl+E on an empty prompt toggles internet simple or full",
   "Esc Esc clears the draft, and Up brings it back",
-  "Up on an empty prompt recalls earlier messages",
+  "Up on the first line recalls earlier messages",
   "Ctrl+End, or End on an empty prompt, returns to the newest message",
   "PgUp and PgDn scroll the conversation",
   "Home and End move within a line; Ctrl+Home goes to the top",

@@ -116,10 +116,9 @@ test("Up on an empty composer recalls; Down walks back; an edit ends recall", as
     await act(async () => { setSnap((s) => ({ ...s, global: { ...s.global, input: "earlier prompt", cursor: 14 } })) })
     await m.settle()
 
-    // Editing the recalled prompt makes it an ordinary draft: Up no longer recalls.
+    // Editing the recalled prompt makes it an ordinary draft: Down no longer walks.
     await act(async () => { await m.view.mockInput.typeText("!") })
     await m.settle()
-    await m.press(() => m.view.mockInput.pressArrow("up"))
     await m.press(() => m.view.mockInput.pressArrow("down"))
     await m.settle()
     expect(m.keys()).toEqual([key("Up"), key("Up"), key("Down")])
@@ -127,12 +126,186 @@ test("Up on an empty composer recalls; Down walks back; an edit ends recall", as
   } finally { await m.done() }
 })
 
-test("Up on a non-empty draft does not recall", async () => {
+test("Up on a single-line draft flushes and recalls; Down restores the draft past the newest", async () => {
   const m = await mount(snapOf({ input: "draft", cursor: 5 }))
   try {
     await m.press(() => m.view.mockInput.pressArrow("up"))
     await m.settle()
+    expect(m.keys()).toEqual([key("Up")])
+    // The draft is flushed before the Up, so the daemon stashes what is on screen.
+    const up = m.sent.findIndex((item) => item.SendKey)
+    const flushed = m.sent.slice(0, up).filter((item) => item.ReplaceInput)
+    expect(flushed.every((item) => item.ReplaceInput.text === "draft")).toBe(true)
+    await act(async () => { setSnap((s) => ({ ...s, global: { ...s.global, input: "newest prompt", cursor: 13 } })) })
+    await m.settle()
+    expect(m.area().plainText).toBe("newest prompt")
+    await m.press(() => m.view.mockInput.pressArrow("down"))
+    await m.settle()
+    expect(m.keys()).toEqual([key("Up"), key("Down")])
+    // Past the newest prompt the daemon gives the stashed draft back.
+    await act(async () => { setSnap((s) => ({ ...s, global: { ...s.global, input: "draft", cursor: 5 } })) })
+    await m.settle()
+    expect(m.area().plainText).toBe("draft")
+    // Editing the restored draft keeps nothing to bring back.
+    await act(async () => { await m.view.mockInput.typeText("!") })
+    await m.settle()
+    await m.press(() => m.view.mockInput.pressArrow("down"))
+    await m.settle()
+    expect(m.keys()).toEqual([key("Up"), key("Down")])
+    expect(m.area().plainText).toBe("draft!")
+  } finally { await m.done() }
+})
+
+test("Down on the bottom row of an ordinary draft sends nothing", async () => {
+  const m = await mount(snapOf({ input: "one\ntwo", cursor: 7 }))
+  try {
+    await m.press(() => m.view.mockInput.pressArrow("down"))
+    await m.press(() => m.view.mockInput.pressArrow("down"))
+    await m.settle()
     expect(m.keys()).toEqual([])
+    expect(m.area().plainText).toBe("one\ntwo")
+  } finally { await m.done() }
+})
+
+test("a multi-line draft moves the caret up first and recalls from its top row", async () => {
+  const m = await mount(snapOf({ input: "one\ntwo", cursor: 7 }))
+  try {
+    expect(m.area().visualCursor.visualRow).toBe(1)
+    await m.press(() => m.view.mockInput.pressArrow("up"))
+    await m.settle()
+    expect(m.keys()).toEqual([])
+    expect(m.area().visualCursor.visualRow).toBe(0)
+    await m.press(() => m.view.mockInput.pressArrow("up"))
+    await m.settle()
+    expect(m.keys()).toEqual([key("Up")])
+  } finally { await m.done() }
+})
+
+test("a wrapped single line takes two Ups: the caret to the top row, then recall", async () => {
+  const long = "wrapped words ".repeat(8).trim()
+  const m = await mount(snapOf({ input: long, cursor: [...long].length }))
+  try {
+    await m.settle()
+    const rows = m.area().virtualLineCount
+    expect(rows).toBe(2)
+    expect(m.area().visualCursor.visualRow).toBe(1)
+    await m.press(() => m.view.mockInput.pressArrow("up"))
+    await m.settle()
+    expect(m.keys()).toEqual([])
+    await m.press(() => m.view.mockInput.pressArrow("up"))
+    await m.settle()
+    expect(m.keys()).toEqual([key("Up")])
+  } finally { await m.done() }
+})
+
+test("editing a recalled prompt keeps the stashed draft for Up on the next empty composer", async () => {
+  const m = await mount(snapOf({ input: "my draft", cursor: 8 }))
+  try {
+    await m.press(() => m.view.mockInput.pressArrow("up"))
+    await m.settle()
+    await act(async () => { setSnap((s) => ({ ...s, global: { ...s.global, input: "old prompt", cursor: 10 } })) })
+    await m.settle()
+    await act(async () => { await m.view.mockInput.typeText("!") })
+    await m.settle()
+    await m.press(() => m.view.mockInput.pressEnter())
+    await m.settle()
+    // The daemon sends the edited prompt and empties the composer.
+    await act(async () => { setSnap((s) => ({ ...s, global: { ...s.global, input: "", cursor: 0 } })) })
+    await m.settle()
+    const before = m.keys().length
+    await m.press(() => m.view.mockInput.pressArrow("up"))
+    await m.settle()
+    expect(m.area().plainText).toBe("my draft")
+    expect(m.keys().length).toBe(before)
+    // Only once: the next Up on an empty composer is recall again.
+    await act(async () => { m.area().setText("") })
+    await m.settle()
+    await m.press(() => m.view.mockInput.pressArrow("up"))
+    await m.settle()
+    expect(m.keys().slice(before)).toEqual([key("Up")])
+  } finally { await m.done() }
+})
+
+test("Up with no history replaces nothing: an edit and send keep no stale draft for Up", async () => {
+  const m = await mount(snapOf({ input: "hello", cursor: 5 }))
+  try {
+    // The first prompt of a session: the daemon has no history and leaves the draft alone.
+    await m.press(() => m.view.mockInput.pressArrow("up"))
+    await m.settle()
+    expect(m.keys()).toEqual([key("Up")])
+    expect(m.area().plainText).toBe("hello")
+    await act(async () => { await m.view.mockInput.typeText(" world") })
+    await m.settle()
+    await m.press(() => m.view.mockInput.pressEnter())
+    await m.settle()
+    await act(async () => { setSnap((s) => ({ ...s, global: { ...s.global, input: "", cursor: 0 } })) })
+    await m.settle()
+    const before = m.keys().length
+    // Up on the empty composer is prompt recall, not a restored "hello".
+    await m.press(() => m.view.mockInput.pressArrow("up"))
+    await m.settle()
+    expect(m.area().plainText).toBe("")
+    expect(m.keys().slice(before)).toEqual([key("Up")])
+  } finally { await m.done() }
+})
+
+test("Up with no history, then Enter unedited: Up on the empty composer recalls", async () => {
+  const m = await mount(snapOf({ input: "hello", cursor: 5 }))
+  try {
+    await m.press(() => m.view.mockInput.pressArrow("up"))
+    await m.settle()
+    await m.press(() => m.view.mockInput.pressEnter())
+    await m.settle()
+    await act(async () => { setSnap((s) => ({ ...s, global: { ...s.global, input: "", cursor: 0 } })) })
+    await m.settle()
+    const before = m.keys().length
+    await m.press(() => m.view.mockInput.pressArrow("up"))
+    await m.settle()
+    expect(m.area().plainText).toBe("")
+    expect(m.keys().slice(before)).toEqual([key("Up")])
+  } finally { await m.done() }
+})
+
+test("Enter on an unedited recalled prompt: Up brings the draft back once, the next Up recalls the sent prompt", async () => {
+  const m = await mount(snapOf({ input: "my draft", cursor: 8 }))
+  try {
+    await m.press(() => m.view.mockInput.pressArrow("up"))
+    await m.settle()
+    await act(async () => { setSnap((s) => ({ ...s, global: { ...s.global, input: "old prompt", cursor: 10 } })) })
+    await m.settle()
+    await m.press(() => m.view.mockInput.pressEnter())
+    await m.settle()
+    expect(m.keys().at(-1)).toEqual(key("Enter"))
+    // The daemon sends the recalled prompt and empties the composer.
+    await act(async () => { setSnap((s) => ({ ...s, global: { ...s.global, input: "", cursor: 0 } })) })
+    await m.settle()
+    const before = m.keys().length
+    // Draft protection: the draft recall started from is not lost.
+    await m.press(() => m.view.mockInput.pressArrow("up"))
+    await m.settle()
+    expect(m.area().plainText).toBe("my draft")
+    expect(m.keys().length).toBe(before)
+    // The next Up, on the restored draft's top row, is prompt recall again (the
+    // daemon stashes the draft and shows the prompt just sent).
+    await m.press(() => m.view.mockInput.pressArrow("up"))
+    await m.settle()
+    expect(m.keys().slice(before)).toEqual([key("Up")])
+    await act(async () => { setSnap((s) => ({ ...s, global: { ...s.global, input: "old prompt", cursor: 10 } })) })
+    await m.settle()
+    expect(m.area().plainText).toBe("old prompt")
+  } finally { await m.done() }
+})
+
+test("Up with a queued follow-up and a draft goes to the queue; recall does not start", async () => {
+  const m = await mount(snapOf({ input: "draft", cursor: 5 }, { working: true, waiting: true, pending_steer: ["also fix the tests"], pending_steer_attachments: [[]] }))
+  try {
+    await m.press(() => m.view.mockInput.pressArrow("up"))
+    await m.settle()
+    expect(m.keys()).toEqual([key("Up")])
+    // Recall never started, so Down on the draft's bottom row sends nothing.
+    await m.press(() => m.view.mockInput.pressArrow("down"))
+    await m.settle()
+    expect(m.keys()).toEqual([key("Up")])
     expect(m.area().plainText).toBe("draft")
   } finally { await m.done() }
 })
@@ -248,6 +421,10 @@ test("double Esc clears a draft after a notice, and Up brings the draft back onc
     await m.settle()
     expect(m.area().plainText).toBe("fix the bug")
     expect(m.keys()).toEqual([key("Esc"), key("Esc")])
+    // Once: the next Up, now on the restored draft's top row, is prompt recall.
+    await m.press(() => m.view.mockInput.pressArrow("up"))
+    await m.settle()
+    expect(m.keys()).toEqual([key("Esc"), key("Esc"), key("Up")])
   } finally { await m.done() }
 })
 
@@ -360,7 +537,7 @@ test("composer key bindings and handlers keep their identity across stream re-re
 
 test("tips describe the gated and recalled keys", () => {
   expect(COMPOSER_TIPS).toContain("Ctrl+E on an empty prompt toggles internet simple or full")
-  expect(COMPOSER_TIPS).toContain("Up on an empty prompt recalls earlier messages")
+  expect(COMPOSER_TIPS).toContain("Up on the first line recalls earlier messages")
   expect(COMPOSER_TIPS).toContain("Esc Esc clears the draft, and Up brings it back")
   expect(COMPOSER_TIPS.some((tip) => tip === "Ctrl+E toggles internet simple or full")).toBe(false)
 })
