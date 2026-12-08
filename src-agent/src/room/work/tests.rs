@@ -685,7 +685,7 @@ mod reconcile_tests {
     use crate::room::transition::{LaneRunState, Observation};
 
     fn obs(run: Option<LaneRunState>, unsettled: bool) -> Observation {
-        Observation { run, unsettled }
+        Observation { run, unsettled, queued: false }
     }
 
     fn observer(map: &HashMap<String, Observation>) -> impl Fn(&str) -> Observation + '_ {
@@ -906,7 +906,7 @@ mod dispatch_tests {
     use crate::room::transition::{LaneRunState, Observation};
 
     fn tick_with(f: &Fx, rec: &mut Reconciler, idle: impl Fn(&str) -> bool) -> ReconcileOutcome {
-        f.co.reconcile(rec, |_| Observation { run: Some(LaneRunState::Running), unsettled: false }, idle, 0)
+        f.co.reconcile(rec, |_| Observation { run: Some(LaneRunState::Running), unsettled: false, queued: false }, idle, 0)
             .expect("reconcile")
     }
 
@@ -1223,7 +1223,7 @@ mod dispatch_tests {
         let mut rec = Reconciler::new();
         let out = f
             .co
-            .reconcile(&mut rec, |_| Observation { run: Some(LaneRunState::Completed), unsettled: false }, |_| true, 0)
+            .reconcile(&mut rec, |_| Observation { run: Some(LaneRunState::Completed), unsettled: false, queued: false }, |_| true, 0)
             .expect("reconcile");
         assert_eq!(f.assignment(0).status, AssignmentStatus::Completed);
         assert_eq!(starts(&out), [("reviewer".to_string(), AssignmentKind::Verification)]);

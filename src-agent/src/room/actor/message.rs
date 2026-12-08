@@ -42,6 +42,11 @@ pub enum ActorMsg {
     Browse,
     /// A client opened one shelf item.
     Open { key: String },
+    /// Change how many work lanes may run at once. Running lanes are not
+    /// stopped; only new starts are held.
+    SetAdmission(crate::room::actor::AdmissionLimits),
+    /// Change the spend limits (empty means none).
+    SetBudget(crate::room::actor::BudgetLimits),
     /// A proof check finished in the background.
     Oracle { claim_key: String, revision: u64, report: crate::room::oracle::Report },
     /// Stop the room.
@@ -104,6 +109,42 @@ pub struct LaneInfo {
     pub steps: usize,
     pub last_tool: String,
     pub error: String,
+    /// Why a queued lane has not started: `live lanes 5/5`, `coding lanes 3/3`
+    /// or `budget`. Empty when the lane runs or has nothing queued.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub waiting: String,
+    /// What this avatar's lanes cost so far in the active goal.
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    pub spend_usd: f64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub spend_tokens: u64,
+    /// Some calls had no price, so `spend_usd` undercounts ("spend unknown").
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub spend_unknown: bool,
+}
+
+fn is_zero_f64(v: &f64) -> bool {
+    *v == 0.0
+}
+
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
+}
+
+/// Spend of one phase (the kind of work), or of the whole goal.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PhaseSpend {
+    pub usd: f64,
+    pub tokens: u64,
+    /// Calls with tokens but no price.
+    pub unpriced_calls: u64,
+}
+
+/// What the active goal has cost, with or without a limit.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SpendInfo {
+    pub total: PhaseSpend,
+    pub by_phase: std::collections::BTreeMap<String, PhaseSpend>,
 }
 
 /// One thing that happened, for the timeline.
@@ -143,4 +184,6 @@ pub struct StatusSnapshot {
     pub events: Vec<EventInfo>,
     /// The room's clock when this was taken, so a client can show elapsed times.
     pub now_ms: u64,
+    /// The active goal's spend, in total and per phase.
+    pub spend: SpendInfo,
 }

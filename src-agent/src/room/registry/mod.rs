@@ -161,6 +161,19 @@ impl RegistryHandle {
         })
     }
 
+    /// A handle that serves `registry` as it is, for tests that need a roster
+    /// or limits the embedded files do not have.
+    #[cfg(test)]
+    pub(crate) fn from_registry(registry: Registry) -> Self {
+        Self {
+            current: RwLock::new(Arc::new(registry.clone())),
+            base: registry,
+            template: None,
+            overlay: None,
+            report: Mutex::new(LoadReport::default()),
+        }
+    }
+
     /// The embedded files plus the overlay at `dir`, read once now. A missing
     /// directory is fine; it simply contributes nothing.
     pub fn with_overlay(dir: PathBuf) -> Result<Self, String> {
