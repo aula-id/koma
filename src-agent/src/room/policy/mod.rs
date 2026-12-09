@@ -117,6 +117,7 @@ pub struct FinishCtx<'a> {
     pub active: &'a Work,
     /// The Chief passed `ack_clerk_flags` to `group_finish`.
     pub acknowledged: bool,
+    pub registry: &'a Registry,
 }
 
 pub struct DispatchCtx<'a> {

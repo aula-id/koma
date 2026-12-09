@@ -14,6 +14,8 @@ pub const SEVERITIES: &[&str] = &["critical", "high", "medium", "low", "info"];
 pub const VERDICTS: &[&str] = &["confirmed", "returned", "dismissed", "discarded"];
 /// A code reviewer's verdicts.
 pub const REVIEW_VERDICTS: &[&str] = &["approve", "reject"];
+/// A code tester's verdicts.
+pub const TEST_VERDICTS: &[&str] = &["pass", "fail"];
 
 /// Key prefix each typed tool writes under.
 pub fn typed_prefix(kind: &str) -> Option<&'static str> {
@@ -29,6 +31,7 @@ pub fn typed_prefix(kind: &str) -> Option<&'static str> {
         "result" => "results/",
         "plan" => "plan/",
         "review" => "reviews/",
+        "test_report" => "tests/",
         _ => return None,
     })
 }
@@ -249,6 +252,25 @@ pub fn build_record(kind: &str, args: &Args) -> Result<Map<String, Value>, Shelf
                 "kind": kind,
                 "verdict": verdict,
                 "must_fix": must_fix,
+                "notes": text(args, "notes", false, 20000)?,
+                "updated": updated,
+            })
+        }
+        "test_report" => {
+            let verdict = text_req(args, "verdict", 16)?.to_lowercase();
+            if !TEST_VERDICTS.contains(&verdict.as_str()) {
+                return fail("verdict must be pass|fail");
+            }
+            let must_fix = string_list(args, "must_fix", 64)?;
+            if verdict == "fail" && must_fix.is_empty() {
+                return fail("a fail must list what to fix in must_fix");
+            }
+            json!({
+                "kind": kind,
+                "verdict": verdict,
+                "must_fix": must_fix,
+                "ran": text(args, "ran", false, 4000)?,
+                "added": string_list(args, "added", 64)?,
                 "notes": text(args, "notes", false, 20000)?,
                 "updated": updated,
             })

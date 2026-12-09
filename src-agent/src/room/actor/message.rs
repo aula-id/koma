@@ -63,6 +63,12 @@ pub enum ActorMsg {
     SetTarget { target: crate::room::policy::target::Target, confirm_default_branch: bool },
     /// The user emptied the target, or declined to set one.
     ClearTarget,
+    /// The user's yes to the land prompt (ultracode). `confirm_default_branch` is the separate yes for the default branch.
+    Land { confirm_default_branch: bool },
+    /// `/land`: build the land prompt (summary and a single-use token). Answered by [`RoomEvent::LandSummary`] or a notice.
+    LandPreview,
+    /// The user's yes to the prompt that carried `token`. The prompt's default-branch warning is part of that yes.
+    LandConfirm { token: String },
     /// Open the target card: the user typed `/target`, or the Chief called
     /// `ask_target_branch` (`by_chief`, with its reason).
     AskTarget { reason: String, by_chief: bool },
@@ -106,6 +112,8 @@ pub enum RoomEvent {
     Checklist(Vec<crate::room::policy::target::SlotView>),
     /// Open the target-branch card.
     TargetAsk(crate::room::policy::target::Ask),
+    /// The land prompt: what lands where, and the token its yes must echo.
+    LandSummary { summary: crate::room::ultra::land::Summary, token: String },
     /// The `/budget` panel's data (sent on request and after a change).
     Budget(crate::room::actor::BudgetView),
     /// `/budget +usd` waiting for its yes or no (No is the default).
@@ -247,4 +255,6 @@ pub struct StatusSnapshot {
     pub now_ms: u64,
     /// The active goal's spend, in total and per phase.
     pub spend: SpendInfo,
+    /// The swarm (ultracode): phase, a window of tasks, the merge queue. `None` in the other presets.
+    pub swarm: Option<Box<crate::room::ultra::swarm::SwarmStatus>>,
 }

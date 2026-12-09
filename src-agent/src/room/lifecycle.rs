@@ -136,6 +136,8 @@ pub fn destroy_git(db: &Path) -> Result<usize, String> {
     let Ok(conn) = rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) else { return Ok(0) };
     let Some(env) = crate::room::ultra::env_of(&conn) else { return Ok(0) };
     drop(conn);
+    // A test run in flight would hold the test worktree: stop it before anything is removed.
+    crate::room::git::testrun::kill_running(&env.worktrees_dir);
     let lock = crate::room::git::lock::for_dir(&env.repo).ok_or_else(|| "this folder is not a git repository".to_string())?;
     let _held = lock.acquire(crate::room::git::lock::ROOM_WAIT).map_err(|e| e.to_string())?;
     let mut removed = 0;

@@ -22,13 +22,15 @@
 //!   fans tasks out to idle coders, commits finished work and starts reviews,
 //!   emitting Effects only;
 //! - [`apply`]: what a finished git op does to its task (`GitDone`);
-//! - [`recover`]: settling the write-ahead journal after a crash.
-//!
-//! Testing the candidate, the merge queue and landing are milestone M12; a task
-//! that passes review stops at `review_passed` here and keeps its coder.
+//! - [`recover`]: settling the write-ahead journal after a crash;
+//! - [`gate`]: the test gate (a lease on the one test worktree, the daemon's own test run, the
+//!   tester), the serial merge queue, and merge conflicts handed back to the author;
+//! - [`land`]: landing the integrated work on the user's target branch.
 
 pub mod apply;
 pub mod entry;
+pub mod gate;
+pub mod land;
 pub mod budget;
 pub mod layer;
 pub mod legacy;
@@ -38,6 +40,7 @@ pub mod preset_store;
 pub mod proposer;
 pub mod recover;
 pub mod stepper;
+pub mod swarm;
 pub mod store;
 
 use std::path::PathBuf;
@@ -74,6 +77,10 @@ pub const META_BASE_BRANCH: &str = "base_branch";
 pub const META_BASE_COMMIT: &str = "base_commit";
 pub const META_INTEGRATION: &str = "integration_branch";
 pub const META_TEST_COMMAND: &str = "test_command";
+/// The integration branch's head, kept in step with every fast-forward, so the stepper never reads git.
+pub const META_INT_HEAD: &str = "int_head";
+/// Set once the work was landed on the target: its sha.
+pub const META_LANDED: &str = "landed";
 
 /// Record where the room works. Idempotent; written when the room opens.
 pub fn write_env(conn: &Connection, env: &GitEnv) -> R<()> {
@@ -99,6 +106,14 @@ pub struct Cfg {
     pub quorum: usize,
     pub max_review_rounds: u32,
     pub max_parallel_code: usize,
+    pub max_conflict_rounds: u32,
+    /// The test run's timeout, in seconds.
+    pub timeout_s: u64,
+    /// A tester's verdict is required besides the daemon's run.
+    pub tester_verdict: bool,
+    /// A candidate tested on an integration head that has since moved is rebuilt and tested again.
+    pub retest_on_move: bool,
+    pub final_full_test: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,6 +137,11 @@ pub fn cfg(registry: &Registry) -> Cfg {
         quorum: table("review").and_then(|p| p.get("quorum")).and_then(|v| v.as_integer()).unwrap_or(1).max(1) as usize,
         max_review_rounds: registry.preset.limits.max_review_rounds.unwrap_or(2),
         max_parallel_code: registry.preset.limits.max_parallel_code.unwrap_or(3).max(1) as usize,
+        max_conflict_rounds: registry.preset.limits.max_conflict_rounds.unwrap_or(3),
+        timeout_s: phases.and_then(|p| p.get("test")).and_then(|p| p.get("timeout_s")).and_then(|v| v.as_integer()).filter(|t| *t > 0).unwrap_or(900) as u64,
+        tester_verdict: phases.and_then(|p| p.get("test")).and_then(|p| p.get("tester_verdict")).and_then(|v| v.as_bool()).unwrap_or(true),
+        retest_on_move: phases.and_then(|p| p.get("integrate")).and_then(|p| p.get("retest_on_move")).and_then(|v| v.as_bool()).unwrap_or(true),
+        final_full_test: phases.and_then(|p| p.get("integrate")).and_then(|p| p.get("final_full_test")).and_then(|v| v.as_bool()).unwrap_or(true),
     }
 }
 
@@ -155,6 +175,22 @@ pub fn latest_code<'a>(work: &'a Work, task: &str) -> Option<(usize, &'a Assignm
 pub fn reviews_of<'a>(work: &'a Work, task: &str, round: u32) -> Vec<&'a Assignment> {
     let prefix = format!("ultra:review:{task}:{round}:");
     work.assignments.iter().filter(|a| a.dispatch_key.starts_with(&prefix)).collect()
+}
+
+/// A tester's run for one task and epoch: review round, conflict round and attempt.
+pub fn test_key(task: &str, round: u32, conflict: u32, attempt: usize) -> String {
+    format!("ultra:test:{task}:{round}:{conflict}:{attempt}")
+}
+
+/// The tester runs of one task in one epoch.
+pub fn tests_of<'a>(work: &'a Work, task: &str, round: u32, conflict: u32) -> Vec<&'a Assignment> {
+    let prefix = format!("ultra:test:{task}:{round}:{conflict}:");
+    work.assignments.iter().filter(|a| a.dispatch_key.starts_with(&prefix)).collect()
+}
+
+/// The shelf key a tester writes its report under.
+pub fn test_record_key(task: &str, head12: &str) -> String {
+    format!("tests/{task}@{head12}")
 }
 
 /// The shelf key of a task's frozen diff.
@@ -196,7 +232,12 @@ pub fn lane_root(conn: &Connection, registry: &Registry, avatar: &str) -> LaneRo
             Ok(Some(t)) => t.owner.as_deref().map_or(LaneRoot::Denied, wt),
             _ => LaneRoot::Denied,
         },
-        (K::Code | K::Review, _) => LaneRoot::Denied,
+        // The tester works in the room's test worktree, where the candidate is checked out.
+        (K::Test, Some(("test", _))) => match env.worktree_path(&env.test_worktree_name()) {
+            Ok(p) if p.is_dir() => LaneRoot::Worktree(p),
+            _ => LaneRoot::Denied,
+        },
+        (K::Code | K::Review | K::Test, _) => LaneRoot::Denied,
         _ => LaneRoot::Primary,
     }
 }

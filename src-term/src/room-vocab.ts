@@ -63,6 +63,8 @@ const DETAIL: Record<string, string> = {
   builder: "implements coding tasks",
   blue: "defends and hardens",
   coder: "changes the code in this folder",
+  "code-reviewer": "reviews each task's diff before it is tested",
+  "code-tester": "tests the merge candidate and adds tests",
 }
 
 /** Roles that speak only to the chief, so they are not listed. */
@@ -83,6 +85,10 @@ const COMMAND_COPY: Record<string, { detail: string; screen: boolean }> = {
   budget: { detail: "spend limits per lane and for all of /ultra; /budget +5 raises this goal's", screen: false },
   target: { detail: "pick the branch the finished work lands on", screen: true },
   checklist: { detail: "what must be set before code work starts", screen: true },
+  plan: { detail: "the plan's tasks, who has them and where they are", screen: true },
+  lane: { detail: "one lane in full: /lane bob", screen: false },
+  queue: { detail: "the merge queue and the integration branch", screen: true },
+  land: { detail: "land the integrated work on the target branch (fast-forward only)", screen: true },
   stop: { detail: "stop a minion, or everything: /stop coder, /stop all", screen: false },
   leave: { detail: "back to the coding chat: /leave switch keeps the room running, /leave stop ends it", screen: false },
 }
@@ -111,6 +117,20 @@ const CHAT_TIPS = [
   "Esc twice clears the draft; Up on the empty box brings it back",
 ]
 
+const SWARM_TIPS = [
+  "Ask the chief. It plans the work, and the coders each take a task in their own worktree",
+  "/lane bob opens one lane in full, /queue the merge queue, /plan the tasks",
+  "/land fast-forwards your target branch to the finished work, after a confirm that defaults to No",
+  "/target picks the branch the finished work lands on, /checklist shows what is set",
+  "@alice talks to a lane directly",
+  "Shift+Enter or Ctrl+J starts a new line",
+  "Ctrl+V pastes an image from the clipboard; a long paste or an image path becomes a chip",
+  "Tab completes a command or a name",
+  "Ctrl+C or Esc stops what is being said; /leave goes back to the chat",
+  "/stop coder-bob or /stop all cuts off the work",
+  "Esc twice clears the draft; Up on the empty box brings it back",
+]
+
 /** The vocabulary a hello asks for. No hello, or an older daemon's, is the security room. */
 export function vocabFor(hello: Partial<HelloInfo> | null | undefined): Vocab {
   if (!hello || !hello.layout || hello.layout === "security") return hello?.commands?.includes("minion") ? ULTRA_SECURITY_VOCAB : SECURITY_VOCAB
@@ -122,14 +142,19 @@ export function vocabFor(hello: Partial<HelloInfo> | null | undefined): Vocab {
   for (const m of lineup) ink[m.avatar] = m.ink
   const lane = people.find((p) => p.label !== "@chief")
   const who = lane ? `${lane.label} to talk to ${lane.label.slice(1)}` : "@chief to talk to the chief"
+  const swarm = hello.layout === "swarm"
+  const has = (id: string) => cmds.known.includes(id)
+  const hints = ["lane", "queue", "plan", "land", "budget"].filter(has).map((id) => (id === "lane" ? "/lane bob" : `/${id}`)).join(" · ")
   return {
     preset,
     layout: hello.layout,
     head: `ultra · ${preset}`,
     title: ` ${preset} `,
-    tips: CHAT_TIPS,
-    placeholder: `Ask the team…  (${who})`,
-    empty: ["Ask the team to start. The chief hands code changes to the coder.", `${lane ? `${lane.label} talks to a lane directly. ` : ""}/status, /target and /checklist open full screen.`],
+    tips: swarm ? SWARM_TIPS : CHAT_TIPS,
+    placeholder: swarm ? `Ask the chief…   ${hints}` : `Ask the team…  (${who})`,
+    empty: swarm
+      ? ["Ask the chief to start. It plans the work and the coders take a task each, in their own worktrees.", "/plan, /queue, /lane <name>, /target and /status open full screen."]
+      : ["Ask the team to start. The chief hands code changes to the coder.", `${lane ? `${lane.label} talks to a lane directly. ` : ""}/status, /target and /checklist open full screen.`],
     roster: { people, commands: cmds.rows, screens: cmds.screens },
     ink,
     commands: cmds.known,

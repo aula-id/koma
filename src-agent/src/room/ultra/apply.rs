@@ -8,6 +8,7 @@ use rusqlite::Connection;
 use serde_json::Value;
 
 use super::stepper::{code_prompt, new_assignment, start};
+use super::{env_of, gate};
 use super::store::{self, phase};
 use super::{code_key, latest_code, R};
 use crate::room::git::{journal, ops, GitKind};
@@ -15,6 +16,7 @@ use crate::room::registry::Registry;
 use crate::room::shelf::Shelf;
 use crate::room::types::AssignmentKind;
 use crate::room::work::store as work_store;
+use crate::room::git::GitOp;
 use crate::room::work::{Audience, Effect};
 
 /// How many times a lane may fail to prepare, or to commit, before the task blocks.
@@ -52,9 +54,33 @@ pub fn git_done(conn: &Connection, shelf: &Shelf, registry: &Registry, op_id: &s
                 Ok(Vec::new())
             }
         }
+        // The tester's tests are committed on the gate's schedule; the stepper retries a failure.
+        (GitKind::CommitLane, Ok(v)) if !row.op.arg("by").is_empty() => gate::tests_committed(conn, &task_id, v),
+        (GitKind::CommitLane, Err(_)) if !row.op.arg("by").is_empty() => Ok(Vec::new()),
         (GitKind::CommitLane, Ok(v)) => committed(conn, shelf, &task_id, v),
-        (GitKind::CommitLane, Err(e)) => commit_failed(conn, registry, &task_id, e),
+        (GitKind::CommitLane, Err(e)) => commit_failed(conn, registry, &task_id, e, "commit"),
+        (GitKind::CreateBranch, Ok(v)) => {
+            if row.op.arg("name") == env_of(conn).map(|e| e.integration_branch()).unwrap_or_default() {
+                let head = v.get("head").and_then(Value::as_str).unwrap_or_default();
+                if !head.is_empty() {
+                    store::meta_set(conn, super::META_INT_HEAD, head)?;
+                }
+            }
+            Ok(Vec::new())
+        }
         (GitKind::CreateBranch, Err(e)) => Ok(vec![flag("chief", format!("the integration branch could not be created: {e}"))]),
+        (GitKind::RunTests, Ok(v)) => {
+            // The run's output is kept on the shelf, written once this transaction has committed.
+            let (key, body) = gate::run_note(&task_id, v);
+            store::meta_set(conn, &format!("{}{}", super::OUTBOX, key), &body)?;
+            Ok(Vec::new())
+        }
+        (GitKind::FastForward, Ok(v)) => integrated(conn, registry, &task_id, v),
+        (GitKind::FastForward, Err(e)) => ff_failed(conn, &task_id, e),
+        (GitKind::StartConflict, Ok(v)) => gate::conflict_started(conn, registry, &task_id, v),
+        (GitKind::CommitConflict, Ok(v)) => gate::conflict_committed(conn, &task_id, v),
+        (GitKind::CommitConflict, Err(e)) => commit_failed(conn, registry, &task_id, e, "cresolve"),
+        (GitKind::Land, result) => super::land::land_done(conn, result),
         _ => Ok(Vec::new()),
     }
 }
@@ -93,10 +119,10 @@ fn committed(conn: &Connection, _shelf: &Shelf, task_id: &str, v: &Value) -> R<V
     Ok(Vec::new())
 }
 
-fn commit_failed(conn: &Connection, registry: &Registry, task_id: &str, error: &str) -> R<Vec<Effect>> {
+fn commit_failed(conn: &Connection, registry: &Registry, task_id: &str, error: &str, kind: &str) -> R<Vec<Effect>> {
     let Some(t) = store::task(conn, task_id)? else { return Ok(Vec::new()) };
     let owner = t.owner.clone().unwrap_or_default();
-    let failed = journal::count(conn, &format!("commit:{task_id}:"), journal::FAILED);
+    let failed = journal::count(conn, &format!("{kind}:{task_id}:"), journal::FAILED);
     if failed >= COMMIT_TRIES {
         let why = format!("the commit of task {task_id} failed {failed} times: {error}");
         store::block(conn, task_id, &why)?;
@@ -117,4 +143,58 @@ fn commit_failed(conn: &Connection, registry: &Registry, task_id: &str, error: &
         audience: Audience::Team,
     });
     Ok(fx)
+}
+
+/// The integration ref moved to the task's candidate: the task is integrated, the room's read-only view of the
+/// integration branch follows, and the author's lane is freed (its branch is deleted).
+fn integrated(conn: &Connection, registry: &Registry, task_id: &str, v: &Value) -> R<Vec<Effect>> {
+    let Some(t) = store::task(conn, task_id)? else { return Ok(Vec::new()) };
+    let head = v.get("head").and_then(Value::as_str).unwrap_or_default().to_string();
+    store::meta_set(conn, super::META_INT_HEAD, &head)?;
+    store::set_phase(conn, task_id, phase::INTEGRATED)?;
+    store::queue_remove(conn, task_id)?;
+    let Some(env) = env_of(conn) else { return Ok(Vec::new()) };
+    let sync = GitOp {
+        op_id: format!("sync:{task_id}"),
+        kind: GitKind::SyncIntWorktree,
+        args: serde_json::json!({ "name": env.int_worktree_name(), "to": head }),
+    };
+    let release = GitOp {
+        op_id: format!("release:{task_id}"),
+        kind: GitKind::ReleaseLane,
+        args: serde_json::json!({
+            "task": task_id, "worktree": env.lane_worktree_name(&registry.alias_of(t.owner.as_deref().unwrap_or(""))),
+            "branch": t.branch, "to": head,
+        }),
+    };
+    let mut fx = Vec::new();
+    for op in [sync, release] {
+        if journal::insert_intent(conn, &op)? {
+            fx.push(Effect::Git(op));
+        }
+    }
+    if let Some(work) = work_store::work_by_id(conn, &t.work_id)? {
+        fx.push(Effect::Visible {
+            author: "chief".to_string(),
+            text: format!("Task {} is integrated at {}.", t.id, head.chars().take(8).collect::<String>()),
+            nonce: format!("ultra-integrated:{}:{}", work.id, t.id),
+            work_id: work.id,
+            audience: Audience::Team,
+        });
+    }
+    Ok(fx)
+}
+
+/// The fast-forward was refused (the ref moved under the compare-and-swap): back to the gate for a fresh candidate.
+fn ff_failed(conn: &Connection, task_id: &str, error: &str) -> R<Vec<Effect>> {
+    let failed = journal::count(conn, &format!("ff:{task_id}:"), journal::FAILED);
+    store::queue_remove(conn, task_id)?;
+    if failed >= 3 {
+        let why = format!("task {task_id} could not be fast-forwarded {failed} times: {error}");
+        store::block(conn, task_id, &why)?;
+        return Ok(vec![flag("chief", why)]);
+    }
+    store::set_phase(conn, task_id, phase::REVIEW_PASSED)?;
+    store::meta_set(conn, &format!("retest:{task_id}"), "1")?;
+    Ok(Vec::new())
 }

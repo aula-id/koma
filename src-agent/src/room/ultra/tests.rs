@@ -616,7 +616,8 @@ fn a_reviewer_rejection_sends_the_task_back_with_its_must_fix_and_an_approval_en
     assert_eq!(git(&r.env.worktree_path("ultra-r00m1234-al").expect("p"), &["rev-list", "--count", "HEAD"]), "3", "base + two commits");
     r.review("t1", "approve", &[]);
     r.settle();
-    assert_eq!(r.task("t1").phase, phase::REVIEW_PASSED);
+    // Review passed, and the one free test lease went straight to it: the candidate is built.
+    assert_eq!(r.task("t1").phase, phase::TESTING);
 }
 
 #[test]
@@ -1074,9 +1075,9 @@ mod actor {
 // ---- the manifest and the lock ----
 
 #[test]
-fn the_ultracode_manifest_loads_unready_with_unique_aliases_and_the_role_set() {
+fn the_ultracode_manifest_loads_ready_with_unique_aliases_and_the_role_set() {
     let reg = ultracode_with(|_| {});
-    assert!(!reg.preset.ready, "ultracode stays unready until the test gate and merge queue land");
+    assert!(reg.preset.ready, "ultracode is ready: the test gate, merge queue and land are in");
     assert_eq!(reg.preset.workflow, "ultracode");
     let mut aliases: Vec<String> = reg.avatars.keys().map(|a| reg.alias_of(a)).collect();
     let n = aliases.len();
@@ -1174,3 +1175,6 @@ fn a_removed_coders_running_task_goes_back_with_no_owner_and_its_branch_kept() {
     let work = r.co.active_work().expect("work");
     assert_eq!(latest_code(&work, "t1").map(|(_, a)| a.status), Some(S::Failed));
 }
+
+#[path = "gate_tests.rs"]
+mod gate_tests;

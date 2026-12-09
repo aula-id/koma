@@ -144,6 +144,11 @@ async fn the_wipe_frames_have_their_wire_shape() {
         serde_json::json!({"wipe_preview": {"next": "casual"}})
     );
     assert_eq!(serde_json::to_value(RoomClient::Wipe { token: "t".into() }).unwrap(), serde_json::json!({"wipe": {"token": "t"}}));
+    assert_eq!(serde_json::to_value(RoomClient::LandPreview).unwrap(), serde_json::json!("land_preview"));
+    assert_eq!(serde_json::to_value(RoomClient::Land { token: "t".into() }).unwrap(), serde_json::json!({"land": {"token": "t"}}));
+    let prompt = RoomServer::LandSummary { target: "main".into(), target_is_default: true, new_branch: false, integration_branch: "ultra/a/integration".into(), tasks: 5, commits: 9, adds: 312, dels: 40, files: 14, tested_on: "a81c0e2".into(), token: "t".into() };
+    assert_eq!(serde_json::from_value::<RoomServer>(serde_json::to_value(&prompt).unwrap()).unwrap(), prompt);
+    assert!(!prompt.is_history());
     assert_eq!(serde_json::to_value(RoomClient::SdkChecklist).unwrap(), serde_json::json!("sdk_checklist"));
     let done = RoomServer::WipeDone { token: "t".into() };
     assert_eq!(serde_json::from_value::<RoomServer>(serde_json::to_value(&done).unwrap()).unwrap(), done);
@@ -567,4 +572,26 @@ async fn a_live_secure_room_still_refuses_minion_and_budget() {
     }
     bench.stop();
     let _ = session.room.to_actor.send(ActorMsg::Shutdown);
+}
+
+#[test]
+fn a_status_frame_carries_busy_lanes_and_at_most_48_rows_with_the_idle_rest_counted() {
+    use crate::room::actor::LaneInfo;
+    let lane = |n: usize, phase: &str| LaneInfo { avatar: format!("coder-{n}"), phase: phase.into(), ..Default::default() };
+    let mut lanes: Vec<LaneInfo> = (0..200).map(|n| lane(n, "idle")).collect();
+    lanes[150].phase = "running".into();
+    lanes[199].waiting = "live lanes 5/5".into();
+    let (kept, more) = crate::room::wire::window_lanes(lanes.clone(), None);
+    assert_eq!((kept.len(), more), (48, 152));
+    assert!(kept.iter().any(|l| l.avatar == "coder-150") && kept.iter().any(|l| l.avatar == "coder-199"));
+    // A lane that holds a task is kept even when it is idle.
+    let swarm = crate::room::ultra::swarm::SwarmStatus {
+        tasks: vec![crate::room::ultra::swarm::SwarmTask { id: "t1".into(), phase: "review".into(), owner: "coder-120".into(), ..Default::default() }],
+        ..Default::default()
+    };
+    let (kept, _) = crate::room::wire::window_lanes(lanes, Some(&swarm));
+    assert!(kept.iter().any(|l| l.avatar == "coder-120"));
+    // Few lanes: all of them, nothing counted.
+    let (kept, more) = crate::room::wire::window_lanes((0..5).map(|n| lane(n, "idle")).collect(), None);
+    assert_eq!((kept.len(), more), (5, 0));
 }

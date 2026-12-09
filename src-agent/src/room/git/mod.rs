@@ -10,7 +10,9 @@
 
 pub mod journal;
 pub mod lock;
+pub mod merge;
 pub mod ops;
+pub mod testrun;
 
 use std::path::PathBuf;
 
@@ -55,6 +57,16 @@ impl GitEnv {
         Ok(self.worktrees_dir.join(name))
     }
 
+    /// The detached worktree the candidate is built and tested in.
+    pub fn test_worktree_name(&self) -> String {
+        format!("{}test", self.worktree_prefix())
+    }
+
+    /// The detached worktree read-only lanes see the integration head in.
+    pub fn int_worktree_name(&self) -> String {
+        format!("{}int", self.worktree_prefix())
+    }
+
     /// The prefix every worktree of this room shares.
     pub fn worktree_prefix(&self) -> String {
         format!("ultra-{}-", self.room8)
@@ -69,9 +81,8 @@ pub fn safe_component(name: &str) -> bool {
         && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.'))
 }
 
-/// The operations the daemon performs. `RunTests` is journaled in the same table
-/// but executed by the test runner (milestone M12), as are the candidate build,
-/// the fast-forward and the land.
+/// The operations the daemon performs. `RunTests` is journaled in the same table but is not a git
+/// op: it runs on the room's test runner, outside the git queue and the repo lock ([`testrun`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GitKind {
@@ -81,6 +92,20 @@ pub enum GitKind {
     SyncIntWorktree,
     RemoveWorktree,
     DeleteBranch,
+    /// Merge a reviewed task branch onto the integration head in the test worktree.
+    BuildCandidate,
+    /// Run the test command on the candidate. Not a git op: no repo lock around the run.
+    RunTests,
+    /// Move the integration ref to a tested candidate (compare-and-swap).
+    FastForward,
+    /// After a task integrates: free its lane's worktree and delete the task branch.
+    ReleaseLane,
+    /// Begin merging the integration head into the author's branch, leaving the markers there.
+    StartConflict,
+    /// Check the markers are gone and commit the author's resolution.
+    CommitConflict,
+    /// Fast-forward the user's target branch to the integration branch.
+    Land,
 }
 
 impl GitKind {
@@ -92,6 +117,13 @@ impl GitKind {
             GitKind::SyncIntWorktree => "sync_int_worktree",
             GitKind::RemoveWorktree => "remove_worktree",
             GitKind::DeleteBranch => "delete_branch",
+            GitKind::BuildCandidate => "build_candidate",
+            GitKind::RunTests => "run_tests",
+            GitKind::FastForward => "fast_forward",
+            GitKind::ReleaseLane => "release_lane",
+            GitKind::StartConflict => "start_conflict",
+            GitKind::CommitConflict => "commit_conflict",
+            GitKind::Land => "land",
         }
     }
 
@@ -103,6 +135,13 @@ impl GitKind {
             "sync_int_worktree" => GitKind::SyncIntWorktree,
             "remove_worktree" => GitKind::RemoveWorktree,
             "delete_branch" => GitKind::DeleteBranch,
+            "build_candidate" => GitKind::BuildCandidate,
+            "run_tests" => GitKind::RunTests,
+            "fast_forward" => GitKind::FastForward,
+            "release_lane" => GitKind::ReleaseLane,
+            "start_conflict" => GitKind::StartConflict,
+            "commit_conflict" => GitKind::CommitConflict,
+            "land" => GitKind::Land,
             _ => return None,
         })
     }
