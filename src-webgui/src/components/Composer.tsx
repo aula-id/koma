@@ -58,7 +58,7 @@ import { ModelPicker } from './ModelPicker'
 import { EffortPicker } from './EffortPicker'
 import { ModeSelector } from './ModeSelector'
 import { UltraChip } from './UltraChip'
-import { ULTRA_WEB_REPLY, isUltraCommand } from '../lib/ultra'
+import { ULTRA_WEB_REPLY, shouldInterceptUltra } from '../lib/ultra'
 import { CatMascot } from './CatMascot'
 import { DiagramSketch } from './DiagramVisual'
 import {
@@ -499,7 +499,7 @@ export function Composer() {
     if (!text && !stagedPaste) return
     // `/ultra` opens in the terminal. Replied to here only when the snapshot carries `ultra`
     // (the coding daemon's dev gate); otherwise the text is an ordinary message.
-    if (useKoma.getState().session.ultra && isUltraCommand(text) && !stagedPaste) {
+    if (shouldInterceptUltra(useKoma.getState().session.ultra, text, stagedPaste)) {
       showToast(ULTRA_WEB_REPLY, 'info')
       editorApi.current?.setMarkdown('')
       setInput('')
