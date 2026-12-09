@@ -340,7 +340,7 @@ fn budget_file(tmp: &Tmp) -> Option<String> {
 }
 
 fn propose(book: &ModelBook, edits: Vec<BudgetEdit>) -> (String, String, String) {
-    let RoomServer::Proposal { id, what, title, body, base_revision, .. } = book.propose_budget(edits).expect("proposal") else { unreachable!() };
+    let RoomServer::Proposal { id, what, title, body, base_revision, .. } = RoomServer::from(book.propose_budget(edits).expect("proposal").note) else { unreachable!() };
     assert_eq!((what.as_str(), title.as_str()), ("budget", "Save budget for every project?"));
     (id, base_revision, body)
 }

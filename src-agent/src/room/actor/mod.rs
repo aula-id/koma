@@ -73,6 +73,8 @@ pub struct RoomConfig {
     pub git: Option<crate::room::git::GitEnv>,
     /// `budget.toml` as read at start, so the first admission already honours it.
     pub budget: Option<BudgetApply>,
+    /// The chief's `propose_minion`/`propose_model`. Empty in a room with no proposals.
+    pub proposer: crate::room::ultra::proposer::ProposerSlot,
 }
 
 impl Default for RoomConfig {
@@ -86,6 +88,7 @@ impl Default for RoomConfig {
             workspace: None,
             git: None,
             budget: None,
+            proposer: Default::default(),
         }
     }
 }
@@ -373,6 +376,7 @@ impl RoomActor {
                 }
                 ActorMsg::GetBudget => self.emit_budget(),
                 ActorMsg::GoalBudget { delta } => self.on_goal_budget(delta),
+                ActorMsg::DropGoalAsk => self.on_drop_goal_ask(),
                 ActorMsg::DecideGoal { id, yes, base_revision } => self.on_goal_decide(&id, yes, &base_revision),
                 ActorMsg::Resync => {
                     self.emit_checklist();
@@ -389,6 +393,14 @@ impl RoomActor {
                 ActorMsg::SetTarget { target, confirm_default_branch } => self.on_set_target(target, confirm_default_branch),
                 ActorMsg::ClearTarget => self.on_clear_target(),
                 ActorMsg::AskTarget { reason, by_chief } => self.on_ask_target(reason, by_chief),
+                ActorMsg::Proposal { note, replaced } => {
+                    self.on_drop_goal_ask();
+                    for id in replaced {
+                        self.emit(RoomEvent::ProposalClosed { id, outcome: "replaced".into() });
+                    }
+                    self.emit(RoomEvent::Proposal(note));
+                }
+                ActorMsg::TellChief(text) => self.tell_chief_of(text),
                 ActorMsg::Browse => self.emit(RoomEvent::Browse(self.coordinator.policy().browse(&self.shelf))),
                 ActorMsg::Open { key } => match crate::room::browse::item(&self.shelf, &key) {
                     Some(item) => self.emit(RoomEvent::Item(item)),
@@ -1455,7 +1467,7 @@ impl RoomActor {
             registry,
             Arc::clone(&self.builtins),
             self.to_actor.clone(),
-        ));
+        ).with_proposer(self.config.proposer.clone()));
         let (inject_tx, inject_rx) = unbounded_channel();
         let (ev_tx, mut ev_rx) = unbounded_channel();
         let task = tokio::spawn(run_lane(config, Arc::clone(&self.model), router, inject_rx, ev_tx));

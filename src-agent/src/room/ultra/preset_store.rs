@@ -90,12 +90,14 @@ pub enum Change {
     ClearModel { avatar: String, lane: LaneKind },
     UpsertMinion(UserMinion),
     RemoveMinion { id: String },
+    /// Drop the stored models of a minion that was just removed, so they don't linger as warnings.
+    ForgetModels { avatar: String },
 }
 
 impl Change {
     pub fn file(&self) -> Part {
         match self {
-            Change::SetModel { .. } | Change::ClearModel { .. } => Part::Models,
+            Change::SetModel { .. } | Change::ClearModel { .. } | Change::ForgetModels { .. } => Part::Models,
             Change::UpsertMinion(_) | Change::RemoveMinion { .. } => Part::Minions,
         }
     }
@@ -341,6 +343,12 @@ impl PresetStore {
                     text: models_text(&self.preset, &layer),
                     warnings,
                 })
+            }
+            Change::ForgetModels { avatar } => {
+                let mut layer = self.models_layer(text, &mut warnings);
+                layer.set(avatar, LaneKind::Chat, None);
+                layer.set(avatar, LaneKind::Work, None);
+                Ok(Planned { diff: vec![format!("forget the models of {avatar}")], text: models_text(&self.preset, &layer), warnings })
             }
             Change::UpsertMinion(minion) => {
                 let mut layer = self.minions_layer(text, &mut warnings);

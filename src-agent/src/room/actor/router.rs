@@ -108,6 +108,8 @@ pub struct RoomToolRouter {
     shelf_allow: Vec<String>,
     tools: Vec<ToolSpec>,
     to_actor: UnboundedSender<ActorMsg>,
+    /// The chief's proposal tools. Empty in a room that has none.
+    proposer: crate::room::ultra::proposer::ProposerSlot,
 }
 
 impl RoomToolRouter {
@@ -175,6 +177,39 @@ impl RoomToolRouter {
             shelf_allow,
             tools,
             to_actor,
+            proposer: Default::default(),
+        }
+    }
+
+    /// Offer the chief `propose_minion` and `propose_model` once the slot holds a proposer.
+    pub fn with_proposer(mut self, proposer: crate::room::ultra::proposer::ProposerSlot) -> Self {
+        self.proposer = proposer;
+        self
+    }
+
+    /// The chief's proposal tools, when this room has them.
+    fn proposals(&self) -> Option<&Arc<dyn crate::room::ultra::proposer::Proposer>> {
+        if self.lane.is_chief { self.proposer.get() } else { None }
+    }
+
+    /// `propose_minion` and `propose_model` only ever propose: they validate the draft with the
+    /// store's own rules, tell the user, and return. Nothing is written until the user's Decide.
+    fn run_propose(&self, proposer: &Arc<dyn crate::room::ultra::proposer::Proposer>, name: &str, args: &Value) -> ToolRun {
+        let text = |key: &str| args.get(key).and_then(Value::as_str).unwrap_or("").trim().to_string();
+        let outcome = if name == "propose_minion" {
+            proposer.propose_minion(args)
+        } else {
+            proposer.propose_model(&text("avatar"), &text("lane"), &text("model"))
+        };
+        match outcome {
+            Ok(proposed) => {
+                self.tell_actor(ActorMsg::Proposal { note: proposed.note, replaced: proposed.replaced });
+                ToolRun {
+                    result: json!({ "ok": true, "note": "The user now sees your suggestion and decides. Nothing is saved yet; wait for their answer." }).to_string(),
+                    ..Default::default()
+                }
+            }
+            Err(why) => ToolRun { result: format!("error: {why}"), ..Default::default() },
         }
     }
 
@@ -344,6 +379,9 @@ impl ToolRouter for RoomToolRouter {
         let denied = crate::tool::policy::current();
         let mut tools = self.tools.clone();
         tools.retain(|t| !denied.iter().any(|p| crate::tool::policy::glob_match(p, &t.name)));
+        if self.proposals().is_some() {
+            tools.extend(crate::room::ultra::proposer::tool_specs());
+        }
         tools
     }
 
@@ -356,6 +394,13 @@ impl ToolRouter for RoomToolRouter {
                 result: crate::tool::policy::refusal(name),
                 events: Vec::new(),
                 ..Default::default()
+            };
+        }
+        if crate::room::ultra::proposer::TOOL_NAMES.contains(&name) {
+            let args = Self::args_of(call);
+            return match self.proposals() {
+                Some(proposer) => self.run_propose(proposer, name, &args),
+                None => ToolRun { result: format!("error: tool '{name}' is not available to this lane"), ..Default::default() },
             };
         }
         // Only tools this lane was offered may run; a forged name is refused.

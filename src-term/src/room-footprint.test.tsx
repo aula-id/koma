@@ -19,7 +19,7 @@ import { useEffect, useState } from "react"
 import { testRender } from "@opentui/react/test-utils"
 import { RoomView } from "./room.tsx"
 import { capLines, reduceLines, type Line } from "./room-turns.ts"
-import type { ChecklistSlot, HelloInfo, LaneInfo, RoomFrame } from "./room-link.ts"
+import type { ChecklistSlot, HelloInfo, LaneInfo, MinionBrief, MinionRow, MinionsPage, RoomFrame } from "./room-link.ts"
 import { memoryFootprint } from "./footprint.ts"
 import { fullSweep } from "./pressure.ts"
 import { themeFor } from "./theme.ts"
@@ -165,4 +165,165 @@ test.skipIf(!CHILD)("child room footprint: casual chat, three lanes streaming", 
   expect(mean(samples.slice(-3)) - mean(samples.slice(0, 3))).toBeLessThan(STEADY_BUDGET)
   // No upward trend: the last three windows do not average above the three before them.
   expect(mean(lastThree) - mean(samples.slice(-6, -3))).toBeLessThan(TREND_SLACK)
+}, 600_000)
+
+
+// ---- scenario (c): 200 defined lanes, a few 1 MiB briefs, the /minion panel ------------------------------
+
+const PAGE_ROWS = 48
+const TOTAL_LANES = 200
+const BIG = 1 << 20
+
+/** The team the panel pages through: the locked lineup, then user lanes, every 70th with a 1 MiB brief. */
+export function team(total = TOTAL_LANES): MinionRow[] {
+  const locked: MinionRow[] = hello.lineup.map((m) => ({ id: m.avatar, display: m.display, alias: m.alias, kind: m.role, origin: "preset", brief_bytes: 0, chat: "Opus", work: "Haiku" }))
+  const mine = Array.from({ length: total - locked.length }, (_, i): MinionRow => ({
+    id: `coder-n${String(i).padStart(3, "0")}`, display: `n${i}`, alias: `N${i % 10}`, kind: "coder", origin: "user", brief_bytes: i % 70 === 0 ? BIG : 40, chat: "default", work: "Sonnet",
+  }))
+  return [...locked, ...mine]
+}
+
+export function pageOf(rows: MinionRow[], offset: number): MinionsPage {
+  return { rows: rows.slice(offset, offset + PAGE_ROWS), kinds: [{ kind: "coder", prefix: "coder-", used: rows.length - 3, tools: ["read", "write", "bash", "group_task_complete"], shelf: ["get"] }], total: rows.length, offset, revision: "r1" }
+}
+
+test("the scenario (c) team has 200 lanes, pages of 48 and a few 1 MiB briefs that never ride in a page", () => {
+  const rows = team()
+  expect(rows).toHaveLength(TOTAL_LANES)
+  expect(rows.filter((r) => r.brief_bytes === BIG).length).toBeGreaterThanOrEqual(2)
+  const page = pageOf(rows, 192)
+  expect(page.rows).toHaveLength(8)
+  expect(JSON.stringify(pageOf(rows, 0)).length).toBeLessThan(20_000)
+})
+
+async function scenarioC() {
+  const theme = themeFor("dark")
+  const rows = team()
+  const wide = rows.find((r) => r.brief_bytes === BIG && r.origin === "user")!
+  let setDraft: (text: string) => void = () => {}
+  function Harness() {
+    const [draft, setD] = useState("")
+    const [page, setPage] = useState<MinionsPage | null>(null)
+    const [loaded, setLoaded] = useState<MinionBrief | null>(null)
+    useEffect(() => { setDraft = setD; return () => { setDraft = () => {} } }, [])
+    return (
+      <RoomView
+        theme={theme} lines={[]} panes={{ lanes: "", swim: "", shelf: "", map: "", table: [] }} counts={{ open: 0, verified: 0, returned: 0, reports: 0 }} phase="connected"
+        draft={draft} onDraft={setD} onSend={() => {}} hello={hello} ultra
+        minion={{
+          page, loaded, check: null,
+          onList: (offset) => setPage(pageOf(rows, offset)),
+          // A fresh 1 MiB string per fetch, as a frame off the socket would be.
+          onGet: (id) => setLoaded({ id, brief: "word ".repeat(BIG / 5) }),
+          onDraft: () => {}, onPropose: () => {}, onRemove: () => {},
+          onDrop: () => setLoaded(null),
+        }}
+      />
+    )
+  }
+  const view = await testRender(<Harness />, { width: 110, height: 40 })
+  const idle = async (passes = 2) => { for (let i = 0; i < passes; i++) { await Bun.sleep(5); await view.waitForVisualIdle(); await view.renderOnce() } }
+  const press = async (key: string) => {
+    if (key === "enter") await view.mockInput.pressEnter()
+    else if (key === "escape") view.mockInput.pressEscape()
+    else if (key === "pagedown") view.mockInput.pressKey("\x1b[6~")
+    else if (key === "pageup") view.mockInput.pressKey("\x1b[5~")
+    else if (key === "down") view.mockInput.pressArrow("down")
+    else view.mockInput.pressKeys([key])
+    await idle(1)
+  }
+  // A frame can still hold the output buffer: read again.
+  const grab = async () => {
+    for (let attempt = 0; attempt < 50; attempt++) {
+      try { return view.captureCharFrame() } catch { await Bun.sleep(20) }
+    }
+    return ""
+  }
+  await idle(4)
+  fullSweep()
+  await idle(2)
+  const first = memoryFootprint()
+  const WINDOWS = 8
+  const samples: number[] = []
+  let sawPanel = false
+  let sawBrief = false
+  for (let w = 0; w < WINDOWS; w++) {
+    for (let round = 0; round < 3; round++) {
+      // Open the panel, page through all 200 lanes, open one 1 MiB brief for edit, close it, back out.
+      setDraft("/minion")
+      await idle(1)
+      await press("enter")
+      await idle(2)
+      sawPanel ||= (await grab()).includes("minions")
+      for (let i = 0; i < 12; i++) await press("pagedown")
+      // Back to the top, then down to the wide lane's row on its page.
+      for (let i = 0; i < 12; i++) await press("pageup")
+      await idle(2)
+      const at = rows.indexOf(wide)
+      for (let i = 0; i < at; i++) await press("down")
+      await idle(3)
+      await press("e")
+      await idle(3)
+      sawBrief ||= (await grab()).includes(`Edit ${wide.id}`)
+      await press("escape") // closes the form and drops the brief
+      await idle(2)
+      await press("escape") // leaves the panel
+      await idle(2)
+    }
+    const reads: number[] = []
+    for (let r = 0; r < 3; r++) {
+      fullSweep()
+      await Bun.sleep(300)
+      reads.push(memoryFootprint())
+    }
+    samples.push(Math.min(...reads))
+  }
+  setDraft("")
+  await idle(3)
+  fullSweep()
+  await Bun.sleep(300)
+  const after = memoryFootprint()
+  view.renderer.destroy()
+  return { first, samples, after, sawPanel, sawBrief }
+}
+
+test.skipIf(!OPT_IN || CHILD)("room footprint (c): 200 lanes, 1 MiB briefs, the /minion panel paged and a brief opened, stays under 90 MB and returns to baseline (child bun, NODE_ENV=production)", async () => {
+  const env: Record<string, string> = {}
+  for (const [key, value] of Object.entries(process.env)) if (value !== undefined) env[key] = value
+  delete env.KOMA_TERM_PROFILE
+  env.NODE_ENV = "production"
+  const dir = mkdtempSync(join(tmpdir(), "room-footprint-c-"))
+  const config = join(dir, "bunfig.toml")
+  writeFileSync(config, "")
+  const proc = Bun.spawn(
+    [process.execPath, `--config=${config}`, "test", "--preload", "./src/prod-act-shim.ts", "--preload", "./src/perf-guard-install.ts", "--preload", "./test-preload.ts", "./src/room-footprint.test.tsx", "-t", "child footprint scenario c"],
+    { cwd: `${import.meta.dir}/..`, env: { ...env, KOMA_TERM_FOOTPRINT_CHILD: "1" }, stdout: "pipe", stderr: "pipe" },
+  )
+  const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()])
+  const code = await proc.exited
+  rmSync(dir, { recursive: true, force: true })
+  const report = /room-footprint-c: (.*)/.exec(out + err)?.[1] ?? "no report"
+  console.log(`child ${report}`)
+  if (code !== 0) console.log((out + err).slice(-4000))
+  expect(report).not.toBe("no report")
+  expect(code).toBe(0)
+}, 900_000)
+
+test.skipIf(!CHILD)("child footprint scenario c: the minion panel over 200 lanes", async () => {
+  expect(process.env.NODE_ENV).toBe("production")
+  const { first, samples, after, sawPanel, sawBrief } = await scenarioC()
+  const mb = (n: number) => (n / MIB).toFixed(1)
+  console.log(`room-footprint-c: first paint ${mb(first)} MiB, windows ${samples.map(mb).join(" ")} MiB, after close ${mb(after)} MiB, ceiling ${CEILING / MIB} MiB`)
+  expect(sawPanel).toBe(true)
+  expect(sawBrief).toBe(true)
+  const sorted = [...samples].sort((a, b) => a - b)
+  expect(sorted[Math.floor(sorted.length / 2)]!).toBeLessThan(CEILING)
+  expect(Math.max(...samples)).toBeLessThan(CEILING + TRANSIENT)
+  const mean = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length
+  expect(mean(samples.slice(-3)) - mean(samples.slice(-6, -3))).toBeLessThan(TREND_SLACK)
+  // Growth from first paint is the code and the rendered panel warming up, bounded like scenario (a).
+  expect(samples[samples.length - 1]! - first).toBeLessThan(GROWTH_BUDGET)
+  // Once the cards are closed the footprint is back at the steady figure of the first window: the
+  // briefs that were opened did not stay.
+  expect(after - samples[0]!).toBeLessThan(STEADY_BUDGET)
 }, 600_000)

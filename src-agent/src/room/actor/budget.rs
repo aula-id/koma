@@ -314,6 +314,13 @@ impl RoomActor {
         self.emit(RoomEvent::GoalAsk { id, title: format!("Raise this goal's limit to {}?", usd(to)), body, base_revision: self.budget_revision.clone() });
     }
 
+    /// Another proposal opened: the goal's raise is closed unanswered (nothing is applied).
+    pub(super) fn on_drop_goal_ask(&mut self) {
+        if let Some(ask) = self.goal_ask.take() {
+            self.emit(RoomEvent::GoalClosed { id: ask.id, outcome: "replaced".into() });
+        }
+    }
+
     /// The answer to a [`RoomEvent::GoalAsk`]. Single use: whatever the answer, a second one finds nothing.
     pub(super) fn on_goal_decide(&mut self, id: &str, yes: bool, base_revision: &str) {
         let Some(ask) = self.goal_ask.take().filter(|a| a.id == id) else {

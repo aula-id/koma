@@ -21,6 +21,8 @@ export type RoomFrame =
   | { type: "notice"; text: string }
   | ({ type: "proposal" } & Proposal)
   | { type: "proposal_closed"; id: string; outcome: string }
+  | ({ type: "minions" } & MinionsPage)
+  | ({ type: "minion" } & MinionBrief)
   | { type: "pasted"; insert: string }
   | { type: "browse"; shelf: ShelfRow[]; goals: Goal[]; reports: Report[] }
   | { type: "item"; key: string; revision: number; updated: number; content: string }
@@ -129,8 +131,23 @@ export type EventInfo = { at_ms: number; avatar: string; marker: string; label: 
 
 /** A model registered in the coding agent. `available: false` rows (ClaudeAI (Plan) in /ultra) are listed but cannot be picked. */
 export type ModelChoice = { id: string; name: string; model_id: string; provider: string; available?: boolean; reason?: string }
-/** A save waiting for the user's yes or no. `base_revision` goes back unchanged in `decide`. */
-export type Proposal = { id: string; what: string; title: string; body: string; warnings: string[]; base_revision: string }
+/**
+ * A save waiting for the user's yes or no. `base_revision` goes back unchanged in `decide`. `draft`
+ * is what was proposed: a minion proposal carries its whole brief, so the card can show all of it.
+ */
+export type Proposal = { id: string; what: string; title: string; body: string; warnings: string[]; base_revision: string; draft?: Record<string, unknown> }
+
+/** One row of the `/minion` panel. No brief: only its size. `chat`/`work` are model labels, `-` for a lane the member lacks. */
+export type MinionRow = { id: string; display: string; alias: string; kind: string; origin: string; brief_bytes: number; chat: string; work: string }
+/** A kind of lane the preset lets the user add; `used` is a count for display, not a limit. */
+export type MinionKind = { kind: string; prefix: string; used: number; tools: string[]; shelf: string[] }
+/** One page of the team (at most 48 rows), with the revision of `minions.toml` it was read from. */
+export type MinionsPage = { rows: MinionRow[]; kinds: MinionKind[]; total: number; offset: number; revision: string }
+/** One minion's brief and narrowing, fetched for the edit card and dropped when it closes. */
+export type MinionBrief = { id: string; brief: string; tools?: string[]; shelf?: string[] }
+/** A minion as the add and edit steps build it. The role is never sent: it comes from the kind. */
+export type MinionDraft = { id: string; kind: string; display?: string; alias?: string; brief?: string; tools?: string[]; shelf?: string[]; chat_model?: string; work_model?: string }
+export type DraftError = { field: string; text: string }
 /** What one lane of one avatar runs. */
 export type LaneRow = { avatar: string; display: string; lane: string; model: string }
 
@@ -336,10 +353,33 @@ export function parseRoomFrame(value: unknown): RoomFrame | null {
     return {
       type: "proposal", id: String(proposal.id ?? ""), what: String(proposal.what ?? ""), title: String(proposal.title ?? ""), body: String(proposal.body ?? ""),
       warnings: Array.isArray(proposal.warnings) ? (proposal.warnings as unknown[]).map(String) : [], base_revision: String(proposal.base_revision ?? ""),
+      draft: proposal.draft && typeof proposal.draft === "object" && !Array.isArray(proposal.draft) ? proposal.draft as Record<string, unknown> : undefined,
     }
   }
   const proposalClosed = body("proposal_closed")
   if (proposalClosed) return { type: "proposal_closed", id: String(proposalClosed.id ?? ""), outcome: String(proposalClosed.outcome ?? "") }
+  const minions = body("minions")
+  if (minions) {
+    const rows = Array.isArray(minions.rows) ? minions.rows as Record<string, unknown>[] : []
+    const kinds = Array.isArray(minions.kinds) ? minions.kinds as Record<string, unknown>[] : []
+    const strings = (value: unknown) => Array.isArray(value) ? (value as unknown[]).map(String) : []
+    return {
+      type: "minions",
+      rows: rows.map((r) => ({
+        id: String(r.id ?? ""), display: String(r.display ?? ""), alias: String(r.alias ?? ""), kind: String(r.kind ?? ""),
+        origin: String(r.origin ?? "preset"), brief_bytes: Number(r.brief_bytes ?? 0), chat: String(r.chat ?? "-"), work: String(r.work ?? "-"),
+      })),
+      kinds: kinds.map((k) => ({ kind: String(k.kind ?? ""), prefix: String(k.prefix ?? ""), used: Number(k.used ?? 0), tools: strings(k.tools), shelf: strings(k.shelf) })),
+      total: Number(minions.total ?? rows.length),
+      offset: Number(minions.offset ?? 0),
+      revision: String(minions.revision ?? ""),
+    }
+  }
+  const minion = body("minion")
+  if (minion) {
+    const list = (value: unknown) => Array.isArray(value) ? (value as unknown[]).map(String) : undefined
+    return { type: "minion", id: String(minion.id ?? ""), brief: String(minion.brief ?? ""), tools: list(minion.tools), shelf: list(minion.shelf) }
+  }
   const pasted = body("pasted")
   if (pasted) return { type: "pasted", insert: String(pasted.insert ?? "") }
   const wipe = body("wipe_summary")
@@ -499,6 +539,31 @@ export class RoomLink {
   /** `/budget +5`: ask to raise this goal's limits. Answered by a `proposal` frame; only `decide` applies it. */
   goalBudget(delta: number): void {
     this.send({ goal_budget: { delta } })
+  }
+
+  /** `/minion`: one page of the team (rows carry no briefs), from `offset`. */
+  listMinions(offset = 0): void {
+    this.send({ list_minions: { offset } })
+  }
+
+  /** One minion's brief, for the edit card. */
+  getMinion(id: string): void {
+    this.send({ get_minion: { id } })
+  }
+
+  /** A dry run of a minion being typed; answered by `draft_check`. Nothing is written. */
+  minionDraft(draft: MinionDraft): void {
+    this.send({ minion_draft: { draft } })
+  }
+
+  /** Ask what saving a minion for every project would do; answered by a `proposal`. Nothing is saved yet. */
+  proposeMinion(draft: MinionDraft): void {
+    this.send({ propose_minion: { draft } })
+  }
+
+  /** Ask what deleting one of the user's own minions would do; answered by a `proposal`. */
+  removeMinion(id: string): void {
+    this.send({ remove_minion: { id } })
   }
 
   close(): void {

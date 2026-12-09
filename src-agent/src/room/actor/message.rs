@@ -53,6 +53,8 @@ pub enum ActorMsg {
     GetBudget,
     /// `/budget +usd`: ask to raise this goal's all-of limits. Applied only by [`ActorMsg::DecideGoal`].
     GoalBudget { delta: f64 },
+    /// A proposal of the store opened: only one is open at a time, so a goal's raise closes.
+    DropGoalAsk,
     /// The user's answer to a [`RoomEvent::GoalAsk`].
     DecideGoal { id: String, yes: bool, base_revision: String },
     /// A proof check finished in the background.
@@ -68,6 +70,11 @@ pub enum ActorMsg {
     GetChecklist,
     /// Always answered with a `Checklist` event, empty when the preset has no checklist.
     GetChecklistAlways,
+    /// The chief's `propose_minion` or `propose_model` passed its checks: show the user the card.
+    /// `replaced` are the proposals it closed.
+    Proposal { note: crate::room::ultra::proposer::ProposalNote, replaced: Vec<String> },
+    /// Tell the chief what the user decided about a proposal it made.
+    TellChief(String),
     /// A daemon git op finished off the actor's thread: settle its journal row and move its task on.
     GitDone { op_id: String, result: Result<serde_json::Value, String> },
     /// Stop the room.
@@ -105,6 +112,10 @@ pub enum RoomEvent {
     GoalAsk { id: String, title: String, body: String, base_revision: String },
     /// The raise is over: `saved`, `discarded`, `expired`, `stale` or `failed`.
     GoalClosed { id: String, outcome: String },
+    /// A save waiting for the user's yes or no, proposed by the chief.
+    Proposal(crate::room::ultra::proposer::ProposalNote),
+    /// A proposal is over (`replaced` when a newer one took its place).
+    ProposalClosed { id: String, outcome: String },
     /// The room is closing.
     Closed,
 }

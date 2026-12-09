@@ -37,7 +37,7 @@ test("the casual vocabulary comes from the hello: computed head, roster people, 
   expect(vocab.roster.people.map((p) => p.label)).toEqual(["@chief", "@coder"])
   expect(vocab.placeholder).toContain("@coder")
   // Only what this terminal can run is offered, in manifest order, with /stop before /leave.
-  expect(vocab.roster.commands.map((c) => c.label)).toEqual(["/model", "/status", "/budget", "/target", "/checklist", "/stop", "/leave"])
+  expect(vocab.roster.commands.map((c) => c.label)).toEqual(["/model", "/minion", "/status", "/budget", "/target", "/checklist", "/stop", "/leave"])
   expect(vocab.ink.coder).toBe("success")
   expect(vocab.ink.chief).toBe("accent")
   expect(JSON.stringify(vocab)).not.toMatch(/secure|\/shelf|@red/)
@@ -60,4 +60,16 @@ test("a user lane in the roster is addressable and a typo is judged against the 
 test("the checklist and target commands take no argument and /stop offers the roster", () => {
   const vocab = vocabFor(casual)
   expect(suggest("/stop ", vocab.roster).rows.map((r) => r.label)).toEqual(["all", "coder"])
+})
+
+test("the security preset inside an ultra room gains /minion; the shipping security room's own hello does not", () => {
+  expect(vocabFor(security)).toBe(SECURITY_VOCAB)
+  const ultra = vocabFor({ ...security, commands: ["model", "minion", "status"] })
+  expect(ultra.roster.commands.map((c) => c.label)).toEqual(["/model", "/minion", "/status", "/shelf", "/trajectory", "/report", "/screen", "/stop", "/security", "/leave"])
+  expect(ultra.roster.screens).toContain("/minion")
+  expect(classify("/minion", ultra.roster)).toEqual({ kind: "message" })
+  expect(classify("/minion x", ultra.roster)).toEqual({ kind: "args", word: "/minion" })
+  expect(ultra.head).toBe("secure room")
+  // The constants themselves are untouched.
+  expect(COMMANDS.map((c) => c.label)).not.toContain("/minion")
 })

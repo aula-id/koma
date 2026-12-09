@@ -72,22 +72,7 @@ impl ModelBook {
                 if !lane_exists(avatar, kind) {
                     continue;
                 }
-                let lane = registry.lane_model(avatar, kind);
-                let label = match lane.model.as_deref().filter(|m| !m.is_empty()) {
-                    None => "session default".to_string(),
-                    Some(model) => {
-                        let shown = self
-                            .choices
-                            .iter()
-                            .find(|(c, _)| c.id == model || c.model_id == model || c.name == model)
-                            .map(|(c, _)| c.name.clone())
-                            .unwrap_or_else(|| model.to_string());
-                        match lane.effort.as_deref().filter(|e| !e.is_empty()) {
-                            Some(effort) => format!("{shown} · {effort}"),
-                            None => shown,
-                        }
-                    }
-                };
+                let label = self.lane_label(&registry, avatar, kind);
                 rows.push(LaneRow {
                     avatar: avatar.clone(),
                     display: registry.display_of(avatar).to_string(),
@@ -97,6 +82,31 @@ impl ModelBook {
             }
         }
         rows
+    }
+
+    /// The registry handle the book reads, for the pieces of a room that share it.
+    pub fn registry_handle(&self) -> Arc<RegistryHandle> {
+        Arc::clone(&self.registry)
+    }
+
+    /// What one lane runs, as the pickers name it.
+    fn lane_label(&self, registry: &crate::room::registry::Registry, avatar: &str, kind: LaneKind) -> String {
+        let lane = registry.lane_model(avatar, kind);
+        match lane.model.as_deref().filter(|m| !m.is_empty()) {
+            None => "session default".to_string(),
+            Some(model) => {
+                let shown = self
+                    .choices
+                    .iter()
+                    .find(|(c, _)| c.id == model || c.model_id == model || c.name == model)
+                    .map(|(c, _)| c.name.clone())
+                    .unwrap_or_else(|| model.to_string());
+                match lane.effort.as_deref().filter(|e| !e.is_empty()) {
+                    Some(effort) => format!("{shown} · {effort}"),
+                    None => shown,
+                }
+            }
+        }
     }
 
     /// The registry as it is now: the hello reads the preset's layout and roster from it.
@@ -549,6 +559,13 @@ mod tests {
 
 #[path = "models_ultra.rs"]
 mod ultra_impl;
+
+#[path = "minions_ultra.rs"]
+mod minions_impl;
+
+#[cfg(test)]
+#[path = "minions_ultra_tests.rs"]
+mod minions_tests;
 
 #[cfg(test)]
 #[path = "models_ultra_tests.rs"]
