@@ -189,7 +189,6 @@ pub fn delete_branch(dir: &Path, name: &str) -> Result<(), String> {
 }
 
 /// Move `refname` to `new` only if it still holds `old` (compare-and-swap).
-#[allow(dead_code)] // the merge queue and the wipe (M12) use it
 pub fn update_ref_cas(dir: &Path, refname: &str, new: &str, old: &str) -> Result<(), String> {
     run_ok(dir, &["update-ref", refname, new, old]).map(|_| ())
 }
@@ -276,6 +275,67 @@ pub fn commit_all(dir: &Path, message: &str) -> Result<Option<String>, String> {
     Ok(rev_parse(dir, "HEAD"))
 }
 
+/// Run `git args` as koma and keep the exit status: the caller reads a failure (a merge that
+/// conflicts) instead of getting an error string.
+pub fn exec_as_koma(dir: &Path, args: &[&str]) -> Result<Captured, String> {
+    let mut all: Vec<&str> = IDENTITY.to_vec();
+    all.extend_from_slice(args);
+    exec(&all, dir, OP_TIMEOUT_MS)
+}
+
+/// Whether a merge is half done here (`MERGE_HEAD` exists).
+pub fn has_merge_head(dir: &Path) -> bool {
+    exec(&["rev-parse", "-q", "--verify", "MERGE_HEAD"], dir, READ_TIMEOUT_MS).is_ok_and(|o| o.ok())
+}
+
+/// The paths a merge left unmerged (conflicted).
+pub fn unmerged_files(dir: &Path) -> Vec<String> {
+    run_ok(dir, &["diff", "--name-only", "--diff-filter=U"]).map(|t| t.lines().map(str::to_string).filter(|l| !l.is_empty()).collect()).unwrap_or_default()
+}
+
+/// Folders a test run fills and a clean must not wipe: rebuilding them would make every test
+/// lease start cold.
+pub const CACHE_DIRS: [&str; 6] = ["target", "node_modules", ".venv", "__pycache__", ".pytest_cache", ".cache"];
+
+/// `reset --hard` and `clean -fdx`, keeping the [`CACHE_DIRS`]. Ignored files go too, so a
+/// candidate never inherits another task's build leftovers.
+pub fn reset_clean_keep_caches(dir: &Path) -> Result<(), String> {
+    run_ok(dir, &["reset", "--hard", "-q"])?;
+    let mut args: Vec<String> = vec!["clean".into(), "-fdxq".into()];
+    for d in CACHE_DIRS {
+        args.push("-e".into());
+        args.push(d.into());
+    }
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    run_ok(dir, &refs).map(|_| ())
+}
+
+/// Changed and untracked files (every file inside an untracked folder, not the folder), as paths
+/// relative to the worktree. A deletion is listed with its status letter `D`.
+pub fn status_files(dir: &Path) -> Result<Vec<(String, String)>, String> {
+    let text = run_ok(dir, &["status", "--porcelain=v1", "-z", "-uall"])?;
+    let mut out = Vec::new();
+    let mut parts = text.split('\0').filter(|p| !p.is_empty());
+    while let Some(entry) = parts.next() {
+        if entry.len() < 4 {
+            continue;
+        }
+        let (code, path) = entry.split_at(2);
+        let code = code.trim().to_string();
+        // A rename or copy carries its source as the next entry.
+        if code.starts_with('R') || code.starts_with('C') {
+            let _ = parts.next();
+        }
+        out.push((code, path.trim_start().to_string()));
+    }
+    Ok(out)
+}
+
+/// `git checkout --detach <rev>`.
+pub fn checkout_detach(dir: &Path, rev: &str) -> Result<(), String> {
+    run_ok(dir, &["checkout", "-q", "--detach", rev]).map(|_| ())
+}
+
 /// The body of the commit `rev` names.
 pub fn commit_message(dir: &Path, rev: &str) -> Option<String> {
     query(dir, &["log", "-1", "--format=%B", rev])
@@ -303,7 +363,6 @@ pub fn diff(dir: &Path, from: &str, to: &str) -> Result<String, String> {
 }
 
 /// Whether `ancestor` is an ancestor of (or equal to) `descendant`.
-#[allow(dead_code)] // the merge queue and the wipe (M12) use it
 pub fn is_ancestor(dir: &Path, ancestor: &str, descendant: &str) -> bool {
     exec(&["merge-base", "--is-ancestor", ancestor, descendant], dir, READ_TIMEOUT_MS).is_ok_and(|o| o.ok())
 }
@@ -314,7 +373,6 @@ pub fn ref_exists(dir: &Path, refname: &str) -> bool {
 }
 
 /// The branches (full refs) under `prefix`, for the wipe and the tests.
-#[allow(dead_code)] // the merge queue and the wipe (M12) use it
 pub fn refs_under(dir: &Path, prefix: &str) -> Vec<String> {
     query(dir, &["for-each-ref", "--format=%(refname)", prefix])
         .map(|t| t.lines().map(str::to_string).collect())

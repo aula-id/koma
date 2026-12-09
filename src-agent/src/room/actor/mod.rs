@@ -240,6 +240,7 @@ pub fn spawn_room_in(
         alerts: Default::default(),
         goal_ask: None,
         chief_busy: false,
+        land_offer: None,
         chief_user_turn: false,
         resuming: false,
         turn_images: Vec::new(),
@@ -295,6 +296,8 @@ struct RoomActor {
     alerts: budget::Alerts,
     goal_ask: Option<budget::GoalAsk>,
     chief_busy: bool,
+    /// The land prompt in force: its token, whether it warned about the default branch, and when it was made.
+    land_offer: Option<(String, bool, std::time::Instant)>,
     /// The Chief's current turn began from something the user said, so its steps belong to the user.
     chief_user_turn: bool,
     /// Lanes are being started again after the room was entered anew.
@@ -395,6 +398,12 @@ impl RoomActor {
                 }
                 ActorMsg::SetTarget { target, confirm_default_branch } => self.on_set_target(target, confirm_default_branch),
                 ActorMsg::ClearTarget => self.on_clear_target(),
+                ActorMsg::Land { confirm_default_branch } => match self.coordinator.land(confirm_default_branch) {
+                    Ok(effects) => self.apply_effects(effects),
+                    Err(text) => self.emit(RoomEvent::Notice(text)),
+                },
+                ActorMsg::LandPreview => self.on_land_preview(),
+                ActorMsg::LandConfirm { token } => self.on_land_confirm(&token),
                 ActorMsg::AskTarget { reason, by_chief } => self.on_ask_target(reason, by_chief),
                 ActorMsg::Proposal { note, replaced } => {
                     self.on_drop_goal_ask();
@@ -420,6 +429,37 @@ impl RoomActor {
 
     fn emit(&self, event: RoomEvent) {
         let _ = self.out.send(event);
+    }
+
+    // ---- landing ----
+
+    /// `/land`: the prompt, with a fresh single-use token (60 s). A refusal is a one-line notice.
+    fn on_land_preview(&mut self) {
+        match self.coordinator.land_prompt() {
+            Ok(summary) => {
+                let token = format!("l{:x}-{:x}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+                self.land_offer = Some((token.clone(), summary.default_branch, std::time::Instant::now()));
+                self.emit(RoomEvent::LandSummary { summary, token });
+            }
+            Err(text) => self.emit(RoomEvent::Notice(text)),
+        }
+    }
+
+    /// The yes of a land prompt. The token is spent whatever happens; the default-branch confirm is the
+    /// one the prompt showed (its warning was on the card the user said yes to).
+    fn on_land_confirm(&mut self, token: &str) {
+        let offer = self.land_offer.take();
+        let confirm_default_branch = match offer {
+            Some((t, default, at)) if t == token && at.elapsed() < std::time::Duration::from_secs(60) => default,
+            _ => {
+                self.emit(RoomEvent::Notice("That land prompt is out of date. Type /land to see it again.".to_string()));
+                return;
+            }
+        };
+        match self.coordinator.land(confirm_default_branch) {
+            Ok(effects) => self.apply_effects(effects),
+            Err(text) => self.emit(RoomEvent::Notice(text)),
+        }
     }
 
     // ---- the checklist and the target branch ----
@@ -1328,6 +1368,7 @@ impl RoomActor {
                 (spend.soft, spend.hard, spend.banner) = self.spend_limits();
                 spend
             },
+            swarm: self.coordinator.swarm_status(),
         }));
     }
 

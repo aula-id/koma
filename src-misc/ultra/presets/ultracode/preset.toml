@@ -2,8 +2,7 @@
 # worktrees, independent review, test and merge queue. Parsed and validated by
 # registry/preset.rs; a mistake here is fatal because the file is embedded.
 #
-# ready = false: the engine is not complete until the test gate, merge queue and
-# land arrive (M12). The picker shows the preset as unavailable until then.
+# ready = true: the engine is complete (plan, review, test gate, merge queue, land).
 
 schema = 1
 id = "ultracode"
@@ -12,7 +11,7 @@ summary = "A coder swarm: plan, parallel worktrees, review, test, merge queue."
 layout = "swarm"
 workflow = "ultracode"
 order = 2
-ready = false
+ready = true
 singles = ["chief", "clerk"]
 lineup = ["chief", "clerk", "coder-alice", "coder-bob", "coder-charlie", "code-tester", "code-reviewer"]
 commands = ["model", "minion", "preset", "status", "budget", "target", "checklist", "plan", "lane", "queue", "land", "leave"]

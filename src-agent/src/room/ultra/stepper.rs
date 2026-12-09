@@ -106,6 +106,7 @@ pub fn step(c: &StepCtx<'_>) -> R<Vec<Effect>> {
             _ => {}
         }
     }
+    fx.extend(super::gate::step(c, &cfg, &mut used)?);
     fx.extend(fan_out(c, &cfg, &mut used)?);
     Ok(fx)
 }
@@ -212,7 +213,7 @@ fn review(c: &StepCtx<'_>, t: &Task, cfg: &super::Cfg, used: &mut HashSet<String
 }
 
 /// The things to fix, from the rejecting votes: a reviewer's `must_fix` on the shelf, or the daemon's own finding.
-fn must_fix_of(c: &StepCtx<'_>, task: &str, rejects: &[&(String, String, String)]) -> Vec<String> {
+pub(super) fn must_fix_of(c: &StepCtx<'_>, task: &str, rejects: &[&(String, String, String)]) -> Vec<String> {
     let mut out = Vec::new();
     for (voter, _, record) in rejects {
         if let Some(text) = record.strip_prefix("auto:") {
@@ -239,7 +240,7 @@ fn must_fix_of(c: &StepCtx<'_>, task: &str, rejects: &[&(String, String, String)
 }
 
 /// A rejected task goes back to its author for another run, or blocks past the limit.
-fn rework(c: &StepCtx<'_>, t: &Task, cfg: &super::Cfg, must_fix: Vec<String>) -> R<Vec<Effect>> {
+pub(super) fn rework(c: &StepCtx<'_>, t: &Task, cfg: &super::Cfg, must_fix: Vec<String>) -> R<Vec<Effect>> {
     let next = t.review_round + 1;
     let owner = t.owner.clone().unwrap_or_default();
     if next > cfg.max_review_rounds {
@@ -286,7 +287,9 @@ fn fan_out(c: &StepCtx<'_>, cfg: &super::Cfg, used: &mut HashSet<String>) -> R<V
         let clash = t.owned_paths.iter().any(|p| running_paths.iter().any(|r| crate::room::policy::paths::overlaps(p, r)));
         (clash, t.seq)
     });
-    let holders: HashSet<&str> = tasks.iter().filter(|t| t.holds() || active(t)).filter_map(|t| t.owner.as_deref()).collect();
+    // A lane whose task just landed is still being freed (reset, detached, its branch deleted): not yet idle.
+    let releasing = |t: &Task| t.phase == phase::INTEGRATED && journal::state_of(c.conn, &format!("release:{}", t.id)).as_deref() == Some(journal::INTENT);
+    let holders: HashSet<&str> = tasks.iter().filter(|t| t.holds() || active(t) || releasing(t)).filter_map(|t| t.owner.as_deref()).collect();
     let roles = crate::room::policy::resolve(&c.registry.preset.workflow)
         .map(|p| p.roles_for(AssignmentKind::Code, c.registry))
         .unwrap_or_default();

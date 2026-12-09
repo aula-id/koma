@@ -14,7 +14,7 @@ export type RoomFrame =
   | { type: "lane"; avatar: string; text: string }
   | { type: "visible"; author: string; text: string; audience?: Audience }
   | { type: "part"; author: string; lane: string; part: LanePart; audience?: Audience }
-  | { type: "status"; digest: string; timeline: string; shelf: string; trajectory: string; open: number; verified: number; returned: number; reports: number; lanes: LaneInfo[]; events: EventInfo[]; now_ms: number; spend?: SpendInfo }
+  | { type: "status"; digest: string; timeline: string; shelf: string; trajectory: string; open: number; verified: number; returned: number; reports: number; lanes: LaneInfo[]; events: EventInfo[]; now_ms: number; spend?: SpendInfo; swarm?: SwarmStatus; idle_more?: number }
   | { type: "budget"; view: BudgetView }
   | { type: "draft_check"; ok: boolean; errors: FieldError[] }
   | { type: "models"; choices: ModelChoice[]; lanes: LaneRow[] }
@@ -28,6 +28,7 @@ export type RoomFrame =
   | { type: "item"; key: string; revision: number; updated: number; content: string }
   | { type: "wipe_summary"; summary: WipeInfo }
   | { type: "wipe_done"; token: string }
+  | { type: "land_summary"; summary: LandInfo }
   | { type: "closed" }
 
 /** What a wipe would delete, from `WipeSummary`. `token` goes back in `wipe`. */
@@ -45,6 +46,49 @@ export type TargetValue = { kind: string; name?: string; from?: string }
 export type ChecklistSlot = { slot: string; hard: boolean; value?: TargetValue; set_by?: string; locked_by?: string }
 /** The target card's facts: where the user is and what they may pick. */
 export type TargetAsk = { reason: string; current: string; default_branch: string; candidates: string[]; repo: boolean; detached?: string }
+
+/** One task of the swarm, as the tiles need it. Specs, diffs and test output are never here (design §11.5). */
+export type SwarmTask = { id: string; title: string; phase: string; owner: string; adds: number; dels: number; files: number; round: number }
+export type SwarmCounts = { total: number; queued: number; coding: number; review: number; test: number; merge: number; integrated: number; dropped: number }
+/** What the swarm layout draws: the phase bar's counts, a window of tasks (at most 64), the merge queue (at most 32). */
+export type SwarmStatus = {
+  phase: string
+  counts: SwarmCounts
+  tasks: SwarmTask[]
+  task_count: number
+  merge_queue: { task: string; owner: string; state: string }[]
+  queue_total: number
+  integration: { branch: string; head: string; ahead: number }
+  test_command: string
+}
+/** The land prompt, from `LandSummary`. `token` goes back in `land`. */
+export type LandInfo = {
+  target: string; target_is_default: boolean; new_branch: boolean; integration_branch: string
+  tasks: number; commits: number; adds: number; dels: number; files: number; tested_on: string; token: string
+}
+
+/** The swarm of a status frame with every field defaulted and every list cut to the wire's window. */
+export function swarmOf(v: unknown): SwarmStatus | undefined {
+  if (!v || typeof v !== "object") return undefined
+  const r = v as Record<string, unknown>
+  const rows = (x: unknown) => Array.isArray(x) ? x as Record<string, unknown>[] : []
+  const c = r.counts && typeof r.counts === "object" ? r.counts as Record<string, unknown> : {}
+  const i = r.integration && typeof r.integration === "object" ? r.integration as Record<string, unknown> : {}
+  const tasks = rows(r.tasks).slice(0, 64).map((t) => ({
+    id: String(t.id ?? ""), title: String(t.title ?? "").slice(0, 80), phase: String(t.phase ?? ""), owner: String(t.owner ?? ""),
+    adds: num(t.adds), dels: num(t.dels), files: num(t.files), round: num(t.round),
+  }))
+  return {
+    phase: String(r.phase ?? "plan"),
+    counts: { total: num(c.total), queued: num(c.queued), coding: num(c.coding), review: num(c.review), test: num(c.test), merge: num(c.merge), integrated: num(c.integrated), dropped: num(c.dropped) },
+    tasks,
+    task_count: num(r.task_count, tasks.length),
+    merge_queue: rows(r.merge_queue).slice(0, 32).map((q) => ({ task: String(q.task ?? ""), owner: String(q.owner ?? ""), state: String(q.state ?? "ready") })),
+    queue_total: num(r.queue_total, rows(r.merge_queue).length),
+    integration: { branch: String(i.branch ?? ""), head: String(i.head ?? ""), ahead: num(i.ahead) },
+    test_command: String(r.test_command ?? ""),
+  }
+}
 
 /** One row of the shelf tree. */
 export type ShelfRow = { key: string; revision: number; updated: number; kind: string; title: string; status: string }
@@ -304,6 +348,8 @@ export function parseRoomFrame(value: unknown): RoomFrame | null {
       events: rows(status.events).map((e) => ({ at_ms: Number(e.at_ms ?? 0), avatar: String(e.avatar ?? ""), marker: String(e.marker ?? ""), label: String(e.label ?? "") })),
       now_ms: Number(status.now_ms ?? 0),
       ...(status.spend && typeof status.spend === "object" ? { spend: spendOf(status.spend as Record<string, unknown>) } : {}),
+      ...(swarmOf(status.swarm) ? { swarm: swarmOf(status.swarm) } : {}),
+      ...(num(status.idle_more) > 0 ? { idle_more: num(status.idle_more) } : {}),
     }
   }
   const budget = body("budget")
@@ -393,6 +439,17 @@ export function parseRoomFrame(value: unknown): RoomFrame | null {
         worktrees: (Array.isArray(wipe.worktrees) ? wipe.worktrees as Record<string, unknown>[] : []).map((w) => ({
           lane: String(w.lane ?? ""), branch: String(w.branch ?? ""), adds: Number(w.adds ?? 0), dels: Number(w.dels ?? 0), files: Number(w.files ?? 0),
         })),
+      },
+    }
+  }
+  const land = body("land_summary")
+  if (land) {
+    return {
+      type: "land_summary",
+      summary: {
+        target: String(land.target ?? ""), target_is_default: land.target_is_default === true, new_branch: land.new_branch === true,
+        integration_branch: String(land.integration_branch ?? ""), tasks: num(land.tasks), commits: num(land.commits), adds: num(land.adds),
+        dels: num(land.dels), files: num(land.files), tested_on: String(land.tested_on ?? ""), token: String(land.token ?? ""),
       },
     }
   }
@@ -519,6 +576,16 @@ export class RoomLink {
   /** The user's yes to the wipe confirm, with the token of the summary. Answered by `wipe_done`. */
   wipe(token: string): void {
     this.send({ wipe: { token } })
+  }
+
+  /** `/land`: ask for the land prompt. Answered by a `land_summary` frame, or a notice saying why not. */
+  landPreview(): void {
+    this.send("land_preview")
+  }
+
+  /** The user's yes to the land prompt (No is the default), with the token of its summary. Fast-forward only; nothing is pushed. */
+  land(token: string): void {
+    this.send({ land: { token } })
   }
 
   /** `/budget`: ask for the panel's data. Answered by a `budget` frame. */

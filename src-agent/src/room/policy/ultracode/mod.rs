@@ -22,7 +22,7 @@ use crate::room::ultra::{self, stepper, store, LaneRoot};
 use crate::room::work::model::{Assignment, Work};
 use crate::room::work::Effect;
 
-const KINDS: [AssignmentKind; 3] = [AssignmentKind::Code, AssignmentKind::Investigation, AssignmentKind::Review];
+const KINDS: [AssignmentKind; 4] = [AssignmentKind::Code, AssignmentKind::Investigation, AssignmentKind::Review, AssignmentKind::Test];
 const SLOTS: [SlotDecl; 2] = [SlotDecl { id: super::target::SLOT, hard: true }, SlotDecl { id: "test_command", hard: false }];
 const SPECIALISTS: [&str; 3] = ["coder", "code-reviewer", "code-tester"];
 
@@ -59,7 +59,7 @@ impl PresetPolicy for UltracodePolicy {
     }
 
     fn writes_code(&self, kind: AssignmentKind) -> bool {
-        matches!(kind, AssignmentKind::Code | AssignmentKind::Review)
+        matches!(kind, AssignmentKind::Code | AssignmentKind::Review | AssignmentKind::Test)
     }
 
     fn counts_as_code(&self, kind: AssignmentKind) -> bool {
@@ -105,6 +105,7 @@ impl PresetPolicy for UltracodePolicy {
         match item.kind {
             AssignmentKind::Code => return Err("Code work goes through put_plan: write the plan with its tasks and owned paths, and the room hands each task to a coder.".to_string()),
             AssignmentKind::Review => return Err("Reviews are started by the room for each committed task; you do not delegate them.".to_string()),
+            AssignmentKind::Test => return Err("Tests are started by the room for each reviewed task; you do not delegate them.".to_string()),
             _ => {}
         }
         let role = registry.avatar(&item.avatar).map(|a| a.role.as_str());
@@ -125,37 +126,40 @@ impl PresetPolicy for UltracodePolicy {
     }
 
     fn on_task_complete(&self, own: &Assignment, _outcome: Outcome, refs: &[Reference], shelf: &Shelf) -> R<()> {
-        if own.kind != AssignmentKind::Review {
-            return Ok(());
-        }
+        let (tool, dir) = match own.kind {
+            AssignmentKind::Review => ("put_review", "reviews"),
+            AssignmentKind::Test => ("put_test_report", "tests"),
+            _ => return Ok(()),
+        };
         let Some((_, task)) = ultra::task_of_key(&own.dispatch_key) else { return Ok(()) };
-        let prefix = format!("reviews/{task}@");
+        let prefix = format!("{dir}/{task}@");
         match refs.iter().find(|r| r.key.starts_with(&prefix)) {
-            None => Err(format!("Publish your verdict with put_review first, then cite its key ({prefix}<head>) and revision in references.")),
+            None => Err(format!("Publish your verdict with {tool} first, then cite its key ({prefix}<head>) and revision in references.")),
             Some(r) if shelf.peek(&r.key).ok().flatten().is_none() => Err(format!("{} is not on the shelf.", r.key)),
             Some(_) => Ok(()),
         }
     }
 
     fn pre_publish(&self, conn: &Connection, work: &Work, avatar: &str, assignment_id: &str, tool: &str, args: &Value) -> R<()> {
-        if tool != "put_review" {
-            return Ok(());
-        }
-        let own = work.assignments.iter().find(|a| a.id == assignment_id && a.avatar == avatar);
-        let Some((own, task)) = own.and_then(|a| ultra::task_of_key(&a.dispatch_key).map(|(_, t)| (a, t))).filter(|(a, _)| a.kind == AssignmentKind::Review) else {
-            return Err("put_review is for a review assignment.".to_string());
+        let (kind, phase, want_kind) = match tool {
+            "put_review" => ("review", store::phase::REVIEW, AssignmentKind::Review),
+            "put_test_report" => ("test", store::phase::TESTING, AssignmentKind::Test),
+            _ => return Ok(()),
         };
-        let _ = own;
+        let own = work.assignments.iter().find(|a| a.id == assignment_id && a.avatar == avatar);
+        let Some(task) = own.and_then(|a| ultra::task_of_key(&a.dispatch_key).map(|(_, t)| t)).filter(|_| own.is_some_and(|a| a.kind == want_kind)) else {
+            return Err(format!("{tool} is for a {kind} assignment."));
+        };
         let t = store::task(conn, task)?.ok_or_else(|| format!("no task '{task}'"))?;
-        if t.phase != store::phase::REVIEW {
-            return Err(format!("Task {} is not in review (it is {}).", t.id, t.phase));
+        if t.phase != phase {
+            return Err(format!("Task {} is not in {kind} (it is {}).", t.id, t.phase));
         }
-        // Independence: the author never reviews its own task.
+        // Independence: the author never judges its own task.
         if t.owner.as_deref() == Some(avatar) {
-            return Err("You wrote this task; another reviewer must judge it.".to_string());
+            return Err("You wrote this task; someone else must judge it.".to_string());
         }
         let key = args.get("key").and_then(Value::as_str).unwrap_or("");
-        let want = ultra::review_record_key(&t.id, &t.head12());
+        let want = if kind == "review" { ultra::review_record_key(&t.id, &t.head12()) } else { ultra::test_record_key(&t.id, &t.head12()) };
         if key != want {
             return Err(format!("Write your verdict under the key {want} (the task's current head)."));
         }
@@ -172,7 +176,7 @@ impl PresetPolicy for UltracodePolicy {
         tool: &str,
         args: &Value,
     ) -> R<Option<String>> {
-        if tool != "put_review" {
+        if !matches!(tool, "put_review" | "put_test_report") {
             return Ok(None);
         }
         let task = work
@@ -204,10 +208,16 @@ impl PresetPolicy for UltracodePolicy {
         if !tasks.iter().any(|t| t.phase == store::phase::INTEGRATED) {
             return Err("Nothing was integrated: at least one task must land before the goal can finish.".to_string());
         }
-        // (b) no git op is in flight.
-        if crate::room::git::journal::open_intents(c.conn) > 0 {
-            return Err("A git operation is still in flight.".to_string());
+        // (b) the merge queue is empty and no git op is in flight.
+        if !store::queue(c.conn)?.is_empty() || crate::room::git::journal::open_intents(c.conn) > 0 {
+            return Err("A git operation is still in flight, or the merge queue is not empty.".to_string());
         }
+        // (c) with final_full_test, the daemon's latest test run on the current integration head passed.
+        if ultra::cfg(c.registry).final_full_test {
+            ultra::gate::final_test_refusal(c.conn)?;
+        }
+        // (d) no lane worktree holds uncommitted work.
+        ultra::gate::dirty_lane_refusal(c.conn, c.registry)?;
         let open = crate::room::policy::casual::open_flags(c.conn, c.shelf)?;
         if !open.is_empty() {
             if !c.acknowledged {

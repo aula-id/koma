@@ -424,6 +424,12 @@ async fn handle_conn(
                     RoomClient::AskTarget => {
                         let _ = to_actor.send(ActorMsg::AskTarget { reason: String::new(), by_chief: false });
                     }
+                    RoomClient::LandPreview => {
+                        let _ = to_actor.send(ActorMsg::LandPreview);
+                    }
+                    RoomClient::Land { token } => {
+                        let _ = to_actor.send(ActorMsg::LandConfirm { token });
+                    }
                     RoomClient::WipePreview { next } => {
                         let frame = match &wiper {
                             Some(w) => w.preview(next),
@@ -519,6 +525,8 @@ mod tests {
             events: Vec::new(),
             now_ms: 0,
             spend: Default::default(),
+            swarm: None,
+            idle_more: 0,
         }
     }
 

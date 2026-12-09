@@ -506,6 +506,39 @@ impl Coordinator {
         effects
     }
 
+    /// The user's yes to the land prompt: journal a `Land` and return its Effect. `Err` is the refusal, in
+    /// the user's words, with nothing written. `confirm_default_branch` is the separate yes for the
+    /// repository's default branch.
+    pub fn land(&self, confirm_default_branch: bool) -> Result<Vec<Effect>, String> {
+        let env = self.git_env.clone().ok_or_else(|| "This room has no repository to land on.".to_string())?;
+        self.store.with_tx(|conn| crate::room::ultra::land::start(conn, &env, confirm_default_branch))
+    }
+
+    /// What the land prompt shows, or `None` when this room has nothing to land.
+    pub fn land_summary(&self) -> Option<crate::room::ultra::land::Summary> {
+        self.git_env.as_ref()?;
+        self.store.with_tx(crate::room::ultra::land::summary).ok().flatten()
+    }
+
+    /// The swarm picture for the status frame. `None` in a room with no daemon git.
+    pub fn swarm_status(&self) -> Option<Box<crate::room::ultra::swarm::SwarmStatus>> {
+        self.git_env.as_ref()?;
+        self.store.with_tx(crate::room::ultra::swarm::build).ok().flatten().map(Box::new)
+    }
+
+    /// The land prompt, or the refusal in the user's words.
+    pub fn land_prompt(&self) -> Result<crate::room::ultra::land::Summary, String> {
+        if self.git_env.is_none() {
+            return Err("This room has no repository to land on.".to_string());
+        }
+        self.store.with_tx(|conn| {
+            if let Some(why) = crate::room::ultra::land::refusal(conn)? {
+                return Err(why);
+            }
+            crate::room::ultra::land::summary(conn)?.ok_or_else(|| "There is nothing to land.".to_string())
+        })
+    }
+
     /// Settle the journal after a crash. Runs before the first reconcile.
     pub fn recover(&self) -> Vec<Effect> {
         let registry = self.registry.current();
@@ -972,7 +1005,8 @@ impl Coordinator {
 
     fn finish(&self, conn: &Connection, input: FinishInput) -> R<Out> {
         let active = store::active_work(conn)?.ok_or("No active group goal")?;
-        self.policy.assert_finishable(&FinishCtx { conn, shelf: &self.shelf, active: &active, acknowledged: input.ack_clerk_flags })?;
+        let registry = self.registry.current();
+        self.policy.assert_finishable(&FinishCtx { conn, shelf: &self.shelf, active: &active, acknowledged: input.ack_clerk_flags, registry: &registry })?;
 
         store::set_work_status(conn, &active.id, WorkStatus::Completed, Some(&input.report))?;
         Ok((

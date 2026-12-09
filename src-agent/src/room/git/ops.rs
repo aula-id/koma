@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use super::{lock, GitEnv, GitKind, GitOp};
+use super::{lock, merge, testrun, GitEnv, GitKind, GitOp};
 use crate::gitx;
 use crate::room::policy::paths;
 
@@ -26,20 +26,25 @@ pub const NOTE_CAP: usize = 128 * 1024;
 
 type R<T> = Result<T, String>;
 
-fn locked<T>(env: &GitEnv, f: impl FnOnce() -> R<T>) -> R<T> {
+/// Run `f` holding the repo lock: one git op's worth of work, never a test run.
+pub fn with_repo_lock<T>(env: &GitEnv, f: impl FnOnce() -> R<T>) -> R<T> {
+    locked(env, f)
+}
+
+pub(super) fn locked<T>(env: &GitEnv, f: impl FnOnce() -> R<T>) -> R<T> {
     let repo = lock::for_dir(&env.repo).ok_or_else(|| "this folder is not a git repository".to_string())?;
     let _held = repo.acquire(lock::ROOM_WAIT).map_err(|e| e.to_string())?;
     f()
 }
 
-fn own_branch(env: &GitEnv, name: &str) -> R<()> {
+pub(super) fn own_branch(env: &GitEnv, name: &str) -> R<()> {
     if !name.starts_with(&env.branch_prefix()) || name.contains("..") || name.ends_with('/') || name.ends_with(".lock") {
         return Err(format!("refusing a branch outside {}: '{name}'", env.branch_prefix()));
     }
     Ok(())
 }
 
-fn own_worktree(env: &GitEnv, name: &str) -> R<PathBuf> {
+pub(super) fn own_worktree(env: &GitEnv, name: &str) -> R<PathBuf> {
     if !name.starts_with(&env.worktree_prefix()) {
         return Err(format!("refusing a worktree outside {}*: '{name}'", env.worktree_prefix()));
     }
@@ -69,6 +74,14 @@ pub fn execute(env: &GitEnv, op: &GitOp) -> R<Value> {
             }
             Ok(json!({ "deleted": name }))
         }),
+        GitKind::BuildCandidate => locked(env, || merge::build_candidate(env, op)),
+        // Not a git op: no repo lock around the run (see `testrun`).
+        GitKind::RunTests => testrun::run_tests(env, op),
+        GitKind::FastForward => locked(env, || merge::fast_forward(env, op)),
+        GitKind::ReleaseLane => locked(env, || merge::release_lane(env, op)),
+        GitKind::StartConflict => locked(env, || merge::start_conflict(env, op)),
+        GitKind::CommitConflict => locked(env, || merge::commit_conflict(env, op)),
+        GitKind::Land => locked(env, || merge::land(env, op)),
     }
 }
 
@@ -84,7 +97,7 @@ fn create_branch(env: &GitEnv, op: &GitOp) -> R<Value> {
     Ok(json!({ "branch": name, "head": sha }))
 }
 
-fn prepare_lane(env: &GitEnv, op: &GitOp) -> R<Value> {
+pub(super) fn prepare_lane(env: &GitEnv, op: &GitOp) -> R<Value> {
     let task = op.arg("task");
     let branch = env.task_branch(task);
     own_branch(env, &branch)?;
@@ -139,18 +152,62 @@ fn worktree_branch(env: &GitEnv, path: &Path) -> Option<String> {
 fn commit_lane(env: &GitEnv, op: &GitOp) -> R<Value> {
     let task = op.arg("task");
     let path = own_worktree(env, op.arg("worktree"))?;
-    let message = format!("ultra({task}): {}\n\n{TRAILER}{}", op.arg("title").lines().next().unwrap_or(""), op.op_id);
+    let by = op.arg("by");
+    let mut message = format!("ultra({task}): {}\n\n{TRAILER}{}", op.arg("title").lines().next().unwrap_or(""), op.op_id);
+    if !by.is_empty() {
+        message.push_str(&format!("\nKoma-By: {by}"));
+    }
     // The lock covers `add` and `commit` only. User hooks run inside it and are bounded by the 60 s op timeout.
-    locked(env, || {
+    let outcome = locked(env, || {
         if committed_by(&path, &op.op_id) {
-            return Ok(());
+            return Ok(true);
+        }
+        // The tester's additions are copied from the test worktree into the author's, which the author
+        // still holds, and committed there. The detached test worktree is never committed in: moving a
+        // checked-out task branch with update-ref would leave the author's index and HEAD out of step.
+        let from = op.arg("from_worktree");
+        if !from.is_empty() {
+            let copied = copy_changes(env, from, &path)?;
+            if copied == 0 {
+                return Ok(false);
+            }
         }
         match gitx::commit_all(&path, &message)? {
-            Some(_) => Ok(()),
+            Some(_) => Ok(true),
+            None if !from.is_empty() => Ok(false),
             None => Err("nothing changed: the worktree has no edits to commit".to_string()),
         }
     })?;
+    if !outcome {
+        let head = gitx::rev_parse(&path, "HEAD").unwrap_or_default();
+        return Ok(json!({ "head": head, "base": op.arg("base"), "unchanged": true, "adds": 0, "dels": 0, "files": 0, "changed": [], "outside": [], "diff": "" }));
+    }
     Ok(commit_result(&path, op.arg("base"), &owned_of(op)))
+}
+
+/// Copy the files changed or added in worktree `from` into `to`. Build-cache folders and deletions are
+/// left out. Returns how many files were copied.
+fn copy_changes(env: &GitEnv, from: &str, to: &Path) -> R<usize> {
+    let src = own_worktree(env, from)?;
+    let mut copied = 0;
+    for (code, rel) in gitx::status_files(&src)? {
+        let rel_path = Path::new(&rel);
+        let first = rel_path.components().next().map(|c| c.as_os_str().to_string_lossy().to_string()).unwrap_or_default();
+        if code.contains('D') || gitx::CACHE_DIRS.contains(&first.as_str()) || rel_path.is_absolute() || rel.split(['/', '\\']).any(|c| c == "..") {
+            continue;
+        }
+        let from_file = src.join(rel_path);
+        if !from_file.is_file() {
+            continue;
+        }
+        let to_file = to.join(rel_path);
+        if let Some(parent) = to_file.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("cannot copy {rel}: {e}"))?;
+        }
+        std::fs::copy(&from_file, &to_file).map_err(|e| format!("cannot copy {rel}: {e}"))?;
+        copied += 1;
+    }
+    Ok(copied)
 }
 
 fn committed_by(path: &Path, op_id: &str) -> bool {
@@ -237,6 +294,14 @@ pub fn resolve(env: &GitEnv, op: &GitOp) -> Option<Value> {
             let name = op.arg("name");
             (!gitx::ref_exists(&env.repo, &format!("refs/heads/{name}"))).then(|| json!({ "deleted": name }))
         }
+        GitKind::BuildCandidate => merge::resolve_candidate(env, op),
+        // A test run is always run again.
+        GitKind::RunTests => None,
+        GitKind::FastForward => merge::resolve_fast_forward(env, op),
+        GitKind::ReleaseLane => merge::resolve_release(env, op),
+        GitKind::StartConflict => merge::resolve_start_conflict(env, op),
+        GitKind::CommitConflict => merge::resolve_commit_conflict(env, op),
+        GitKind::Land => merge::resolve_land(env, op),
     }
 }
 

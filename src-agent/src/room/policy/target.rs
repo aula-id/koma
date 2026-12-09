@@ -86,6 +86,17 @@ pub fn lock(conn: &Connection, work_id: &str) -> R<()> {
     Ok(())
 }
 
+/// The goal's code work landed: release the lock so the next goal may change the target. The value stays.
+pub fn unlock(conn: &Connection) -> R<()> {
+    conn.execute("UPDATE ultra_checklist SET locked_by = NULL WHERE slot = ?1", [SLOT]).map_err(err)?;
+    Ok(())
+}
+
+/// The commit the user confirmed the target at (`base_sha`), if any.
+pub fn base_sha(conn: &Connection) -> Option<String> {
+    conn.query_row("SELECT base_sha FROM ultra_checklist WHERE slot = ?1", [SLOT], |r| r.get::<_, Option<String>>(0)).optional().ok().flatten().flatten().filter(|s| !s.is_empty())
+}
+
 /// Every declared slot, for the `Checklist` frame.
 pub fn views(conn: &Connection, declared: &[super::SlotDecl]) -> Vec<SlotView> {
     declared

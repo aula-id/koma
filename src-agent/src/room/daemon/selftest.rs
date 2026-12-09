@@ -36,7 +36,7 @@ pub fn run_secure_selftest() -> Result<(), String> {
 }
 
 /// The same check for an ultra room of `preset`: its own temp session and temp store, a scripted
-/// model, one line in and one Chief line out. CI runs it for casual and security under the dev gate.
+/// model, one line in and one Chief line out. CI runs it for every preset under the dev gate.
 pub fn run_ultra_selftest(preset: &str) -> Result<(), String> {
     if !crate::room::ultra::entry::is_preset(preset) {
         return Err(format!("unknown preset '{preset}'"));

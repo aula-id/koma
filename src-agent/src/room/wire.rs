@@ -70,6 +70,11 @@ pub enum RoomClient {
     SdkChecklist,
     /// `/target`: open the target card.
     AskTarget,
+    /// `/land`: ask for the land prompt. Answered by [`RoomServer::LandSummary`], or a notice saying why not.
+    LandPreview,
+    /// The user's yes to the land prompt (No is the default), echoing the token of the summary.
+    /// The default-branch warning is part of that prompt; nothing is pushed.
+    Land { token: String },
     /// `/preset` picked another preset: ask what a wipe would delete. Answered by
     /// [`RoomServer::WipeSummary`]; nothing is touched.
     WipePreview {
@@ -176,7 +181,10 @@ pub enum SdkAttachment {
 pub const SDK_FEATURES: &[&str] = &["sdk_user", "sdk_reload"];
 
 /// What an ultra room adds to [`SDK_FEATURES`] in its hello: capability flags, not methods.
-pub const ULTRA_FEATURES: &[&str] = &["presets", "proposals", "budget", "minions"];
+pub const ULTRA_FEATURES: &[&str] = &["presets", "proposals", "budget", "minions", "swarm"];
+
+/// Lanes a status frame carries: every busy, waiting or task-holding lane, then idle ones up to this many rows in all.
+pub const LANE_WINDOW: usize = 48;
 
 /// A model registered in the coding agent.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -287,6 +295,12 @@ pub enum RoomServer {
         /// What the goal has cost and the all-of limits in force. Absent while there is nothing to show.
         #[serde(default, skip_serializing_if = "crate::room::actor::SpendInfo::is_idle")]
         spend: crate::room::actor::SpendInfo,
+        /// The swarm (ultracode only).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        swarm: Option<Box<crate::room::ultra::swarm::SwarmStatus>>,
+        /// Idle lanes left out of `lanes` (it holds at most [`LANE_WINDOW`] rows).
+        #[serde(default, skip_serializing_if = "is_zero")]
+        idle_more: usize,
     },
     /// The answer to [`RoomClient::Models`], and to every `SetModel`.
     Models { choices: Vec<ModelChoice>, lanes: Vec<LaneRow> },
@@ -332,6 +346,20 @@ pub enum RoomServer {
         tools: Option<Vec<String>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         shelf: Option<Vec<String>>,
+    },
+    /// The land prompt, and the single-use token (60 s) its yes must echo in [`RoomClient::Land`].
+    LandSummary {
+        target: String,
+        target_is_default: bool,
+        new_branch: bool,
+        integration_branch: String,
+        tasks: usize,
+        commits: usize,
+        adds: i64,
+        dels: i64,
+        files: usize,
+        tested_on: String,
+        token: String,
     },
     /// Opens the target-branch card.
     TargetAsk {
@@ -443,6 +471,38 @@ impl From<RoomControl> for ControlCommand {
     }
 }
 
+/// The lanes a status frame carries: all that are busy, waiting, failed or hold a task, then idle
+/// ones in roster order until [`LANE_WINDOW`] rows. The rest are only counted (design §11.5).
+pub fn window_lanes(lanes: Vec<LaneInfo>, swarm: Option<&crate::room::ultra::swarm::SwarmStatus>) -> (Vec<LaneInfo>, usize) {
+    if lanes.len() <= LANE_WINDOW {
+        return (lanes, 0);
+    }
+    let holders: std::collections::BTreeSet<&str> = swarm
+        .into_iter()
+        .flat_map(|s| s.tasks.iter())
+        .filter(|t| !matches!(t.phase.as_str(), "integrated" | "dropped") && !t.owner.is_empty())
+        .map(|t| t.owner.as_str())
+        .collect();
+    let busy = |l: &LaneInfo| !(l.phase == "idle" && l.waiting.is_empty() && l.task.is_empty() && !holders.contains(l.avatar.as_str()));
+    let mut room = LANE_WINDOW.saturating_sub(lanes.iter().filter(|l| busy(l)).count());
+    let mut more = 0;
+    let kept = lanes
+        .into_iter()
+        .filter(|l| {
+            if busy(l) {
+                true
+            } else if room > 0 {
+                room -= 1;
+                true
+            } else {
+                more += 1;
+                false
+            }
+        })
+        .collect();
+    (kept, more)
+}
+
 fn is_zero(n: &usize) -> bool {
     *n == 0
 }
@@ -528,6 +588,19 @@ impl RoomServer {
                 repo: a.repo,
                 detached: a.detached,
             },
+            RoomEvent::LandSummary { summary: s, token } => RoomServer::LandSummary {
+                target: s.target,
+                target_is_default: s.default_branch,
+                new_branch: s.new_branch,
+                integration_branch: s.integration_branch,
+                tasks: s.tasks,
+                commits: s.commits,
+                adds: s.adds,
+                dels: s.dels,
+                files: s.files,
+                tested_on: s.tested_on,
+                token,
+            },
             RoomEvent::Budget(view) => RoomServer::Budget(view),
             RoomEvent::GoalAsk { id, title, body, base_revision } => RoomServer::Proposal {
                 id,
@@ -554,6 +627,7 @@ impl RoomServer {
     }
 
     fn from_status(status: StatusSnapshot) -> Self {
+        let (lanes, idle_more) = window_lanes(status.lanes, status.swarm.as_deref());
         RoomServer::Status {
             digest: status.digest,
             timeline: status.timeline,
@@ -564,10 +638,12 @@ impl RoomServer {
             paused: status.paused,
             shelf: status.shelf,
             trajectory: status.trajectory,
-            lanes: status.lanes,
+            lanes,
             events: status.events,
             now_ms: status.now_ms,
             spend: status.spend,
+            swarm: status.swarm,
+            idle_more,
         }
     }
 }

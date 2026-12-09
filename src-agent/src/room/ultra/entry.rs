@@ -304,8 +304,8 @@ mod tests {
         assert_eq!(cards.iter().filter(|c| c.default).map(|c| c.id.as_str()).collect::<Vec<_>>(), ["casual"]);
         let get = |id: &str| cards.iter().find(|c| c.id == id).unwrap();
         assert!(get("casual").available && get("security").available);
-        // ultracode is ready = false until M12
-        assert!(!get("ultracode").available);
+        // ultracode is ready (M12) and a git repository is there
+        assert!(get("ultracode").available);
         assert!(get("casual").lineup_short.starts_with("chief"));
         assert!(!get("casual").summary.is_empty());
         let outside = preset_cards(&dir, &CardCtx::default());

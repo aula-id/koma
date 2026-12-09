@@ -127,3 +127,52 @@ test("proposeModel and decide send their frames, queued until the daemon connect
     { decide: { id: "p1", yes: false, base_revision: "ab12" } },
   ])
 })
+
+test("a status frame carries the swarm, cut to the wire's windows, and the idle lanes it left out", () => {
+  const tasks = Array.from({ length: 70 }, (_, i) => ({ id: `t${i}`, title: "x".repeat(120), phase: "coding", owner: "coder-a", adds: 1, dels: 2, files: 3, round: 0 }))
+  const queue = Array.from({ length: 40 }, (_, i) => ({ task: `t${i}`, owner: "coder-a", state: "ready" }))
+  const frame = parseRoomFrame({ status: {
+    digest: "", timeline: "", shelf: "", trajectory: "", open: 0, verified: 0, returned: 0, reports: 0, idle_more: 152,
+    swarm: { phase: "fan-out", counts: { total: 200, coding: 70 }, tasks, task_count: 200, merge_queue: queue, queue_total: 40, integration: { branch: "ultra/a/integration", head: "a81c0e2", ahead: 1 }, test_command: "cargo test" },
+  } })
+  if (!frame || frame.type !== "status") throw new Error("not a status frame")
+  expect(frame.idle_more).toBe(152)
+  expect(frame.swarm!.tasks.length).toBe(64)
+  expect(frame.swarm!.tasks[0]!.title.length).toBe(80)
+  expect(frame.swarm!.merge_queue.length).toBe(32)
+  expect(frame.swarm!.task_count).toBe(200)
+  expect(frame.swarm!.queue_total).toBe(40)
+  expect(frame.swarm!.counts.coding).toBe(70)
+  expect(frame.swarm!.integration).toEqual({ branch: "ultra/a/integration", head: "a81c0e2", ahead: 1 })
+})
+
+test("a status frame from a room with no swarm has none, and an older daemon's land fields default", () => {
+  const frame = parseRoomFrame({ status: { digest: "", timeline: "", shelf: "", trajectory: "", open: 0, verified: 0, returned: 0, reports: 0 } })
+  expect(frame && frame.type === "status" && frame.swarm).toBeFalsy()
+  expect(parseRoomFrame({ status: { swarm: { phase: "plan" } } } as never)).toMatchObject({ type: "status", swarm: { phase: "plan", task_count: 0, tasks: [], counts: { total: 0 } } })
+  expect(parseRoomFrame({ land_summary: { target: "main", target_is_default: true, tasks: 3, commits: 5, adds: 10, dels: 2, files: 4, tested_on: "abc", token: "t1", integration_branch: "ultra/a/integration", new_branch: false } })).toEqual({
+    type: "land_summary",
+    summary: { target: "main", target_is_default: true, new_branch: false, integration_branch: "ultra/a/integration", tasks: 3, commits: 5, adds: 10, dels: 2, files: 4, tested_on: "abc", token: "t1" },
+  })
+  expect(parseRoomFrame({ land_summary: {} })).toMatchObject({ type: "land_summary", summary: { target: "", target_is_default: false, token: "" } })
+})
+
+test("landPreview and land send their frames", async () => {
+  const sock = process.platform === "win32" ? String.raw`\\.\pipe\koma-link-land-${process.pid}-${Date.now()}` : `${mkdtempSync("/tmp/koma-link-")}/s.sock`
+  const got: unknown[] = []
+  const server = createServer((c) => {
+    const reader = new FrameReader()
+    c.on("data", (d: Buffer) => { for (const f of reader.push(d)) got.push(f) })
+  })
+  await new Promise<void>((r) => server.listen(sock, () => r()))
+  const link = new RoomLink(() => {}, () => {})
+  link.landPreview()
+  link.land("l1-2")
+  const socket = createConnection({ path: sock })
+  await new Promise<void>((r) => socket.once("connect", () => r()))
+  link.attach(socket)
+  await Bun.sleep(60)
+  link.close()
+  server.close()
+  expect(got).toEqual(["hello", "land_preview", { land: { token: "l1-2" } }])
+})

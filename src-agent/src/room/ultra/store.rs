@@ -84,6 +84,8 @@ pub struct Task {
     pub dels: i64,
     pub files: i64,
     pub drop_reason: Option<String>,
+    /// When the phase last changed (ms), the FIFO order of the test lease.
+    pub updated: i64,
 }
 
 impl Task {
@@ -98,7 +100,7 @@ impl Task {
     }
 }
 
-const COLS: &str = "id, work_id, seq, title, spec, owned_paths, depends_on, owner, branch, base_commit, head_commit, phase, review_round, conflict_round, adds, dels, files, drop_reason";
+const COLS: &str = "id, work_id, seq, title, spec, owned_paths, depends_on, owner, branch, base_commit, head_commit, phase, review_round, conflict_round, adds, dels, files, drop_reason, updated";
 
 fn list(text: Option<String>) -> Vec<String> {
     text.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
@@ -124,6 +126,7 @@ fn task_from(r: &Row<'_>) -> rusqlite::Result<Task> {
         dels: r.get::<_, Option<i64>>(15)?.unwrap_or(0),
         files: r.get::<_, Option<i64>>(16)?.unwrap_or(0),
         drop_reason: r.get(17)?,
+        updated: r.get::<_, Option<i64>>(18)?.unwrap_or(0),
     })
 }
 
@@ -214,6 +217,21 @@ pub fn set_review_round(conn: &Connection, id: &str, round: u32) -> R<()> {
     Ok(())
 }
 
+pub fn set_conflict_round(conn: &Connection, id: &str, round: u32) -> R<()> {
+    conn.execute("UPDATE ultra_tasks SET conflict_round = ?2, updated = ?3 WHERE id = ?1", params![id, round as i64, now_ms()]).map_err(err)?;
+    Ok(())
+}
+
+/// A new head for a task that stays in its phase (the tester's tests were committed on top).
+pub fn set_head(conn: &Connection, id: &str, head: &str, adds: i64, dels: i64, files: i64) -> R<()> {
+    conn.execute(
+        "UPDATE ultra_tasks SET head_commit = ?2, adds = ?3, dels = ?4, files = ?5 WHERE id = ?1",
+        params![id, head, adds, dels, files],
+    )
+    .map_err(err)?;
+    Ok(())
+}
+
 // ---- meta ----
 
 pub fn meta_get(conn: &Connection, key: &str) -> Option<String> {
@@ -237,6 +255,18 @@ pub fn put_vote(conn: &Connection, task: &str, round: u32, voter: &str, verdict:
     Ok(())
 }
 
+/// Forget a round's votes: after a conflict resolution the new head is judged afresh.
+pub fn clear_votes(conn: &Connection, task: &str, round: u32) -> R<()> {
+    conn.execute("DELETE FROM ultra_votes WHERE task_id = ?1 AND round = ?2", params![task, round as i64]).map_err(err)?;
+    Ok(())
+}
+
+/// Forget one voter's vote of a round.
+pub fn clear_vote(conn: &Connection, task: &str, round: u32, voter: &str) -> R<()> {
+    conn.execute("DELETE FROM ultra_votes WHERE task_id = ?1 AND round = ?2 AND voter = ?3", params![task, round as i64, voter]).map_err(err)?;
+    Ok(())
+}
+
 /// `(voter, verdict, record_key)` of a round.
 pub fn votes(conn: &Connection, task: &str, round: u32) -> R<Vec<(String, String, String)>> {
     let mut stmt = conn
@@ -244,4 +274,45 @@ pub fn votes(conn: &Connection, task: &str, round: u32) -> R<Vec<(String, String
         .map_err(err)?;
     let rows = stmt.query_map(params![task, round as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(err)?;
     rows.collect::<Result<Vec<_>, _>>().map_err(err)
+}
+
+// ---- the merge queue ----
+
+/// One entry of the serial merge queue: a task whose candidate passed the gate.
+#[derive(Debug, Clone, PartialEq)]
+pub struct QueueRow {
+    pub seq: i64,
+    pub task_id: String,
+    pub candidate: String,
+    /// The integration head the candidate was tested on.
+    pub tested_on: String,
+}
+
+/// Join the queue at the back. A task already queued is replaced and goes to the back.
+pub fn queue_push(conn: &Connection, task: &str, candidate: &str, tested_on: &str) -> R<()> {
+    conn.execute("DELETE FROM ultra_merge_queue WHERE task_id = ?1", [task]).map_err(err)?;
+    conn.execute(
+        "INSERT INTO ultra_merge_queue(task_id, candidate, tested_on, state, attempts, updated) VALUES (?1, ?2, ?3, 'ready', 0, ?4)",
+        params![task, candidate, tested_on, now_ms()],
+    )
+    .map_err(err)?;
+    Ok(())
+}
+
+pub fn queue_remove(conn: &Connection, task: &str) -> R<()> {
+    conn.execute("DELETE FROM ultra_merge_queue WHERE task_id = ?1", [task]).map_err(err)?;
+    Ok(())
+}
+
+/// The queue, first in line first.
+pub fn queue(conn: &Connection) -> R<Vec<QueueRow>> {
+    let mut stmt = conn
+        .prepare("SELECT seq, task_id, COALESCE(candidate, ''), COALESCE(tested_on, '') FROM ultra_merge_queue ORDER BY seq")
+        .map_err(err)?;
+    let rows = stmt.query_map([], |r| Ok(QueueRow { seq: r.get(0)?, task_id: r.get(1)?, candidate: r.get(2)?, tested_on: r.get(3)? })).map_err(err)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(err)
+}
+
+pub fn queue_row(conn: &Connection, task: &str) -> R<Option<QueueRow>> {
+    Ok(queue(conn)?.into_iter().find(|q| q.task_id == task))
 }

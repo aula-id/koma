@@ -7,7 +7,7 @@
 
 use serde_json::{json, Map, Value};
 
-use super::record::{typed_prefix, REVIEW_VERDICTS, SEVERITIES, VERDICTS};
+use super::record::{typed_prefix, REVIEW_VERDICTS, SEVERITIES, TEST_VERDICTS, VERDICTS};
 
 fn text(description: &str) -> Value {
     json!({ "type": "string", "description": description })
@@ -205,6 +205,14 @@ pub fn typed_tool(kind: &str) -> Option<(String, Value)> {
             f.add("must_fix", list("What the author must fix. Required for a reject"), false);
             f.add("notes", text("What you checked and what you found"), false);
             "Record your review of a coder's task. Key: reviews/<task>@<head>, as the assignment says."
+        }
+        "test_report" => {
+            f.add("verdict", choice(TEST_VERDICTS, "pass when the task is covered and its tests pass, fail to send it back"), true);
+            f.add("must_fix", list("What the author must fix. Required for a fail"), false);
+            f.add("ran", text("The commands you ran and what they printed, briefly"), false);
+            f.add("added", list("The test files you added or changed"), false);
+            f.add("notes", text("How well the tests cover the spec, and what is missing"), false);
+            "Record your test report for a task's candidate. Key: tests/<task>@<head>, as the assignment says."
         }
         _ => return None,
     };

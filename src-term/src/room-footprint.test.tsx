@@ -19,7 +19,7 @@ import { useEffect, useState } from "react"
 import { testRender } from "@opentui/react/test-utils"
 import { RoomView } from "./room.tsx"
 import { capLines, reduceLines, type Line } from "./room-turns.ts"
-import type { ChecklistSlot, HelloInfo, LaneInfo, MinionBrief, MinionRow, MinionsPage, RoomFrame } from "./room-link.ts"
+import type { ChecklistSlot, HelloInfo, LaneInfo, MinionBrief, MinionRow, MinionsPage, RoomFrame, SwarmStatus, SwarmTask } from "./room-link.ts"
 import { memoryFootprint } from "./footprint.ts"
 import { fullSweep } from "./pressure.ts"
 import { themeFor } from "./theme.ts"
@@ -326,4 +326,145 @@ test.skipIf(!CHILD)("child footprint scenario c: the minion panel over 200 lanes
   // Once the cards are closed the footprint is back at the steady figure of the first window: the
   // briefs that were opened did not stay.
   expect(after - samples[0]!).toBeLessThan(STEADY_BUDGET)
+}, 600_000)
+
+
+// ---- scenario (b): the swarm, 30 defined lanes, 10 streaming, a churning merge queue ----------------------
+
+const SWARM_LANES = 30
+const swarmHello: HelloInfo = {
+  preset: "ultracode", layout: "swarm", lineup_total: SWARM_LANES + 2,
+  commands: ["model", "minion", "preset", "status", "budget", "target", "checklist", "plan", "lane", "queue", "land", "leave"],
+  lineup: [
+    { avatar: "chief", role: "chief", display: "Chief", alias: "CF", origin: "preset", order: 0, ink: "accent" },
+    { avatar: "clerk", role: "clerk", display: "Clerk", alias: "CK", origin: "preset", order: 1, ink: "success" },
+    ...Array.from({ length: SWARM_LANES }, (_, i) => ({ avatar: `coder-${i}`, role: "coder", display: `coder-${i}`, alias: `C${i}`, origin: i < 3 ? "preset" : "user", order: i + 2, ink: "success" })),
+  ],
+}
+const PHASES = ["coding", "review", "review_passed", "testing", "merge_ready", "merging", "rework", "queued"]
+
+/** One status step: ten lanes running, the rest idle; each lane's task cycles through the pipeline and the merge queue churns. */
+export function swarmScript(step: number): { frames: RoomFrame[]; table: LaneInfo[]; swarm: SwarmStatus } {
+  const frames: RoomFrame[] = []
+  const owner = `coder-${step % 10}`
+  frames.push({ type: "part", author: owner, lane: "work", part: { kind: "text_delta", text: `step ${step}: editing src/part-${step % 9}.rs and running the tests. ` } })
+  if (step % 17 === 0) frames.push({ type: "part", author: owner, lane: "work", part: { kind: "tool_call", id: `c${step}`, name: "bash", args: JSON.stringify({ command: "cargo test -p agent" }) } })
+  if (step % 17 === 3) frames.push({ type: "part", author: owner, lane: "work", part: { kind: "tool_result", id: `c${step - 3}`, ok: true, result: "test result: ok\n".repeat(20) } })
+  if (step % 23 === 0) frames.push({ type: "visible", author: "chief", text: `Checkpoint ${step}: ${step % 10} tasks are in review.`, audience: "user" })
+  const table: LaneInfo[] = [
+    { avatar: "chief", display: "Chief", alias: "CF", role: "chief", lane: "chat", phase: "idle", task: "", started_ms: 0, last_event_ms: step, steps: 0, last_tool: "", error: "" },
+    ...Array.from({ length: SWARM_LANES }, (_, i): LaneInfo => ({
+      avatar: `coder-${i}`, display: `coder-${i}`, alias: `C${i}`, role: "coder", lane: "work",
+      phase: i < 10 && (step + i) % 13 < 11 ? "running" : "idle", task: i < 10 ? `code: t${i}` : "", started_ms: 0, last_event_ms: step, steps: (step + i) % 40, last_tool: "bash", error: "",
+      spend_usd: (step % 50) / 10,
+    })),
+  ]
+  const tasks: SwarmTask[] = Array.from({ length: 10 }, (_, i) => ({
+    id: `t${i}`, title: `task ${i} of step ${step % 100}`, phase: PHASES[(step + i) % PHASES.length]!, owner: `coder-${i}`, adds: (step * 7 + i) % 300, dels: (step + i) % 40, files: 1 + (step + i) % 9, round: (step + i) % 3,
+  }))
+  const swarm: SwarmStatus = {
+    phase: "fan-out", counts: { total: 40, queued: 10, coding: 10, review: 6, test: 4, merge: 4, integrated: 6 + (step % 5), dropped: 0 },
+    tasks, task_count: 40, merge_queue: tasks.slice(0, step % 9).map((t) => ({ task: t.id, owner: t.owner, state: "ready" })), queue_total: step % 9,
+    integration: { branch: "ultra/3f2a/integration", head: `a81c0e${step % 10}`, ahead: step % 7 }, test_command: "cargo test",
+  }
+  return { frames, table, swarm }
+}
+
+test("the swarm churn script has ten lanes running, a bounded task window and a merge queue that changes", () => {
+  const a = swarmScript(5)
+  expect(a.table.filter((l) => l.phase === "running").length).toBeGreaterThan(5)
+  expect(a.swarm.tasks.length).toBeLessThanOrEqual(64)
+  expect(swarmScript(3).swarm.merge_queue.length).not.toBe(swarmScript(4).swarm.merge_queue.length)
+  let lines: Line[] = []
+  for (let step = 0; step < 3000; step++) lines = capLines(swarmScript(step).frames.reduce(reduceLines, lines))
+  expect(lines.length).toBeLessThanOrEqual(400)
+})
+
+async function scenarioB() {
+  const theme = themeFor("dark")
+  let push: (step: number) => void = () => {}
+  function Harness() {
+    const [state, setState] = useState<{ lines: Line[]; table: LaneInfo[]; swarm: SwarmStatus | undefined }>({ lines: [], table: [], swarm: undefined })
+    useEffect(() => {
+      push = (step) => setState((current) => {
+        const next = swarmScript(step)
+        return { lines: capLines(next.frames.reduce(reduceLines, current.lines)), table: next.table, swarm: next.swarm }
+      })
+      return () => { push = () => {} }
+    }, [])
+    return <RoomView theme={theme} lines={state.lines} panes={{ lanes: "", swim: "", shelf: "", map: "", table: state.table }} counts={{ open: 0, verified: 0, returned: 0, reports: 0 }} phase="connected" draft="" onDraft={() => {}} onSend={() => {}} hello={swarmHello} checklist={checklist} ultra swarm={state.swarm} idleMore={0} />
+  }
+  const view = await testRender(<Harness />, { width: 120, height: 50 })
+  const idle = async (passes = 2) => { for (let i = 0; i < passes; i++) { await Bun.sleep(5); await view.waitForVisualIdle(); await view.renderOnce() } }
+  await idle(4)
+  let text = ""
+  for (let attempt = 0; attempt < 50 && !text; attempt++) {
+    try { text = view.captureCharFrame() } catch { await Bun.sleep(20) }
+  }
+  fullSweep()
+  await idle(2)
+  const first = memoryFootprint()
+  const WINDOWS = 8
+  const PER_WINDOW = 150
+  const samples: number[] = []
+  let step = 0
+  let sawGrid = false
+  for (let w = 0; w < WINDOWS; w++) {
+    for (let i = 0; i < PER_WINDOW; i++) {
+      push(step++)
+      if (i % 5 === 0) await idle(1)
+      if (w === 0 && i === 40) {
+        try { sawGrid ||= view.captureCharFrame().includes("┌ C0 coder-0") } catch {}
+      }
+    }
+    await idle(2)
+    const reads: number[] = []
+    for (let r = 0; r < 3; r++) {
+      fullSweep()
+      await Bun.sleep(300)
+      reads.push(memoryFootprint())
+    }
+    samples.push(Math.min(...reads))
+  }
+  view.renderer.destroy()
+  return { first, samples, text, sawGrid }
+}
+
+test.skipIf(!OPT_IN || CHILD)("room footprint (b): swarm layout, 30 defined lanes, 10 streaming, a churning merge queue, stays under 90 MB with no upward trend (child bun, NODE_ENV=production)", async () => {
+  const env: Record<string, string> = {}
+  for (const [key, value] of Object.entries(process.env)) if (value !== undefined) env[key] = value
+  delete env.KOMA_TERM_PROFILE
+  env.NODE_ENV = "production"
+  const dir = mkdtempSync(join(tmpdir(), "room-footprint-b-"))
+  const config = join(dir, "bunfig.toml")
+  writeFileSync(config, "")
+  const proc = Bun.spawn(
+    [process.execPath, `--config=${config}`, "test", "--preload", "./src/prod-act-shim.ts", "--preload", "./src/perf-guard-install.ts", "--preload", "./test-preload.ts", "./src/room-footprint.test.tsx", "-t", "child footprint scenario b"],
+    { cwd: `${import.meta.dir}/..`, env: { ...env, KOMA_TERM_FOOTPRINT_CHILD: "1" }, stdout: "pipe", stderr: "pipe" },
+  )
+  const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()])
+  const code = await proc.exited
+  rmSync(dir, { recursive: true, force: true })
+  const report = /room-footprint-b: (.*)/.exec(out + err)?.[1] ?? "no report"
+  console.log(`child ${report}`)
+  if (code !== 0) console.log((out + err).slice(-4000))
+  expect(report).not.toBe("no report")
+  expect(code).toBe(0)
+}, 900_000)
+
+test.skipIf(!CHILD)("child footprint scenario b: the swarm over 30 lanes", async () => {
+  expect(process.env.NODE_ENV).toBe("production")
+  const { first, samples, text, sawGrid } = await scenarioB()
+  const mb = (n: number) => (n / MIB).toFixed(1)
+  const last = samples[samples.length - 1]!
+  console.log(`room-footprint-b: swarm first paint ${mb(first)} MiB, windows ${samples.map(mb).join(" ")} MiB, growth ${mb(last - first)} MiB (budget ${GROWTH_BUDGET / MIB}), ceiling ${CEILING / MIB} MiB`)
+  expect(text).toContain("ultra · ultracode")
+  expect(sawGrid).toBe(true)
+  const sorted = [...samples].sort((a, b) => a - b)
+  expect(sorted[Math.floor(sorted.length / 2)]!).toBeLessThan(CEILING)
+  expect(Math.max(...samples)).toBeLessThan(CEILING + TRANSIENT)
+  expect(last - first).toBeLessThan(GROWTH_BUDGET)
+  const mean = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length
+  expect(mean(samples.slice(-3)) - mean(samples.slice(0, 3))).toBeLessThan(STEADY_BUDGET)
+  expect(mean(samples.slice(-3)) - mean(samples.slice(-6, -3))).toBeLessThan(TREND_SLACK)
 }, 600_000)
