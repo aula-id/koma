@@ -72,6 +72,41 @@ pub enum RoomClient {
     AskTarget,
     /// `/land`: ask for the land prompt. Answered by [`RoomServer::LandSummary`], or a notice saying why not.
     LandPreview,
+    /// `/tasks` land: what `/land` would do, without doing it. Answered by [`RoomServer::LandDryRun`], whose
+    /// `token` goes back in [`RoomClient::Land`] for the yes.
+    LandDryRun,
+    /// `/tasks`: hold one task. Nothing new starts for it; a running turn stops at its boundary. User frames only.
+    HoldTask { task: String },
+    /// Resume a held task. Never clears a budget pause.
+    ResumeTask { task: String },
+    /// Hold everything: no new lane starts, running turns stop at their boundary, the chief chat stays live.
+    HoldGoal,
+    ResumeGoal,
+    /// Drop one task for the user's reason. Answered by [`RoomServer::TaskAction`] (with the dependents now blocked).
+    DropTask {
+        task: String,
+        #[serde(default)]
+        reason: String,
+    },
+    /// Drop every task that is not integrated. Integrated work stays, so `/land` still works.
+    DropGoal {
+        #[serde(default)]
+        reason: String,
+    },
+    /// Send a blocked or conflicting task back to the queue with a note for the next coder.
+    RetryTask {
+        task: String,
+        #[serde(default)]
+        note: String,
+    },
+    /// A task's frozen diff, on demand. `round` counts from 0; absent is the latest. Answered by [`RoomServer::TaskDiff`].
+    TaskDiff {
+        task: String,
+        #[serde(default)]
+        round: Option<usize>,
+    },
+    /// Why a task is where it is, on demand. Answered by [`RoomServer::TaskWhy`].
+    TaskWhy { task: String },
     /// The user's yes to the land prompt (No is the default), echoing the token of the summary.
     /// The default-branch warning is part of that prompt; nothing is pushed.
     Land { token: String },
@@ -181,7 +216,7 @@ pub enum SdkAttachment {
 pub const SDK_FEATURES: &[&str] = &["sdk_user", "sdk_reload"];
 
 /// What an ultra room adds to [`SDK_FEATURES`] in its hello: capability flags, not methods.
-pub const ULTRA_FEATURES: &[&str] = &["presets", "proposals", "budget", "minions", "swarm"];
+pub const ULTRA_FEATURES: &[&str] = &["presets", "proposals", "budget", "minions", "swarm", "tasks"];
 
 /// Lanes a status frame carries: every busy, waiting or task-holding lane, then idle ones up to this many rows in all.
 pub const LANE_WINDOW: usize = 48;
@@ -361,6 +396,14 @@ pub enum RoomServer {
         tested_on: String,
         token: String,
     },
+    /// What `/land` would do, answering [`RoomClient::LandDryRun`].
+    LandDryRun(crate::room::ultra::land::DryRun),
+    /// What a hold, resume, drop or retry did, or why it was refused.
+    TaskAction(crate::room::ultra::user::TaskActionResult),
+    /// A task's frozen diff and its header facts.
+    TaskDiff(crate::room::ultra::user::TaskDiffView),
+    /// A task's timeline: reviews, test runs, conflicts, why it is blocked or dropped.
+    TaskWhy(crate::room::ultra::user::TaskWhyView),
     /// Opens the target-branch card.
     TargetAsk {
         reason: String,
@@ -601,6 +644,10 @@ impl RoomServer {
                 tested_on: s.tested_on,
                 token,
             },
+            RoomEvent::LandDryRun(d) => RoomServer::LandDryRun(d),
+            RoomEvent::TaskAction(a) => RoomServer::TaskAction(a),
+            RoomEvent::TaskDiff(d) => RoomServer::TaskDiff(d),
+            RoomEvent::TaskWhy(w) => RoomServer::TaskWhy(w),
             RoomEvent::Budget(view) => RoomServer::Budget(view),
             RoomEvent::GoalAsk { id, title, body, base_revision } => RoomServer::Proposal {
                 id,

@@ -2,7 +2,7 @@
 
 Status: describes the code on the `/ultra` work branch. `/ultra` is hidden behind `KOMA_ULTRA_DEV=1` in the coding daemon's environment until the release flip (milestone R). The live `/security` room is unchanged and is described in [ARCH_SECURITY.md](ARCH_SECURITY.md). This file is not linked from ARCHITECTURE.md until R.
 
-The ultracode sections that cover the test gate, the merge queue and landing (marked **M12**) describe the design (`§8.2` steps 5-6, `§8.5`-`§8.7`). Re-verify them against the code once M12 lands and before R.
+Section 7.5 (test gate, merge queue, conflicts, finish, land) and section 7.6 (`/tasks`) were checked against the code at M15. Where the code and the design differ, the code is right. Check them again before R.
 
 ## 1. What it is
 
@@ -31,7 +31,7 @@ A preset is an embedded asset directory `src-misc/ultra/presets/<id>/` holding `
 - `lineup`, `singles` and `[[extend]]` define the built-in members and the prefixes under which a user may add lanes (`coder-`, `red-`, `blue-`). There is no count cap and no brief size cap.
 - `[routing]` maps a kind of assignment to the roles that may take it, and `[messages]` holds the refusal wording for each kind.
 - `[limits]` holds the concurrency defaults (`max_live_lanes`, `max_parallel_code`, review and conflict rounds). It holds no spend limits.
-- `ready = false` makes the picker show a preset as unavailable. `ultracode` is `ready = false` until M12.
+- `ready = false` makes the picker show a preset as unavailable. `ultracode` is `ready = true`: M12 finished its engine.
 - `commands` lists the in-room slash commands the preset offers.
 
 ### 3.1 `PresetPolicy`
@@ -102,7 +102,7 @@ The chief calls `put_plan` (`ultra/plan.rs`). Everything is validated before any
 
 ### 7.3 Daemon-owned git
 
-`room/git/` runs every git operation. The models never get git (`NO_GIT` stays in force for bash, background jobs and `git_operator`). Ops (`GitKind`) are `CreateBranch`, `PrepareLane`, `CommitLane`, `SyncIntWorktree`, `RemoveWorktree`, `DeleteBranch`; M12 adds the candidate build, fast-forward, tests and land.
+`room/git/` runs every git operation. The models never get git (`NO_GIT` stays in force for bash, background jobs and `git_operator`). Ops (`GitKind`) are `CreateBranch`, `PrepareLane`, `CommitLane`, `SyncIntWorktree`, `RemoveWorktree`, `DeleteBranch`; M12 adds `BuildCandidate`, `RunTests` (not a git op, so it runs without the repo lock), `FastForward`, `StartConflict`, `CommitConflict` and `Land`. `ReleaseLane` frees a lane's worktree and task branch once the task integrates or is dropped.
 
 - One op at a time per room, under the per-repo cross-process lock `<git-common-dir>/koma-ultra.lock` (`git/lock.rs`).
 - Each op is written to the journal (`ultra_git_ops`, `state = intent`) in the same transaction that emits its Effect (`git/journal.rs`). The actor runs it off the transaction and posts `GitDone`, which `ultra/apply.rs` records while advancing the task in one transaction.
@@ -113,15 +113,32 @@ The chief calls `put_plan` (`ultra/plan.rs`). Everything is validated before any
 
 A `code-reviewer` who is not the author gets a read-only `review` assignment rooted at the author's worktree, with an adversarial prompt. A reject sends the task to `rework` and increments the round; past `max_review_rounds` the task is `blocked` and the chief wakes.
 
-### 7.5 Test gate, merge queue, land (M12, re-verify)
+### 7.5 Test gate, merge queue, conflicts, finish, land (M12, checked at M15)
 
-Per the design:
+- **Candidate.** A task that passed review waits in `review_passed`. One task at a time holds the test lease (`testing`), first in first out. `BuildCandidate` merges the task branch with `--no-ff` onto the integration head, in the one detached test worktree. A conflict there aborts the merge cleanly and sends the task to `conflict`.
+- **Tests.** `RunTests` runs the test command with a timeout (`timeout_s`). The command is the plan's `test_command` (the soft checklist slot) or one detected from the repository's marker files. A failed or timed-out run sends the task back to its coder. With no command at all, nothing runs and the finish rule says so.
+- **Tester.** The `code-tester` gives a verdict and may add tests. Its tests are committed in the author's still-held worktree, and the candidate is built and tested again. Each infrastructure step (build, test run, commit) gets two tries; the tester gets three runs without a report.
+- **Merge queue.** `merge_ready` tasks wait in one serial FIFO queue, one item at a time. The integration ref moves by compare-and-swap, and only for a candidate tested on the head it is about to move. If the head has moved, the task goes back to `review_passed`, is rebuilt and retested. Only a commit that was tested as merged integrates.
+- **Conflicts.** `StartConflict` merges the integration head into the author's branch and leaves the markers in the author's worktree. The author resolves them. `CommitConflict` checks the markers are gone and commits the resolution. Past `max_conflict_rounds` (3 in ultracode) the task is `blocked`.
+- **Limits.** Past `max_review_rounds` (2 in ultracode) a task is `blocked`. The limits come from the manifest `[limits]`.
+- **Finish rule.** The `group_finish` tool runs the ultracode `assert_finishable` (`policy/ultracode/mod.rs`). It needs, in this order: every task `integrated` or `dropped` (a dropped task has a reason), at least one task `integrated`, an empty merge queue with no git op in flight, a passing latest test run on the current integration head (with `final_full_test`), no lane worktree with uncommitted work (a dropped task's worktree is not checked), and the clerk's open flags acknowledged. A held task never counts as finished.
+- **Land.** `/land` first opens a dry run (`LandDryRun`, `ultra/land.rs::dry_run`). It shows the target and its tip, whether a fast-forward is possible, the tasks, commits, lines and files, whether a passing test run covers the integration head, whether the primary tree is clean, the unfinished tasks, and whether the target is the default branch. It ends in "would land" or "would refuse: <reason>".
+  The confirm defaults to No. A yes sends `Land` with the single-use token the dry run issued.
+  The real land is two checks in order. `land::start` refuses on the room's own state: already landed, nothing integrated, unfinished tasks, a git op or the queue still busy, an empty hard target slot, or a target that is not a branch. Then `merge::land_blocker` checks git: the integration branch exists, the default branch has its own confirm, the primary tree is clean, the target is an ancestor of the integration branch, and the target is not checked out in another worktree.
+  `merge::land` then moves the target. A target that does not exist is created from the base commit (the only time the land writes a new branch). A checked-out target moves with `merge --ff-only`; any other target moves with a compare-and-swap `update-ref`. Nothing is pushed.
+  The dry run and the real land both call `merge::land_blocker`, and a test checks that they agree.
+  Land does not itself require a fresh test run. The dry run reports whether one covers the head; the finish rule is what requires it.
 
-- **Candidate and test.** In a detached test worktree the daemon builds a candidate (integration head plus the task branch). Two independent checks must both pass: the daemon runs the plan's `test_command` (or a detected one) with a timeout, and the `code-tester` gives a verdict. One task is tested at a time per room; others wait in `review_passed`.
-- **Merge queue.** A serial FIFO queue, one item at a time. If the candidate was tested on the current integration head the ref is fast-forwarded by compare-and-swap, otherwise it is rebuilt and retested. Only a commit that was tested as merged integrates.
-- **Conflicts.** A conflicting candidate aborts cleanly, the task moves to `conflict`, and the author resolves it in its own worktree. Past `max_conflict_rounds` the task is `blocked`.
-- **Finish rule.** `group_finish` needs every task `integrated` or `dropped` with a reason (at least one integrated), an empty merge queue, a green final test, clean worktrees and no running work lane.
-- **Land.** A separate confirm whose default is No. It requires a clean primary tree and fast-forwards only, onto the checklist's `target_branch`; nothing is pushed.
+### 7.6 `/tasks`: user-only inputs and reads
+
+`/tasks` is the user's dashboard for the swarm (`ultra/user.rs`, `actor/user.rs`). Its frames are `RoomClient` frames only: `HoldTask`, `ResumeTask`, `HoldGoal`, `ResumeGoal`, `DropTask`, `DropGoal`, `RetryTask`, `TaskDiff`, `TaskWhy` and `LandDryRun`. No model tool maps to them, and a test pins both facts. `ResumeTask` is routed in `daemon/serve.rs` as `HoldTask{on: false}`.
+
+- **Hold.** A hold is its own reason, stored in `ultra_meta` as `hold:goal` or `hold:task:<id>`. A budget pause and a user hold never clear each other, and resuming never clears a budget pause. A held task gets no fan-out, no `StartLane`, no gate step, no grant and no merge-queue turn. A running lane gets `LaneInput::Pause` and stops at its turn boundary. The chief stays live. The snapshot carries `held`, `goal_held` and `counts.held`, and a lane shows "held".
+- **Drop.** The reason is recorded as the user's own, so it skips the chief's reason-length rule. A task in `testing` or `merging` is refused until it settles. A dropped task's dependents are dropped or blocked, and the reply names them. Its queue entry is removed. The cleanup is a `cleanup:<task>` row: once the lane is idle, the stepper turns it into a journaled `ReleaseLane` op (`drop:<task>:<n>`, up to three tries). `DropGoal` keeps the integrated tasks, so `/land` still works. The chief is woken once with "user dropped tN" and a note not to re-add it silently.
+- **Retry.** Only a `blocked` or `conflict` task can be retried. Any other phase is refused by name. A retry resets the review and conflict rounds, and retires the old attempt: its op ids and dispatch keys are renamed and its votes are cleared. The user's note is appended to the spec as `[user note] ...` (`NOTE_MARK`), and `same_plan` ignores that note. The task gets `avoid:<task>`, so another coder is preferred. The reply reports `commits_lost`.
+- **Diff.** `TaskDiff{task, round?}` returns the frozen diff, capped at 128 KiB, with the owner, branch, head, lines, files and any edits outside the owned paths. If the shelf note is missing or says "diff too large", it reads git instead.
+- **Why.** `TaskWhy{task}` returns a timeline capped at 200 events: reviews with verdict and must-fix, test results with a failing excerpt, conflict rounds, and the cause of a drop or block.
+- Neither read appears in status frames. They are sent only when asked.
 
 ## 8. Wipe
 
@@ -136,7 +153,12 @@ The global store (`<data>/ultra/`) is never touched by a wipe. Security and casu
 
 ## 9. Clients
 
-- **Terminal.** `src-term` shows the layout the manifest names. See src-term/AGENTS.md ("/ultra").
+- **Terminal.** `src-term` draws the layout the manifest names. Only wide terminals get a room: below 100x24 one line asks for a wider window, and there is no collapsed layout.
+  - `chat` (casual): the chat (about 70%) beside an agents box over a six-row changes box.
+  - `swarm` (ultracode): the chat (about 55%), an agents box and a goal box, with a six-row latest-changes box under the two.
+  - `security`: unchanged.
+  
+  The agents box pins the four bots (chief, clerk, reviewer, tester) and scrolls only the coders. Each row shows spend. The changes rows come from the transcript's finished write, edit and delete calls, so the daemon sends nothing extra. `/tasks` (ultracode only) is the dashboard in section 7.6. See src-term/AGENTS.md ("/ultra").
 - **Web GUI.** Read-only. A chat whose snapshot has `ultra` shows an `Ultra · <preset>` chip, and `/ultra` typed in the composer replies "/ultra opens in the terminal (koma)." The coding daemon projects the preset through the shadow runtime into the GUI `Snapshot` envelope field `ultra`.
 - **Help and docs.** Help entry `tui-ultra` and the src-docs `/ultra` pages are unlinked until R.
 
@@ -150,5 +172,9 @@ The global store (`<data>/ultra/`) is never touched by a wipe. Security and casu
 | Checklist and target | `src-agent/src/room/policy/{checklist,target,paths}.rs` |
 | Admission | `src-agent/src/room/actor/admission.rs` |
 | Ultracode engine | `src-agent/src/room/ultra/{plan,stepper,apply,recover,store}.rs` |
+| Test gate, merge queue, conflicts | `src-agent/src/room/ultra/{gate,swarm}.rs` |
+| Land and its dry run | `src-agent/src/room/ultra/land.rs`, `src-agent/src/room/git/merge.rs` |
+| `/tasks` inputs and reads | `src-agent/src/room/ultra/{user,user_tests}.rs`, `src-agent/src/room/actor/user.rs` |
 | Daemon-owned git | `src-agent/src/room/git/` |
+| Terminal layouts and `/tasks` | `src-term/src/room-{agents,chat,swarm,tasks}.ts(x)`, `src-term/src/room-link.ts` |
 | Preset assets | `src-misc/ultra/presets/<id>/` |

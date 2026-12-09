@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use super::store::{self, phase};
 use super::{env_of, R, META_BASE_COMMIT, META_LANDED};
 use crate::gitx;
-use crate::room::git::{journal, GitEnv, GitKind, GitOp};
+use crate::room::git::{journal, merge, GitEnv, GitKind, GitOp};
 use crate::room::policy::target;
 use crate::room::work::{Audience, Effect};
 
@@ -64,6 +64,132 @@ pub fn refusal(conn: &Connection) -> R<Option<String>> {
     Ok(None)
 }
 
+/// The refusals that come from the room's own tables and the target's kind. [`start`] and [`check`] both run it.
+fn room_refusal(conn: &Connection) -> R<Option<String>> {
+    if let Some(why) = refusal(conn)? {
+        return Ok(Some(why));
+    }
+    let Some(t) = target::value(conn) else { return Ok(Some(crate::room::policy::checklist::REFUSAL.to_string())) };
+    if !matches!(t.kind.as_str(), "branch" | "new") {
+        return Ok(Some("Ultracode lands on a git branch: this target is not one.".to_string()));
+    }
+    // What lands must be what passed: a head with no passing run on it is refused, not just warned about.
+    if let Err(why) = tests_cover_head(conn) {
+        return Ok(Some(format!("{why} Nothing lands until the tests pass on it.")));
+    }
+    Ok(None)
+}
+
+/// A passing test run covers the head that would land. The head is read from git, not only from the
+/// room's record of it, so a commit put on the integration branch outside koma counts as untested.
+fn tests_cover_head(conn: &Connection) -> Result<(), String> {
+    if let Some(env) = env_of(conn).filter(|env| gitx::is_repo(&env.repo)) {
+        let actual = gitx::rev_parse(&env.repo, &format!("refs/heads/{}", env.integration_branch())).unwrap_or_default();
+        let recorded = super::gate::int_head(conn).unwrap_or_default();
+        if !actual.is_empty() && !recorded.is_empty() && actual != recorded {
+            return Err(format!("The integration branch moved outside koma (now {}).", &actual[..actual.len().min(12)]));
+        }
+    }
+    super::gate::final_test_refusal(conn).map_err(|why| why.to_string())
+}
+
+/// THE check before landing. The real land is [`room_refusal`] (in [`start`]) and then the daemon's
+/// op, which asks [`merge::land_blocker`]; this is the same two, so what the dry run says is what the
+/// real land does. `confirm_default` is the user's separate yes for the repository's default branch.
+/// Reads git, so the caller is a user action, not a tick. `Some` is the refusal in the user's words.
+pub fn check(conn: &Connection, confirm_default: bool) -> R<Option<String>> {
+    if let Some(why) = room_refusal(conn)? {
+        return Ok(Some(why));
+    }
+    let (Some(env), Some(t)) = (env_of(conn), target::value(conn)) else { return Ok(None) };
+    if !gitx::is_repo(&env.repo) {
+        return Ok(None);
+    }
+    Ok(merge::land_blocker(&env, &t.kind, &t.name.unwrap_or_default(), confirm_default))
+}
+
+/// What `/land` would do, without doing it. Answers `land_dry_run`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DryRun {
+    /// The real land would go ahead (the default-branch warning, when there is one, is part of the yes).
+    pub would_land: bool,
+    /// Why it would not, in the user's words. Empty when it would land.
+    pub refusal: String,
+    pub target: String,
+    /// The target's tip now (12 characters), empty for a branch that does not exist yet.
+    pub target_tip: String,
+    pub integration_branch: String,
+    /// The integration head the land would move the target to (12 characters).
+    pub integration_head: String,
+    /// The target is an ancestor of the integration branch (or does not exist yet): a fast-forward is possible.
+    pub ff_possible: bool,
+    pub new_branch: bool,
+    pub tasks: usize,
+    pub commits: usize,
+    pub adds: i64,
+    pub dels: i64,
+    pub files: usize,
+    /// A passing test run covers the integration branch's current head.
+    pub tests_fresh: bool,
+    /// Why the tests are not fresh.
+    pub tests_note: String,
+    /// The user's primary working tree has no uncommitted change.
+    pub tree_clean: bool,
+    /// Tasks that are neither integrated nor dropped yet.
+    pub unfinished: Vec<String>,
+    /// The target is the repository's default branch: the confirm carries its warning.
+    pub default_branch: bool,
+    pub landed: bool,
+    /// The single-use token a yes must echo in `land`. Empty unless `would_land`; the room sets it.
+    pub token: String,
+}
+
+/// The dry run: the same [`check`] as the real land, plus the facts the user decides on.
+pub fn dry_run(conn: &Connection) -> R<DryRun> {
+    let refused = check(conn, true)?;
+    let tasks = store::all_tasks(conn)?;
+    let mut out = DryRun {
+        would_land: refused.is_none(),
+        refusal: refused.unwrap_or_default(),
+        tasks: tasks.iter().filter(|t| t.phase == phase::INTEGRATED).count(),
+        unfinished: tasks.iter().filter(|t| !matches!(t.phase.as_str(), phase::INTEGRATED | phase::DROPPED)).map(|t| t.id.clone()).collect(),
+        landed: store::meta_get(conn, META_LANDED).is_some(),
+        tree_clean: true,
+        ff_possible: true,
+        ..Default::default()
+    };
+    match tests_cover_head(conn) {
+        Ok(()) => out.tests_fresh = true,
+        Err(why) => out.tests_note = why,
+    }
+    let Some(env) = env_of(conn) else { return Ok(out) };
+    out.integration_branch = env.integration_branch();
+    let Some(t) = target::value(conn) else { return Ok(out) };
+    out.target = t.name.clone().unwrap_or_default();
+    if !gitx::is_repo(&env.repo) {
+        return Ok(out);
+    }
+    let int_ref = format!("refs/heads/{}", env.integration_branch());
+    let int_sha = gitx::rev_parse(&env.repo, &int_ref).unwrap_or_default();
+    out.integration_head = int_sha.chars().take(12).collect();
+    let target_ref = format!("refs/heads/{}", out.target);
+    out.new_branch = !gitx::ref_exists(&env.repo, &target_ref);
+    out.default_branch = gitx::default_branch(&env.repo).as_deref() == Some(out.target.as_str());
+    out.tree_clean = gitx::status_porcelain(&env.repo).map(|s| s.is_empty()).unwrap_or(true);
+    if !out.new_branch {
+        let tip = gitx::rev_parse(&env.repo, &target_ref).unwrap_or_default();
+        out.target_tip = tip.chars().take(12).collect();
+        out.ff_possible = tip == int_sha || gitx::is_ancestor(&env.repo, &tip, &int_sha);
+    }
+    let base = store::meta_get(conn, META_BASE_COMMIT).unwrap_or_default();
+    let (adds, dels, files) = gitx::numstat(&env.repo, &base, &int_ref).unwrap_or((0, 0, Vec::new()));
+    out.adds = adds;
+    out.dels = dels;
+    out.files = files.len();
+    out.commits = gitx::run_ok(&env.repo, &["rev-list", "--count", &format!("{base}..{int_ref}")]).ok().and_then(|n| n.trim().parse().ok()).unwrap_or(0);
+    Ok(out)
+}
+
 /// What the land prompt says. Reads git (counts and the default branch): the caller is a user action, not a tick.
 pub fn summary(conn: &Connection) -> R<Option<Summary>> {
     let Some(env) = env_of(conn) else { return Ok(None) };
@@ -91,13 +217,10 @@ pub fn summary(conn: &Connection) -> R<Option<Summary>> {
 
 /// Journal the land and emit it. `confirm_default` is the user's separate yes for the default branch.
 pub fn start(conn: &Connection, env: &GitEnv, confirm_default: bool) -> R<Vec<Effect>> {
-    if let Some(why) = refusal(conn)? {
+    if let Some(why) = room_refusal(conn)? {
         return Err(why);
     }
     let Some(t) = target::value(conn) else { return Err(crate::room::policy::checklist::REFUSAL.to_string()) };
-    if !matches!(t.kind.as_str(), "branch" | "new") {
-        return Err("Ultracode lands on a git branch: this target is not one.".to_string());
-    }
     let n = journal::with_prefix(conn, "land:")?.len() + 1;
     let op = GitOp {
         op_id: format!("land:{n}"),

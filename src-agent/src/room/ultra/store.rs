@@ -222,6 +222,17 @@ pub fn set_conflict_round(conn: &Connection, id: &str, round: u32) -> R<()> {
     Ok(())
 }
 
+/// A task goes back to the queue as new: no owner, branch, head or counts, both round counters at zero.
+pub fn reset_for_retry(conn: &Connection, id: &str, spec: &str) -> R<()> {
+    conn.execute(
+        "UPDATE ultra_tasks SET phase = 'queued', owner = NULL, branch = NULL, base_commit = NULL, head_commit = NULL, \
+         review_round = 0, conflict_round = 0, adds = 0, dels = 0, files = 0, drop_reason = NULL, spec = ?2, updated = ?3 WHERE id = ?1",
+        params![id, spec, now_ms()],
+    )
+    .map_err(err)?;
+    Ok(())
+}
+
 /// A new head for a task that stays in its phase (the tester's tests were committed on top).
 pub fn set_head(conn: &Connection, id: &str, head: &str, adds: i64, dels: i64, files: i64) -> R<()> {
     conn.execute(
@@ -238,6 +249,18 @@ pub fn meta_get(conn: &Connection, key: &str) -> Option<String> {
     conn.query_row("SELECT value FROM ultra_meta WHERE key = ?1", [key], |r| r.get::<_, String>(0)).optional().ok().flatten()
 }
 
+pub fn meta_del(conn: &Connection, key: &str) -> R<()> {
+    conn.execute("DELETE FROM ultra_meta WHERE key = ?1", [key]).map_err(err)?;
+    Ok(())
+}
+
+/// Every meta row whose key starts with `prefix`, as `(key, value)`.
+pub fn meta_with_prefix(conn: &Connection, prefix: &str) -> R<Vec<(String, String)>> {
+    let mut stmt = conn.prepare("SELECT key, value FROM ultra_meta WHERE substr(key, 1, length(?1)) = ?1 ORDER BY key").map_err(err)?;
+    let rows = stmt.query_map([prefix], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map_err(err)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(err)
+}
+
 pub fn meta_set(conn: &Connection, key: &str, value: &str) -> R<()> {
     conn.execute("INSERT OR REPLACE INTO ultra_meta(key, value) VALUES (?1, ?2)", params![key, value]).map_err(err)?;
     Ok(())
@@ -252,6 +275,21 @@ pub fn put_vote(conn: &Connection, task: &str, round: u32, voter: &str, verdict:
         params![task, round as i64, voter, verdict, record_key],
     )
     .map_err(err)?;
+    Ok(())
+}
+
+/// Every vote of a task, oldest round first: `(round, voter, verdict, record_key)`.
+pub fn votes_all(conn: &Connection, task: &str) -> R<Vec<(u32, String, String, String)>> {
+    let mut stmt = conn
+        .prepare("SELECT round, voter, verdict, COALESCE(record_key, '') FROM ultra_votes WHERE task_id = ?1 ORDER BY round, voter")
+        .map_err(err)?;
+    let rows = stmt.query_map([task], |r| Ok((r.get::<_, i64>(0)?.max(0) as u32, r.get(1)?, r.get(2)?, r.get(3)?))).map_err(err)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(err)
+}
+
+/// Forget every vote of a task (a retry judges it afresh).
+pub fn clear_all_votes(conn: &Connection, task: &str) -> R<()> {
+    conn.execute("DELETE FROM ultra_votes WHERE task_id = ?1", [task]).map_err(err)?;
     Ok(())
 }
 

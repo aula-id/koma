@@ -176,3 +176,72 @@ test("landPreview and land send their frames", async () => {
   server.close()
   expect(got).toEqual(["hello", "land_preview", { land: { token: "l1-2" } }])
 })
+
+test("the /tasks user frames send exactly the shapes the daemon reads", async () => {
+  const sock = process.platform === "win32" ? String.raw`\\.\pipe\koma-link-tasks-${process.pid}-${Date.now()}` : `${mkdtempSync("/tmp/koma-link-")}/s.sock`
+  const got: unknown[] = []
+  const server = createServer((c) => {
+    const reader = new FrameReader()
+    c.on("data", (d: Buffer) => { for (const f of reader.push(d)) got.push(f) })
+  })
+  await new Promise<void>((r) => server.listen(sock, () => r()))
+  const link = new RoomLink(() => {}, () => {})
+  link.landDryRun()
+  link.holdTask("t1")
+  link.resumeTask("t1")
+  link.holdGoal()
+  link.resumeGoal()
+  link.dropTask("t2", "wrong plan")
+  link.dropGoal("all of it")
+  link.retryTask("t3", "use v2")
+  link.taskDiff("t1")
+  link.taskDiff("t1", 2)
+  link.taskWhy("t1")
+  const socket = createConnection({ path: sock })
+  await new Promise<void>((r) => socket.once("connect", () => r()))
+  link.attach(socket)
+  await Bun.sleep(80)
+  link.close()
+  server.close()
+  expect(got).toEqual([
+    "hello", "land_dry_run", { hold_task: { task: "t1" } }, { resume_task: { task: "t1" } }, "hold_goal", "resume_goal",
+    { drop_task: { task: "t2", reason: "wrong plan" } }, { drop_goal: { reason: "all of it" } }, { retry_task: { task: "t3", note: "use v2" } },
+    { task_diff: { task: "t1" } }, { task_diff: { task: "t1", round: 2 } }, { task_why: { task: "t1" } },
+  ])
+})
+
+test("the /tasks answers parse with every field defaulted", () => {
+  expect(parseRoomFrame({ task_action: { action: "drop", task: "t1", ok: true, message: "t1 is dropped.", dependents: ["t2", "t3"] } })).toEqual({
+    type: "task_action",
+    result: { action: "drop", task: "t1", ok: true, message: "t1 is dropped.", dependents: ["t2", "t3"], dropped: [], commits_lost: false, adds: 0, dels: 0 },
+  })
+  expect(parseRoomFrame({ task_action: { action: "retry", task: "t1", ok: true, message: "m", commits_lost: true, adds: 4, dels: 1 } })).toMatchObject({ type: "task_action", result: { commits_lost: true, adds: 4, dels: 1, dependents: [] } })
+  expect(parseRoomFrame({ task_action: {} })).toMatchObject({ type: "task_action", result: { ok: false, message: "" } })
+  expect(parseRoomFrame({ task_diff: { task: "t1", ok: true, round: 1, rounds: 2, head: "abc", adds: 3, dels: 1, files: 1, changed: ["a.ts"], outside: ["b.ts"], diff: "+x", truncated: true } })).toEqual({
+    type: "task_diff",
+    diff: { task: "t1", ok: true, error: "", round: 1, rounds: 2, phase: "", owner: "", branch: "", base: "", head: "abc", adds: 3, dels: 1, files: 1, changed: ["a.ts"], outside: ["b.ts"], diff: "+x", truncated: true },
+  })
+  expect(parseRoomFrame({ task_diff: { task: "zz", error: "There is no task zz." } })).toMatchObject({ type: "task_diff", diff: { ok: false, error: "There is no task zz.", diff: "", outside: [] } })
+  const events = Array.from({ length: 300 }, () => ({ kind: "review", round: 0, who: "bob", verdict: "reject", text: "", must_fix: ["a"] }))
+  const why = parseRoomFrame({ task_why: { task: "t1", ok: true, title: "login", phase: "blocked", held: true, review_round: 2, events } })
+  expect(why).toMatchObject({ type: "task_why", why: { task: "t1", held: true, review_round: 2, conflict_round: 0 } })
+  expect(why && why.type === "task_why" && why.why.events.length).toBe(200)
+  expect(why && why.type === "task_why" && why.why.events[0]).toEqual({ kind: "review", round: 0, who: "bob", verdict: "reject", text: "", must_fix: ["a"], excerpt: "" })
+  expect(parseRoomFrame({ land_dry_run: { would_land: false, refusal: "Your working tree must be clean", unfinished: ["t4"], tree_clean: false } })).toMatchObject({
+    type: "land_dry_run",
+    dry: { would_land: false, refusal: "Your working tree must be clean", unfinished: ["t4"], tree_clean: false, ff_possible: true, tests_fresh: false, token: "" },
+  })
+})
+
+test("the swarm of a status frame carries the hold, the spend and what a drop would block", () => {
+  const frame = parseRoomFrame({ status: { swarm: {
+    phase: "fan-out", goal_held: true, counts: { total: 2, held: 1 },
+    tasks: [{ id: "t1", title: "a", phase: "queued", owner: "", held: true, spend_usd: 0.31, dependents: ["t2"], has_commits: true, note: "why" }, { id: "t2", title: "b", phase: "queued" }],
+  }, lanes: [{ avatar: "alice", phase: "held", held: true }] } })
+  expect(frame).toMatchObject({ type: "status", swarm: { goal_held: true, counts: { held: 1 } } })
+  const swarm = frame && frame.type === "status" ? frame.swarm! : undefined
+  expect(swarm!.tasks[0]).toMatchObject({ held: true, spend_usd: 0.31, dependents: ["t2"], has_commits: true, note: "why" })
+  expect(swarm!.tasks[1]).toMatchObject({ held: false, spend_usd: 0, dependents: [], has_commits: false, note: "" })
+  expect(frame && frame.type === "status" && frame.lanes[0]).toMatchObject({ phase: "held", held: true })
+  expect(parseRoomFrame({ status: { swarm: { phase: "plan" } } })).toMatchObject({ swarm: { goal_held: false, counts: { held: 0 } } })
+})

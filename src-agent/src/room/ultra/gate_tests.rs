@@ -6,24 +6,24 @@ use super::*;
 use crate::room::policy::target::Target;
 
 /// Passes on any candidate: it only asks git whether a file is there.
-const PASSING: &str = "git cat-file -e HEAD:README.md";
+pub(super) const PASSING: &str = "git cat-file -e HEAD:README.md";
 
-fn ok(v: &Value) {
+pub(super) fn ok(v: &Value) {
     assert!(v.get("error").is_none(), "{v}");
 }
 
-fn start(r: &mut Rig, tasks: Value, test_command: &str) {
+pub(super) fn start(r: &mut Rig, tasks: Value, test_command: &str) {
     let out = r.plan_args(json!({ "key": "plan/g1", "goal": "ship it", "tasks": tasks, "test_command": test_command, "expected_revision": 0 }));
     ok(&out);
 }
 
-fn pending_of(r: &Rig, task: &str, kind: K) -> Option<crate::room::work::Assignment> {
+pub(super) fn pending_of(r: &Rig, task: &str, kind: K) -> Option<crate::room::work::Assignment> {
     let work = r.co.active_work()?;
     work.assignments.iter().find(|a| a.kind == kind && a.status.is_pending() && task_of_key(&a.dispatch_key).is_some_and(|(_, t)| t == task)).cloned()
 }
 
 /// The tester of `task` writes `edits` in the test worktree, publishes its report and finishes.
-fn test_report(r: &mut Rig, task: &str, verdict: &str, must_fix: &[&str], edits: &[(&str, &str)]) {
+pub(super) fn test_report(r: &mut Rig, task: &str, verdict: &str, must_fix: &[&str], edits: &[(&str, &str)]) {
     let t = r.task(task);
     let a = pending_of(r, task, K::Test).expect("a pending tester run");
     let wt = r.env.worktree_path(&r.env.test_worktree_name()).expect("path");
@@ -40,11 +40,11 @@ fn test_report(r: &mut Rig, task: &str, verdict: &str, must_fix: &[&str], edits:
     ok(&r.complete(&a, json!([{ "key": key, "revision": put["revision"] }])));
 }
 
-fn int_head(r: &Rig) -> String {
+pub(super) fn int_head(r: &Rig) -> String {
     crate::gitx::rev_parse(&r.repo, &format!("refs/heads/{}", r.env.integration_branch())).expect("integration head")
 }
 
-fn blob(r: &Rig, rev: &str, path: &str) -> String {
+pub(super) fn blob(r: &Rig, rev: &str, path: &str) -> String {
     git(&r.repo, &["show", &format!("{rev}:{path}")])
 }
 
@@ -52,7 +52,7 @@ fn blob(r: &Rig, rev: &str, path: &str) -> String {
 /// first review is a reject.
 type Edits<'a> = &'a dyn Fn(&str, &Task) -> Vec<(String, String)>;
 
-fn drive(r: &mut Rig, edits: Edits<'_>, reject_first: &str, tester_adds: &[(&str, &str, &str)]) {
+pub(super) fn drive(r: &mut Rig, edits: Edits<'_>, reject_first: &str, tester_adds: &[(&str, &str, &str)]) {
     for _ in 0..120 {
         r.settle();
         let mut acted = false;
@@ -86,7 +86,7 @@ fn drive(r: &mut Rig, edits: Edits<'_>, reject_first: &str, tester_adds: &[(&str
     }
 }
 
-fn three_tasks() -> Value {
+pub(super) fn three_tasks() -> Value {
     json!([
         { "id": "t1", "title": "one", "spec": "do one", "owned_paths": ["src/a.txt", "src/one"] },
         { "id": "t2", "title": "two", "spec": "do two", "owned_paths": ["src/two"] },
@@ -94,7 +94,7 @@ fn three_tasks() -> Value {
     ])
 }
 
-fn three_edits(_phase: &str, t: &Task) -> Vec<(String, String)> {
+pub(super) fn three_edits(_phase: &str, t: &Task) -> Vec<(String, String)> {
     let s = |a: &str, b: &str| (a.to_string(), b.to_string());
     match (t.id.as_str(), t.phase.as_str()) {
         ("t1", _) => vec![s("src/a.txt", "a-one\n"), s("src/one/x.txt", "x\n")],

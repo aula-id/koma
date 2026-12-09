@@ -30,6 +30,12 @@ export function headerTarget(slots: ChecklistSlot[]): { text: string; tone: "suc
   return slot.value ? { text: `✓ target ${valueLabel(slot.value)}`, tone: "success" } : { text: NO_TARGET_HEADER, tone: "error" }
 }
 
+/** The target branch's name for the `/tasks` land row; empty when none is set. */
+export function targetName(slots: ChecklistSlot[]): string {
+  const value = targetSlot(slots)?.value
+  return value && value.kind !== "workspace" ? value.name ?? "" : ""
+}
+
 /** The one-line strip above the composer while the hard slot is empty. */
 export function targetStrip(slots: ChecklistSlot[]): string | null {
   return targetEmpty(slots) ? NO_TARGET_STRIP : null

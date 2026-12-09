@@ -156,7 +156,8 @@ pub fn overlaps(tasks: &[PlannedTask]) -> Vec<(String, String, String, String)> 
 }
 
 fn same_plan(old: &Task, new: &PlannedTask) -> bool {
-    old.title == new.title && old.spec == new.spec && old.owned_paths == new.owned_paths && old.depends_on == new.depends_on
+    // The user's retry notes are appended to the spec the chief wrote: they are not a change of plan.
+    old.title == new.title && (old.spec == new.spec || super::user::base_spec(&old.spec) == new.spec) && old.owned_paths == new.owned_paths && old.depends_on == new.depends_on
 }
 
 /// Record a plan. See the module docs for the order of checks.

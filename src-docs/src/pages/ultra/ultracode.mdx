@@ -6,7 +6,7 @@ description: A swarm of coders with review, tests and a merge queue.
 # Ultracode
 
 :::warning[Not released yet]
-`/ultra` is hidden until it ships. Ultracode needs a git repository. The test, merge and land steps below are being finished. Re-check this page against the code before release.
+`/ultra` is hidden until it ships. Ultracode needs a git repository. Re-check this page against the code before release.
 :::
 
 Ultracode is for bigger changes. The chief writes a plan of tasks. Coders work on them at the same time, each in its own worktree: a separate checkout of your repository. Your own folder is not touched until you say so.
@@ -18,9 +18,13 @@ Ultracode is for bigger changes. The chief writes a plan of tasks. Coders work o
 3. **Review.** A reviewer who did not write the code tries to find a reason it must not merge. A rejection sends the task back to its coder.
 4. **Test.** Koma runs your test command on the combined result. A tester also judges the tests. Both must pass.
 5. **Merge.** Passing tasks join an integration branch one at a time. Only code that was tested as merged is accepted.
-6. **Land.** At the end koma asks to fast-forward your target branch onto the result. The answer starts as No. Koma only fast-forwards, needs a clean working tree and never pushes.
+6. **Land.** At the end, `/land` shows what would move onto your target branch: the tasks, the changes, whether the tests cover the result and whether your working tree is clean. Then it asks. The answer starts as No. Koma only fast-forwards, needs a clean working tree and never pushes.
 
 If two tasks conflict, the coder resolves it and the change is reviewed and tested again. If a task keeps failing, it is blocked and the chief asks you what to do.
+
+## Your say over the tasks
+
+Open `/tasks` to see every task and its state. You can read a task's diff and its history, pause and resume a task, retry a blocked task with a note, or drop a task. Pause, resume and drop also work on the whole goal. Drop and retry ask first, and the answer starts as No. Nothing in this list can be done by the chief: these are your decisions only.
 
 ## Target branch
 
@@ -28,6 +32,6 @@ As in Casual, nothing is written until the target branch is set. The plan starts
 
 ## Commands
 
-`/model`, `/minion`, `/preset`, `/status`, `/budget`, `/target`, `/checklist`, `/plan`, `/lane <name>`, `/queue`, `/land`, `/leave`.
+`/model`, `/minion`, `/preset`, `/status`, `/budget`, `/target`, `/checklist`, `/lane <name>`, `/tasks`, `/land`, `/leave`.
 
-`/lane <name>` opens one helper's full conversation. `/queue` shows the merge queue. `/land` reopens the land question.
+`/lane <name>` opens one helper's full conversation. `/tasks` is the dashboard for the swarm. `/land` shows the land dry run, then asks.

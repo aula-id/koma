@@ -40,6 +40,27 @@ pub fn git_done(conn: &Connection, shelf: &Shelf, registry: &Registry, op_id: &s
     };
     journal::settle(conn, op_id, state, &text)?;
     let task_id = row.op.arg("task").to_string();
+    // The user's cleanup of a dropped or retried task.
+    if row.op.kind == GitKind::ReleaseLane && row.op.op_id.starts_with("drop:") {
+        return match result {
+            Ok(_) => {
+                store::meta_del(conn, &format!("{}{task_id}", super::user::CLEANUP))?;
+                Ok(Vec::new())
+            }
+            Err(e) if journal::count(conn, &format!("drop:{task_id}:"), journal::FAILED) >= 3 => {
+                Ok(vec![flag("chief", format!("the worktree or branch of task {task_id} could not be freed after it was dropped: {e}"))])
+            }
+            Err(_) => Ok(Vec::new()),
+        };
+    }
+    // An op still in flight when the user dropped its task settles and does nothing more.
+    let task_bound = matches!(
+        row.op.kind,
+        GitKind::PrepareLane | GitKind::CommitLane | GitKind::BuildCandidate | GitKind::RunTests | GitKind::FastForward | GitKind::StartConflict | GitKind::CommitConflict
+    );
+    if task_bound && store::task(conn, &task_id)?.is_some_and(|t| t.phase == phase::DROPPED) {
+        return Ok(Vec::new());
+    }
     match (row.op.kind, result) {
         (GitKind::PrepareLane, Ok(v)) => prepared(conn, registry, &task_id, v),
         (GitKind::PrepareLane, Err(e)) => {

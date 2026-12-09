@@ -29,6 +29,10 @@ export type RoomFrame =
   | { type: "wipe_summary"; summary: WipeInfo }
   | { type: "wipe_done"; token: string }
   | { type: "land_summary"; summary: LandInfo }
+  | { type: "land_dry_run"; dry: LandDryRun }
+  | { type: "task_action"; result: TaskAction }
+  | { type: "task_diff"; diff: TaskDiff }
+  | { type: "task_why"; why: TaskWhy }
   | { type: "closed" }
 
 /** What a wipe would delete, from `WipeSummary`. `token` goes back in `wipe`. */
@@ -47,9 +51,24 @@ export type ChecklistSlot = { slot: string; hard: boolean; value?: TargetValue; 
 /** The target card's facts: where the user is and what they may pick. */
 export type TargetAsk = { reason: string; current: string; default_branch: string; candidates: string[]; repo: boolean; detached?: string }
 
-/** One task of the swarm, as the tiles need it. Specs, diffs and test output are never here (design §11.5). */
-export type SwarmTask = { id: string; title: string; phase: string; owner: string; adds: number; dels: number; files: number; round: number }
-export type SwarmCounts = { total: number; queued: number; coding: number; review: number; test: number; merge: number; integrated: number; dropped: number }
+/**
+ * One task of the swarm, as the dashboard rows need it. Specs, diffs and test output are never here (design §11.5).
+ * `held` .. `note` are optional only so older fixtures type-check: the parser always sets them.
+ */
+export type SwarmTask = {
+  id: string; title: string; phase: string; owner: string; adds: number; dels: number; files: number; round: number
+  /** The user holds this task, or the whole goal. */
+  held?: boolean
+  /** What the task has cost so far (coder, reviewers, testers). 0 when nothing is priced yet. */
+  spend_usd?: number
+  /** Unsettled tasks that wait on this one, in plan order: what a drop would block. For the drop confirm. */
+  dependents?: string[]
+  /** The task has a commit: a retry throws it away. For the retry confirm. */
+  has_commits?: boolean
+  /** Why a blocked or dropped task is so (first line). Empty otherwise. */
+  note?: string
+}
+export type SwarmCounts = { total: number; queued: number; coding: number; review: number; test: number; merge: number; integrated: number; dropped: number; held?: number }
 /** What the swarm layout draws: the phase bar's counts, a window of tasks (at most 64), the merge queue (at most 32). */
 export type SwarmStatus = {
   phase: string
@@ -60,6 +79,62 @@ export type SwarmStatus = {
   queue_total: number
   integration: { branch: string; head: string; ahead: number }
   test_command: string
+  /** The user paused everything. */
+  goal_held?: boolean
+}
+
+/** What a hold, resume, drop or retry did (`task_action`). `task` is empty for a goal-level action. */
+export type TaskAction = {
+  /** `hold`, `resume`, `hold_goal`, `resume_goal`, `drop`, `drop_goal` or `retry`. */
+  action: string
+  task: string
+  ok: boolean
+  /** The words for the user: what happened, or why not. */
+  message: string
+  /** `drop`: tasks that waited on the dropped one and are now blocked. */
+  dependents: string[]
+  /** `drop_goal`: every task dropped. */
+  dropped: string[]
+  /** `retry`: the task's branch was thrown away. */
+  commits_lost: boolean
+  adds: number
+  dels: number
+}
+
+/** A task's frozen diff and its header facts (`task_diff`). `ok` false: `error` says why. */
+export type TaskDiff = {
+  task: string; ok: boolean; error: string
+  /** The round shown (0 is the first commit) and how many there are. */
+  round: number; rounds: number
+  phase: string; owner: string; branch: string; base: string; head: string
+  adds: number; dels: number; files: number
+  changed: string[]
+  /** Files changed outside the task's owned paths. */
+  outside: string[]
+  diff: string
+  /** The diff was cut at 128 KiB. */
+  truncated: boolean
+}
+
+/** One thing in a task's story. `kind`: review, test, test_run, conflict, retry, blocked, dropped. */
+export type WhyEvent = { kind: string; round: number; who: string; verdict: string; text: string; must_fix: string[]; excerpt: string }
+/** Why a task is where it is (`task_why`). */
+export type TaskWhy = { task: string; ok: boolean; error: string; title: string; phase: string; held: boolean; review_round: number; conflict_round: number; events: WhyEvent[] }
+
+/** What `/land` would do (`land_dry_run`). `token` goes back in `land` when `would_land`; empty otherwise. */
+export type LandDryRun = {
+  would_land: boolean
+  /** Why it would not (the same words the real land refuses with). Empty when it would. */
+  refusal: string
+  target: string; target_tip: string; integration_branch: string; integration_head: string
+  ff_possible: boolean; new_branch: boolean
+  tasks: number; commits: number; adds: number; dels: number; files: number
+  tests_fresh: boolean; tests_note: string
+  tree_clean: boolean
+  unfinished: string[]
+  default_branch: boolean
+  landed: boolean
+  token: string
 }
 /** The land prompt, from `LandSummary`. `token` goes back in `land`. */
 export type LandInfo = {
@@ -77,16 +152,62 @@ export function swarmOf(v: unknown): SwarmStatus | undefined {
   const tasks = rows(r.tasks).slice(0, 64).map((t) => ({
     id: String(t.id ?? ""), title: String(t.title ?? "").slice(0, 80), phase: String(t.phase ?? ""), owner: String(t.owner ?? ""),
     adds: num(t.adds), dels: num(t.dels), files: num(t.files), round: num(t.round),
+    held: t.held === true, spend_usd: num(t.spend_usd), dependents: strings(t.dependents), has_commits: t.has_commits === true, note: String(t.note ?? ""),
   }))
   return {
     phase: String(r.phase ?? "plan"),
-    counts: { total: num(c.total), queued: num(c.queued), coding: num(c.coding), review: num(c.review), test: num(c.test), merge: num(c.merge), integrated: num(c.integrated), dropped: num(c.dropped) },
+    counts: { total: num(c.total), queued: num(c.queued), coding: num(c.coding), review: num(c.review), test: num(c.test), merge: num(c.merge), integrated: num(c.integrated), dropped: num(c.dropped), held: num(c.held) },
     tasks,
     task_count: num(r.task_count, tasks.length),
     merge_queue: rows(r.merge_queue).slice(0, 32).map((q) => ({ task: String(q.task ?? ""), owner: String(q.owner ?? ""), state: String(q.state ?? "ready") })),
     queue_total: num(r.queue_total, rows(r.merge_queue).length),
     integration: { branch: String(i.branch ?? ""), head: String(i.head ?? ""), ahead: num(i.ahead) },
     test_command: String(r.test_command ?? ""),
+    goal_held: r.goal_held === true,
+  }
+}
+
+const strings = (x: unknown): string[] => Array.isArray(x) ? x.map((v) => String(v)) : []
+
+/** A `task_action` frame's body with every field defaulted. */
+export function taskActionOf(a: Record<string, unknown>): TaskAction {
+  return {
+    action: String(a.action ?? ""), task: String(a.task ?? ""), ok: a.ok === true, message: String(a.message ?? ""),
+    dependents: strings(a.dependents), dropped: strings(a.dropped), commits_lost: a.commits_lost === true, adds: num(a.adds), dels: num(a.dels),
+  }
+}
+
+/** A `task_diff` frame's body with every field defaulted. */
+export function taskDiffOf(d: Record<string, unknown>): TaskDiff {
+  return {
+    task: String(d.task ?? ""), ok: d.ok === true, error: String(d.error ?? ""), round: num(d.round), rounds: num(d.rounds),
+    phase: String(d.phase ?? ""), owner: String(d.owner ?? ""), branch: String(d.branch ?? ""), base: String(d.base ?? ""), head: String(d.head ?? ""),
+    adds: num(d.adds), dels: num(d.dels), files: num(d.files), changed: strings(d.changed), outside: strings(d.outside),
+    diff: String(d.diff ?? ""), truncated: d.truncated === true,
+  }
+}
+
+/** A `task_why` frame's body with every field defaulted and at most 200 events. */
+export function taskWhyOf(w: Record<string, unknown>): TaskWhy {
+  const events = (Array.isArray(w.events) ? w.events as Record<string, unknown>[] : []).slice(0, 200).map((e) => ({
+    kind: String(e.kind ?? ""), round: num(e.round), who: String(e.who ?? ""), verdict: String(e.verdict ?? ""), text: String(e.text ?? ""),
+    must_fix: strings(e.must_fix), excerpt: String(e.excerpt ?? ""),
+  }))
+  return {
+    task: String(w.task ?? ""), ok: w.ok === true, error: String(w.error ?? ""), title: String(w.title ?? ""), phase: String(w.phase ?? ""),
+    held: w.held === true, review_round: num(w.review_round), conflict_round: num(w.conflict_round), events,
+  }
+}
+
+/** A `land_dry_run` frame's body with every field defaulted. */
+export function landDryRunOf(d: Record<string, unknown>): LandDryRun {
+  return {
+    would_land: d.would_land === true, refusal: String(d.refusal ?? ""), target: String(d.target ?? ""), target_tip: String(d.target_tip ?? ""),
+    integration_branch: String(d.integration_branch ?? ""), integration_head: String(d.integration_head ?? ""),
+    ff_possible: d.ff_possible !== false, new_branch: d.new_branch === true,
+    tasks: num(d.tasks), commits: num(d.commits), adds: num(d.adds), dels: num(d.dels), files: num(d.files),
+    tests_fresh: d.tests_fresh === true, tests_note: String(d.tests_note ?? ""), tree_clean: d.tree_clean !== false,
+    unfinished: strings(d.unfinished), default_branch: d.default_branch === true, landed: d.landed === true, token: String(d.token ?? ""),
   }
 }
 
@@ -143,6 +264,8 @@ export type LaneInfo = {
   spend_unknown?: boolean
   /** `soft` (amber) or `hard` (red) when this lane's own limit is reached. */
   spend_limit?: string
+  /** The user holds this lane's task (or the goal): the phase reads `held`. */
+  held?: boolean
 }
 /** What the goal has cost: the total, per phase, and the all-of-/ultra limits in force with the line the bar shows when one is reached. */
 export type PhaseSpend = { usd: number; tokens: number; unpriced_calls: number }
@@ -344,6 +467,7 @@ export function parseRoomFrame(value: unknown): RoomFrame | null {
         ...(typeof l.spend_tokens === "number" ? { spend_tokens: l.spend_tokens } : {}),
         ...(l.spend_unknown === true ? { spend_unknown: true } : {}),
         ...(typeof l.spend_limit === "string" && l.spend_limit ? { spend_limit: l.spend_limit } : {}),
+        ...(l.held === true ? { held: true } : {}),
       })),
       events: rows(status.events).map((e) => ({ at_ms: Number(e.at_ms ?? 0), avatar: String(e.avatar ?? ""), marker: String(e.marker ?? ""), label: String(e.label ?? "") })),
       now_ms: Number(status.now_ms ?? 0),
@@ -453,6 +577,14 @@ export function parseRoomFrame(value: unknown): RoomFrame | null {
       },
     }
   }
+  const dry = body("land_dry_run")
+  if (dry) return { type: "land_dry_run", dry: landDryRunOf(dry) }
+  const action = body("task_action")
+  if (action) return { type: "task_action", result: taskActionOf(action) }
+  const diff = body("task_diff")
+  if (diff) return { type: "task_diff", diff: taskDiffOf(diff) }
+  const why = body("task_why")
+  if (why) return { type: "task_why", why: taskWhyOf(why) }
   const wipeDone = body("wipe_done")
   if (wipeDone) return { type: "wipe_done", token: String(wipeDone.token ?? "") }
   const notice = body("notice")
@@ -581,6 +713,55 @@ export class RoomLink {
   /** `/land`: ask for the land prompt. Answered by a `land_summary` frame, or a notice saying why not. */
   landPreview(): void {
     this.send("land_preview")
+  }
+
+  /** `/tasks` land: what `/land` would do, without doing it. Answered by a `land_dry_run` frame; its `token` goes back in `land`. */
+  landDryRun(): void {
+    this.send("land_dry_run")
+  }
+
+  /** `/tasks`: hold a task. Nothing new starts for it; a running turn stops at its boundary. Answered by `task_action`. */
+  holdTask(task: string): void {
+    this.send({ hold_task: { task } })
+  }
+
+  /** Resume a held task. Never clears a budget pause. */
+  resumeTask(task: string): void {
+    this.send({ resume_task: { task } })
+  }
+
+  /** Hold everything: no new lane starts, running turns stop at their boundary, the chief chat stays live. */
+  holdGoal(): void {
+    this.send("hold_goal")
+  }
+
+  resumeGoal(): void {
+    this.send("resume_goal")
+  }
+
+  /** Drop one task for the user's reason (default-No confirm first). Answered by `task_action`, with the dependents it blocked. */
+  dropTask(task: string, reason: string): void {
+    this.send({ drop_task: { task, reason } })
+  }
+
+  /** Drop every task that is not integrated. Integrated work stays, so `/land` still works. */
+  dropGoal(reason: string): void {
+    this.send({ drop_goal: { reason } })
+  }
+
+  /** Send a blocked or conflicting task back to the queue with a note for the next coder. Its branch is thrown away. */
+  retryTask(task: string, note: string): void {
+    this.send({ retry_task: { task, note } })
+  }
+
+  /** A task's frozen diff, on demand. `round` counts from 0; omit it for the latest. Answered by `task_diff`. */
+  taskDiff(task: string, round?: number): void {
+    this.send({ task_diff: round === undefined ? { task } : { task, round } })
+  }
+
+  /** Why a task is where it is, on demand. Answered by `task_why`. */
+  taskWhy(task: string): void {
+    this.send({ task_why: { task } })
   }
 
   /** The user's yes to the land prompt (No is the default), with the token of its summary. Fast-forward only; nothing is pushed. */

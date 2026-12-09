@@ -1,26 +1,16 @@
-import type { LaneInfo, LandInfo, LineupMember, SwarmStatus, SwarmTask, TargetAsk, TargetValue } from "./room-link.ts"
-import { clip, type Tone } from "./room-status.ts"
-import { money } from "./room-budget.ts"
+import type { LaneInfo, LandDryRun, SwarmStatus, SwarmTask, TargetAsk, TargetValue } from "./room-link.ts"
+import type { Tone } from "./room-status.ts"
 
 /**
- * The swarm (ultracode) layout, as plain data (design §11.3, §11.5). Everything here is a pure
- * function of the wire frames, so the view mounts only text rows: the number of native renderables
- * does not depend on how many lanes are defined. At most TILE_LIMIT tiles are built; the rest of
- * the lanes are one summary line.
+ * The ultracode (swarm) layout's words, as plain data: what a task's phase reads as, the goal box's
+ * rows, the land report and the target ask. Everything here is a pure function of the wire frames.
+ * The agents and changes boxes are in room-agents.ts.
  */
-
-/** The most tiles the grid draws, whatever the number of defined lanes. */
-export const TILE_LIMIT = 12
-/** The merge-queue line names at most this many entries. */
-export const QUEUE_SHOWN = 8
-/** Below this many rows the grid is one summary line. */
-export const COLLAPSE_BELOW = 24
 
 const SPIN = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
 export const spinGlyph = (tick: number) => SPIN[tick % SPIN.length]!
 
 const SETTLED = ["integrated", "dropped"]
-const taskOwned = (t: SwarmTask) => t.owner !== "" && !SETTLED.includes(t.phase)
 
 /** What a task's phase reads as on its author's tile and in the queue line. */
 export function taskMark(task: SwarmTask): { glyph: string; text: string; tone: Tone } {
@@ -41,211 +31,95 @@ export function taskMark(task: SwarmTask): { glyph: string; text: string; tone: 
   }
 }
 
-/** The one-line phase bar: `plan ✓ ── fan-out ● 3/5 ── review ◐ 1 ── test ○ ── integrate 1/5`. */
-export function phaseBar(swarm: SwarmStatus | undefined): string {
+
+/** The short word for a task's state in the agents box and the goal box: `code`, `fix`, `review`, `ready`. */
+export function taskWord(task: SwarmTask): string {
+  if (task.held) return "held"
+  switch (task.phase) {
+    case "queued": return "wait"
+    case "coding": return "code"
+    case "rework": return "fix"
+    case "review": return "review"
+    case "review_passed": return "ok"
+    case "testing": return "test"
+    case "merge_ready": return "ready"
+    case "merging": return "merge"
+    case "conflict": return "conflict"
+    case "integrated": return "done"
+    default: return task.phase
+  }
+}
+
+/** The goal box's phase rows: `plan ✓`, `fan-out 3/5`, `review 1`, `test ○`, `integrate 1/5`. */
+export function phaseRows(swarm: SwarmStatus | undefined): { label: string; value: string; tone: Tone | "fg" }[] {
   const c = swarm?.counts
-  if (!swarm || !c || c.total === 0) return `plan ${swarm ? "●" : "○"} ── fan-out ○ ── review ○ ── test ○ ── integrate ○`
+  if (!swarm || !c || c.total === 0) {
+    return [["plan", swarm ? "●" : "○"], ["fan-out", "○"], ["review", "○"], ["test", "○"], ["integrate", "○"]].map(([label, value]) => ({ label: label!, value: value!, tone: "dim" as const }))
+  }
   const started = c.total - c.queued
   // A stage is done (✓) when nothing is still waiting before it and something went past it.
-  const stage = (n: number, earlier: number, later: number) => (n > 0 ? "◐" : earlier === 0 && later > 0 ? "✓" : "○")
-  const fan = c.queued + c.coding > 0 ? "●" : "✓"
-  const review = stage(c.review, c.queued + c.coding, c.test + c.merge + c.integrated)
-  const test = stage(c.test, c.queued + c.coding + c.review, c.merge + c.integrated)
-  const integrate = `${c.integrated}/${c.total - c.dropped}`
-  const tail = swarm.phase === "landed" ? " ── landed ✓" : ""
-  return `plan ✓ ── fan-out ${fan} ${started}/${c.total} ── review ${review}${c.review ? ` ${c.review}` : ""} ── test ${test}${c.test ? ` ${c.test}` : ""} ── integrate ${integrate}${tail}`
-}
-
-export type TileView = {
-  avatar: string
-  alias: string
-  name: string
-  /** The glyph before the status text; the braille spinner replaces `●` while `spinning`. */
-  mark: string
-  spinning: boolean
-  tone: Tone
-  status: string
-  task: string
-  stats: string
-  /** The task id this lane holds, for the collapsed line. */
-  taskId: string
-  adds: number
-  dels: number
-  rank: number
-}
-
-const tagOf = (row: LaneInfo) => (row.alias || (row.display || row.avatar).replace(/[^A-Za-z0-9]/g, "").slice(0, 2)).toUpperCase()
-
-const verbOf = (task: string): string => {
-  const kind = /^(\w[\w-]*):/.exec(task)?.[1] ?? ""
-  return kind === "review" ? "reviewing" : kind === "test" ? "testing" : kind === "code" ? "coding" : kind === "investigation" ? "reading" : "working"
-}
-
-/** The words after a lane's glyph while it works: its verb, then the step count. */
-function runningText(row: LaneInfo, task: SwarmTask | undefined): string {
-  const verb = task && (task.phase === "rework" || task.phase === "conflict") ? taskMark(task).text : verbOf(row.task)
-  return `${verb}${row.steps ? `  step ${row.steps}` : ""}`
-}
-
-const worth = (rows: LaneInfo[], phase: string) => rows.find((r) => r.phase === phase)
-
-/**
- * The tiles to draw, in order: running lanes, then waiting or blocked ones, then lanes holding a
- * task, then idle ones in roster order. The chief and the clerk are not tiles (the chief is the
- * transcript). `folded` counts what is left out: lanes the cap cut, and the daemon's own `idle_more`.
- */
-export function swarmTiles(rows: LaneInfo[], swarm: SwarmStatus | undefined, opts: { idleMore?: number; limit?: number; lineup?: LineupMember[] } = {}): { tiles: TileView[]; folded: { idle: number; busy: number } } {
-  const limit = opts.limit ?? TILE_LIMIT
-  const byAvatar = new Map<string, LaneInfo[]>()
-  for (const row of rows) {
-    if (row.role === "chief" || row.role === "clerk") continue
-    byAvatar.set(row.avatar, [...(byAvatar.get(row.avatar) ?? []), row])
-  }
-  const holding = new Map<string, SwarmTask>()
-  for (const t of swarm?.tasks ?? []) if (taskOwned(t) && !holding.has(t.owner)) holding.set(t.owner, t)
-  const origin = new Map((opts.lineup ?? []).map((m) => [m.avatar, m.origin]))
-  const all: TileView[] = []
-  for (const [avatar, own] of byAvatar) {
-    const row = own.find((r) => r.lane === "work") ?? own[0]!
-    const running = worth(own, "running")
-    const waiting = own.find((r) => r.waiting || r.phase === "waiting")
-    const failed = worth(own, "failed")
-    const paused = worth(own, "paused")
-    const task = holding.get(avatar)
-    let mark = "○", tone: Tone = "dim", status = "idle", rank = 3, spinning = false
-    if (running) { mark = "●"; tone = "info"; status = runningText(running, task); rank = 0; spinning = true }
-    else if (failed) { mark = "✕"; tone = "error"; status = failed.error || "failed"; rank = 1 }
-    else if (paused) { mark = "‖"; tone = "warn"; status = "paused"; rank = 1 }
-    else if (waiting) { mark = "◷"; tone = "warn"; status = `waiting: ${waiting.waiting || "a slot"}`; rank = 1 }
-    else if (task) { const m = taskMark(task); mark = m.glyph; tone = m.tone; status = task.phase === "review" ? "submitted → review" : m.text; rank = 2 }
-    const limitTone: Tone | "" = own.some((r) => r.spend_limit === "hard") ? "error" : own.some((r) => r.spend_limit === "soft") ? "warn" : ""
-    if (limitTone && tone !== "error") tone = limitTone
-    const spend = own.reduce((sum, r) => sum + (r.spend_usd ?? 0), 0)
-    const unknown = own.some((r) => r.spend_unknown)
-    const delta = task ? `+${task.adds} −${task.dels}  ${task.files} file${task.files === 1 ? "" : "s"}` : ""
-    const cost = unknown ? "spend unknown" : spend > 0 ? money(spend) : ""
-    all.push({
-      avatar, alias: tagOf(row), name: `${row.display || avatar}${origin.get(avatar) === "user" ? " (yours)" : ""}`,
-      mark, spinning, tone, status, task: task ? `${task.id} ${task.title}`.trim() : "—",
-      stats: [delta, cost].filter(Boolean).join("  ") || "—", taskId: task?.id ?? "", adds: task?.adds ?? 0, dels: task?.dels ?? 0, rank,
-    })
-  }
-  // Stable: roster order inside a rank.
-  const ordered = all.map((t, i) => ({ t, i })).sort((a, b) => a.t.rank - b.t.rank || a.i - b.i).map((x) => x.t)
-  const tiles = ordered.slice(0, limit)
-  const cut = ordered.slice(limit)
-  return { tiles, folded: { idle: cut.filter((t) => t.rank === 3).length + (opts.idleMore ?? 0), busy: cut.filter((t) => t.rank < 3).length } }
-}
-
-/** The line under the grid for lanes that are not tiles: `+9 idle lanes (/lane <name>)`. */
-export function foldedLine(folded: { idle: number; busy: number }): string {
-  const parts: string[] = []
-  if (folded.busy) parts.push(`+${folded.busy} more busy lane${folded.busy === 1 ? "" : "s"}`)
-  if (folded.idle) parts.push(`+${folded.idle} idle lane${folded.idle === 1 ? "" : "s"}`)
-  return parts.length ? `${parts.join(" · ")} (/lane <name>)` : ""
-}
-
-/** One tile as four text rows of exactly `width` columns: a box in box-drawing characters. */
-export function tileRows(tile: TileView, width: number, spin: string): { text: string; tone: Tone | "head" }[] {
-  const inner = Math.max(4, width - 2)
-  const cell = (text: string) => `│${clip(text, inner).padEnd(inner)}│`
-  const title = clip(`${tile.alias} ${tile.name}`, inner - 2)
-  const top = `┌ ${title} ${"─".repeat(Math.max(0, inner - [...title].length - 2))}┐`
-  const glyph = tile.spinning ? spin : tile.mark
-  return [
-    { text: top, tone: "head" },
-    { text: cell(` ${glyph} ${tile.status}`), tone: tile.tone },
-    { text: cell(` ${tile.task}`), tone: "dim" },
-    { text: cell(` ${tile.stats}`), tone: "dim" },
-    { text: `└${"─".repeat(inner)}┘`, tone: "head" },
+  const stage = (n: number, earlier: number, later: number) => (n > 0 ? String(n) : earlier === 0 && later > 0 ? "✓" : "○")
+  const fan = c.queued + c.coding > 0 ? `${started}/${c.total}` : "✓"
+  const rows: [string, string][] = [
+    ["plan", "✓"],
+    ["fan-out", fan],
+    ["review", stage(c.review, c.queued + c.coding, c.test + c.merge + c.integrated)],
+    ["test", stage(c.test, c.queued + c.coding + c.review, c.merge + c.integrated)],
+    ["integrate", swarm.phase === "landed" ? "landed ✓" : `${c.integrated}/${c.total - c.dropped}`],
   ]
+  return rows.map(([label, value]) => ({ label, value, tone: value === "✓" || value === "landed ✓" ? "success" as const : value === "○" ? "dim" as const : "fg" as const }))
 }
 
-/** How many tiles fit on a row of `width` columns (each at least 26 wide, at most four). */
-export function tilesPerRow(width: number): number {
-  return Math.max(1, Math.min(4, Math.floor(width / 26)))
-}
-
-/** Rows the grid takes for `count` tiles. */
-export const gridRows = (count: number, perRow: number) => Math.ceil(count / perRow) * 5
-
-/** The collapsed grid under 24 rows: `AL ⠋ t2 +120−4 │ BO ✓ t1 │ …`, as many as fit, `+N` for the rest. */
-export function summaryLine(tiles: TileView[], width: number, spin: string, extra = 0): string {
-  const parts = tiles.map((t) => `${t.alias} ${t.spinning ? spin : t.mark}${t.taskId ? ` ${t.taskId}` : ""}${t.adds || t.dels ? ` +${t.adds}−${t.dels}` : ""}`)
-  let out = ""
-  let used = 0
-  for (const part of parts) {
-    const next = out ? `${out} │ ${part}` : part
-    if ([...next].length > width - 8) break
-    out = next
-    used++
-  }
-  const more = parts.length - used + extra
-  return more > 0 ? `${out}${out ? " │ " : ""}+${more}` : out
-}
-
-/** The merge-queue line: queued candidates first, then what is in flight, at most eight, with `(+N more)`. */
-export function queueLine(swarm: SwarmStatus | undefined): string {
-  if (!swarm) return "merge queue  —"
-  const items: string[] = swarm.merge_queue.map((q) => `${q.task} ${q.owner || ""} ✓ ready`.replace(/ {2,}/g, " "))
-  const queued = new Set(swarm.merge_queue.map((q) => q.task))
-  const flight = swarm.tasks.filter((t) => !queued.has(t.id) && !SETTLED.includes(t.phase) && t.phase !== "queued")
-    .sort((a, b) => order(b.phase) - order(a.phase))
-  for (const t of flight) items.push(`${t.id} ${t.owner} ${taskMark(t).glyph} ${taskMark(t).text}`.replace(/ {2,}/g, " "))
-  const total = swarm.queue_total + flight.length
-  const shown = items.slice(0, QUEUE_SHOWN)
-  const done = swarm.counts.integrated
-  const merged = done ? `${done} merged` : ""
-  if (!shown.length) return `merge queue  ${merged || "empty"}`
-  const more = Math.max(0, total - shown.length)
-  return `merge queue  ${shown.join(" · ")}${merged ? ` · ${merged}` : ""}   (+${more} more)`
-}
+export type GoalRow = { text: string; tone: Tone | "fg" }
 
 const ORDER = ["coding", "rework", "review", "review_passed", "testing", "conflict", "merging", "merge_ready"]
-const order = (phase: string) => ORDER.indexOf(phase)
+const flight = (phase: string) => ORDER.indexOf(phase)
+const who = (owner: string) => owner.replace(/^code(?:r)?-/, "") || "—"
 
-/** `/queue`: the merge queue and every task of the window, one row each, capped. */
-export function queueRows(swarm: SwarmStatus | undefined): string[] {
-  if (!swarm) return ["No plan yet. Ask the chief for one."]
-  const rows = [`Merge queue (${swarm.queue_total})`]
-  if (!swarm.merge_queue.length) rows.push("  empty")
-  swarm.merge_queue.forEach((q, i) => rows.push(`  ${i + 1}. ${q.task}  ${q.owner || "—"}  ready to merge`))
-  rows.push("", `Integration  ${swarm.integration.branch || "—"} @ ${swarm.integration.head || "—"}  ${swarm.integration.ahead} task${swarm.integration.ahead === 1 ? "" : "s"} integrated`)
-  if (swarm.test_command) rows.push(`Test command  ${swarm.test_command}`)
+/**
+ * Everything the goal box scrolls: the phases, a blank row, then the merge queue (ready tasks first,
+ * then what is in flight, then what waits, then what merged). At most one row per task of the window.
+ */
+export function goalRows(swarm: SwarmStatus | undefined): GoalRow[] {
+  const pad = (a: string, b: string) => `${a.padEnd(10)}${b}`
+  const rows: GoalRow[] = phaseRows(swarm).map((p) => ({ text: pad(p.label, p.value), tone: p.tone === "fg" ? "fg" : p.tone }))
+  if (!swarm) return rows
+  rows.push({ text: "", tone: "dim" }, { text: swarm.queue_total ? `merge queue · ${swarm.queue_total} ready` : "merge queue", tone: "dim" })
+  const queued = new Set(swarm.merge_queue.map((q) => q.task))
+  const owner = new Map(swarm.tasks.map((t) => [t.id, t.owner]))
+  const line = (id: string, by: string, glyph: string, text: string, tone: Tone | "fg") => ({ text: `${id.padEnd(3)} ${who(by).slice(0, 8).padEnd(8)} ${glyph} ${text}`, tone })
+  for (const q of swarm.merge_queue) rows.push(line(q.task, q.owner || owner.get(q.task) || "", "✓", "ready", "success"))
+  const live = swarm.tasks.filter((t) => !queued.has(t.id) && !SETTLED.includes(t.phase) && t.phase !== "queued").sort((a, b) => flight(b.phase) - flight(a.phase))
+  for (const t of live) { const m = taskMark(t); rows.push(line(t.id, t.owner, t.held ? "‖" : m.glyph, t.held ? "held" : taskWord(t), t.held ? "warn" : m.tone)) }
+  for (const t of swarm.tasks.filter((t) => t.phase === "queued" && !queued.has(t.id))) rows.push(line(t.id, t.owner, t.held ? "‖" : "○", t.held ? "held" : "queued", t.held ? "warn" : "dim"))
+  for (const t of swarm.tasks.filter((t) => t.phase === "integrated")) rows.push(line(t.id, t.owner, "✓", "merged", "success"))
+  if (swarm.task_count > swarm.tasks.length) rows.push({ text: `… ${swarm.task_count - swarm.tasks.length} more`, tone: "dim" })
   return rows
 }
 
-/** `/plan`: the plan's tasks (a window of at most 64) with who has them and where they are. */
-export function planRows(swarm: SwarmStatus | undefined): string[] {
-  if (!swarm || swarm.task_count === 0) return ["No plan yet. Ask the chief for one."]
-  const c = swarm.counts
-  const rows = [`${swarm.task_count} task${swarm.task_count === 1 ? "" : "s"} · ${c.integrated} integrated · ${c.dropped} dropped`, ""]
-  for (const t of swarm.tasks) {
-    const m = taskMark(t)
-    rows.push(`${m.glyph} ${t.id.padEnd(4)} ${(t.owner || "—").padEnd(14)} ${m.text.padEnd(16)} ${t.adds || t.dels ? `+${t.adds} −${t.dels} ${t.files}f  ` : ""}${t.title}`)
-  }
-  if (swarm.task_count > swarm.tasks.length) rows.push("", `… ${swarm.task_count - swarm.tasks.length} more not shown`)
-  return rows
-}
-
-// ---- the land prompt (§8.7) ----
+// ---- the land report (§8.7) ----
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
 
-/** The land prompt's copy. No is the default everywhere. */
-export function landCard(info: LandInfo): { title: string; lines: string[]; no: string; yes: string; keys: string } {
+/** The land confirm's copy: the dry run's report above the buttons. No is the default everywhere. */
+export function landCard(dry: LandDryRun): { title: string; lines: string[]; verdict: string; no: string; yes: string; keys: string; canLand: boolean } {
   const lines = [
-    `${plural(info.tasks, "task")}, ${plural(info.commits, "commit")}, +${info.adds} −${info.dels} in ${plural(info.files, "file")}.${info.tested_on ? ` Tests passed on ${info.tested_on.slice(0, 7)}.` : ""}`,
-    "Your working tree must be clean; koma will fast-forward only.",
+    `${dry.target}${dry.new_branch ? " (new)" : dry.target_tip ? ` @ ${dry.target_tip.slice(0, 7)}` : ""}  ←  ${dry.integration_branch}${dry.integration_head ? ` @ ${dry.integration_head.slice(0, 7)}` : ""}`,
+    `Moves    ${plural(dry.tasks, "task")}, ${plural(dry.commits, "commit")}, +${dry.adds} −${dry.dels} in ${plural(dry.files, "file")}`,
+    `Fast-forward  ${dry.ff_possible ? "possible" : "not possible: the target moved on"}`,
+    `Tests    ${dry.tests_fresh ? "fresh on the integration head" : `not fresh${dry.tests_note ? `: ${dry.tests_note}` : ""}`}`,
+    `Tree     ${dry.tree_clean ? "clean" : "has uncommitted changes"}`,
   ]
-  if (info.new_branch) lines.push(`${info.target} does not exist yet: it is created now, at the plan's base.`)
-  if (info.target_is_default) lines.push(`⚠ This fast-forwards ${info.target}, your default branch. Nothing is pushed.`)
+  if (dry.unfinished.length) lines.push(`Unfinished  ${dry.unfinished.join(", ")} will not be part of this land`)
+  if (dry.default_branch) lines.push(`⚠ This fast-forwards ${dry.target}, your default branch. Nothing is pushed.`)
   return {
-    title: `Land Ultracode's work onto ${info.target}?`,
+    title: `Land Ultracode's work onto ${dry.target}?`,
     lines,
-    no: `No, keep it on ${info.integration_branch}`,
+    verdict: dry.would_land ? "Would land." : `Would refuse: ${dry.refusal || "nothing to land"}`,
+    no: `No, keep it on ${dry.integration_branch}`,
     yes: "Yes, land it",
-    keys: "Enter = No · y = Yes · Esc = No",
+    keys: dry.would_land ? "Enter = No · y = Yes · Esc = No" : "Enter or Esc = back",
+    canLand: dry.would_land && Boolean(dry.token),
   }
 }
 
@@ -307,9 +181,4 @@ export function findLane(rows: LaneInfo[], wanted: string): string {
     ?? rows.find((r) => r.alias.toLowerCase() === w || r.display.toLowerCase() === w)
     ?? rows.find((r) => r.avatar.toLowerCase().endsWith(`-${w}`))
   return row?.avatar ?? ""
-}
-
-/** The one lane `/lane` opens, as a tile (not capped by the grid's twelve). */
-export function laneTile(rows: LaneInfo[], swarm: SwarmStatus | undefined, avatar: string, lineup?: LineupMember[]): TileView | null {
-  return swarmTiles(rows.filter((r) => r.avatar === avatar), swarm, { limit: 1, lineup }).tiles[0] ?? null
 }

@@ -19,9 +19,20 @@ description: What you can type inside an ultra room.
 | `/leave` | Go back to the chat. | all |
 | `/target` | Set the branch the work is for. | Casual, Ultracode |
 | `/checklist` | Show what is set. | Casual, Ultracode |
-| `/plan` | Show the plan. | Ultracode |
 | `/lane <name>` | Open one helper's conversation. | Ultracode |
-| `/queue` | Show the merge queue. | Ultracode |
-| `/land` | Reopen the land question. | Ultracode |
+| `/tasks` | Open the task dashboard: the list of tasks, and for each one its diff, its history, pause, retry or drop. Also pause, resume, drop or land the whole goal. | Ultracode |
+| `/land` | Show what would land onto your target branch, then ask. The answer starts as No. | Ultracode |
+
+## Tasks
+
+`/tasks` lists every task with its state, owner, changes and spend. Pick a task to see what you can do with it. The menu only offers what fits the task's state.
+
+- **See the diff** shows the task's changes, one round at a time.
+- **Why is it here** shows its reviews, test runs, conflicts and any drop or block.
+- **Pause this task** and **Resume this task** stop a task and start it again. A pause by you is separate from a spend pause, so one does not clear the other.
+- **Retry with a note** works on a blocked or conflicting task. It starts again, and koma prefers a different coder. Your note is added to its spec. If the task had commits, its branch is thrown away and the reply says so.
+- **Drop this task** removes a task. Tasks that depend on it are dropped or blocked too. Drop asks first and the answer starts as No.
+
+The list also has **Pause everything**, **Resume everything**, **Drop the goal** and **Land onto** your target branch. Drop the goal asks first and the answer starts as No. Integrated tasks are kept, so landing still works.
 
 Every question that deletes or changes something starts as No. Press `y` for yes.

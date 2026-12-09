@@ -334,7 +334,7 @@ test.skipIf(!CHILD)("child footprint scenario c: the minion panel over 200 lanes
 const SWARM_LANES = 30
 const swarmHello: HelloInfo = {
   preset: "ultracode", layout: "swarm", lineup_total: SWARM_LANES + 2,
-  commands: ["model", "minion", "preset", "status", "budget", "target", "checklist", "plan", "lane", "queue", "land", "leave"],
+  commands: ["model", "minion", "preset", "status", "budget", "target", "checklist", "lane", "tasks", "land", "leave"],
   lineup: [
     { avatar: "chief", role: "chief", display: "Chief", alias: "CF", origin: "preset", order: 0, ink: "accent" },
     { avatar: "clerk", role: "clerk", display: "Clerk", alias: "CK", origin: "preset", order: 1, ink: "success" },
@@ -350,6 +350,11 @@ export function swarmScript(step: number): { frames: RoomFrame[]; table: LaneInf
   frames.push({ type: "part", author: owner, lane: "work", part: { kind: "text_delta", text: `step ${step}: editing src/part-${step % 9}.rs and running the tests. ` } })
   if (step % 17 === 0) frames.push({ type: "part", author: owner, lane: "work", part: { kind: "tool_call", id: `c${step}`, name: "bash", args: JSON.stringify({ command: "cargo test -p agent" }) } })
   if (step % 17 === 3) frames.push({ type: "part", author: owner, lane: "work", part: { kind: "tool_result", id: `c${step - 3}`, ok: true, result: "test result: ok\n".repeat(20) } })
+  // Finished edits are what the changes box reads: a new file now and then, the same files again and again.
+  if (step % 5 === 0) {
+    frames.push({ type: "part", author: owner, lane: "work", part: { kind: "tool_call", id: `e${step}`, name: "edit", args: JSON.stringify({ path: `src/part-${step % 9}.rs`, old: "let a = 1;", new: `let a = ${step};\nlet b = 2;` }) } })
+    frames.push({ type: "part", author: owner, lane: "work", part: { kind: "tool_result", id: `e${step}`, ok: true, result: "edited" } })
+  }
   if (step % 23 === 0) frames.push({ type: "visible", author: "chief", text: `Checkpoint ${step}: ${step % 10} tasks are in review.`, audience: "user" })
   const table: LaneInfo[] = [
     { avatar: "chief", display: "Chief", alias: "CF", role: "chief", lane: "chat", phase: "idle", task: "", started_ms: 0, last_event_ms: step, steps: 0, last_tool: "", error: "" },
@@ -392,7 +397,7 @@ async function scenarioB() {
       })
       return () => { push = () => {} }
     }, [])
-    return <RoomView theme={theme} lines={state.lines} panes={{ lanes: "", swim: "", shelf: "", map: "", table: state.table }} counts={{ open: 0, verified: 0, returned: 0, reports: 0 }} phase="connected" draft="" onDraft={() => {}} onSend={() => {}} hello={swarmHello} checklist={checklist} ultra swarm={state.swarm} idleMore={0} />
+    return <RoomView theme={theme} lines={state.lines} panes={{ lanes: "", swim: "", shelf: "", map: "", table: state.table }} counts={{ open: 0, verified: 0, returned: 0, reports: 0 }} phase="connected" draft="" onDraft={() => {}} onSend={() => {}} hello={swarmHello} checklist={checklist} ultra swarm={state.swarm} />
   }
   const view = await testRender(<Harness />, { width: 120, height: 50 })
   const idle = async (passes = 2) => { for (let i = 0; i < passes; i++) { await Bun.sleep(5); await view.waitForVisualIdle(); await view.renderOnce() } }
@@ -414,7 +419,7 @@ async function scenarioB() {
       push(step++)
       if (i % 5 === 0) await idle(1)
       if (w === 0 && i === 40) {
-        try { sawGrid ||= view.captureCharFrame().includes("┌ C0 coder-0") } catch {}
+        try { { const frame = view.captureCharFrame(); sawGrid ||= frame.includes("latest changes") && /src\/part-\d\.rs/.test(frame) && frame.includes("agents ·") } } catch {}
       }
     }
     await idle(2)

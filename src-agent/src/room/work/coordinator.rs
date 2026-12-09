@@ -526,6 +526,74 @@ impl Coordinator {
         self.store.with_tx(crate::room::ultra::swarm::build).ok().flatten().map(Box::new)
     }
 
+    // ---- the user's inputs to the swarm (`/tasks`). User frames only: `call` has no arm for them. ----
+
+    fn user_act(&self, action: &str, f: impl FnOnce(&Connection) -> R<crate::room::ultra::user::Outcome>) -> crate::room::ultra::user::Outcome {
+        use crate::room::ultra::user::{Outcome, TaskActionResult};
+        if self.git_env.is_none() {
+            return Outcome { result: TaskActionResult::refused(action, "", "This room has no swarm."), ..Default::default() };
+        }
+        self.store.with_tx(f).unwrap_or_else(|e| Outcome { result: TaskActionResult::refused(action, "", e), ..Default::default() })
+    }
+
+    /// Hold (`on`) or resume one task.
+    pub fn hold_task(&self, id: &str, on: bool) -> crate::room::ultra::user::TaskActionResult {
+        let action = if on { "hold" } else { "resume" };
+        self.user_act(action, |c| Ok(crate::room::ultra::user::Outcome { result: crate::room::ultra::user::hold_task(c, id, on)?, ..Default::default() })).result
+    }
+
+    /// Hold (`on`) or resume the whole goal.
+    pub fn hold_goal(&self, on: bool) -> crate::room::ultra::user::TaskActionResult {
+        let action = if on { "hold_goal" } else { "resume_goal" };
+        self.user_act(action, |c| Ok(crate::room::ultra::user::Outcome { result: crate::room::ultra::user::hold_goal(c, on)?, ..Default::default() })).result
+    }
+
+    pub fn drop_task(&self, id: &str, reason: &str) -> crate::room::ultra::user::Outcome {
+        self.user_act("drop", |c| crate::room::ultra::user::drop_task(c, id, reason))
+    }
+
+    pub fn drop_goal(&self, reason: &str) -> crate::room::ultra::user::Outcome {
+        self.user_act("drop_goal", |c| crate::room::ultra::user::drop_goal(c, reason))
+    }
+
+    pub fn retry_task(&self, id: &str, note: &str) -> crate::room::ultra::user::Outcome {
+        self.user_act("retry", |c| crate::room::ultra::user::retry_task(c, id, note))
+    }
+
+    /// What the user holds now.
+    pub fn holds(&self) -> crate::room::ultra::user::Holds {
+        if self.git_env.is_none() {
+            return Default::default();
+        }
+        self.store.with_tx(crate::room::ultra::user::Holds::load).unwrap_or_default()
+    }
+
+    /// A task's frozen diff (`round` counts from 0; default the latest).
+    pub fn task_diff(&self, id: &str, round: Option<usize>) -> crate::room::ultra::user::TaskDiffView {
+        let fail = |error: String| crate::room::ultra::user::TaskDiffView { task: id.to_string(), error, ..Default::default() };
+        if self.git_env.is_none() {
+            return fail("This room has no swarm.".to_string());
+        }
+        self.store.with_tx(|c| crate::room::ultra::user::task_diff(c, &self.shelf, id, round)).unwrap_or_else(fail)
+    }
+
+    /// Why a task is where it is.
+    pub fn task_why(&self, id: &str) -> crate::room::ultra::user::TaskWhyView {
+        let fail = |error: String| crate::room::ultra::user::TaskWhyView { task: id.to_string(), error, ..Default::default() };
+        if self.git_env.is_none() {
+            return fail("This room has no swarm.".to_string());
+        }
+        self.store.with_tx(|c| crate::room::ultra::user::task_why(c, &self.shelf, id)).unwrap_or_else(fail)
+    }
+
+    /// What `/land` would do, from the same check the real land runs.
+    pub fn land_dry_run(&self) -> Result<crate::room::ultra::land::DryRun, String> {
+        if self.git_env.is_none() {
+            return Err("This room has no repository to land on.".to_string());
+        }
+        self.store.with_tx(crate::room::ultra::land::dry_run)
+    }
+
     /// The land prompt, or the refusal in the user's words.
     pub fn land_prompt(&self) -> Result<crate::room::ultra::land::Summary, String> {
         if self.git_env.is_none() {

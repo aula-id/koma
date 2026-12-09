@@ -85,9 +85,8 @@ const COMMAND_COPY: Record<string, { detail: string; screen: boolean }> = {
   budget: { detail: "spend limits per lane and for all of /ultra; /budget +5 raises this goal's", screen: false },
   target: { detail: "pick the branch the finished work lands on", screen: true },
   checklist: { detail: "what must be set before code work starts", screen: true },
-  plan: { detail: "the plan's tasks, who has them and where they are", screen: true },
+  tasks: { detail: "every task: see the diff, why, pause, retry, drop; pause or drop the goal; land", screen: true },
   lane: { detail: "one lane in full: /lane bob", screen: false },
-  queue: { detail: "the merge queue and the integration branch", screen: true },
   land: { detail: "land the integrated work on the target branch (fast-forward only)", screen: true },
   stop: { detail: "stop a minion, or everything: /stop coder, /stop all", screen: false },
   leave: { detail: "back to the coding chat: /leave switch keeps the room running, /leave stop ends it", screen: false },
@@ -119,7 +118,8 @@ const CHAT_TIPS = [
 
 const SWARM_TIPS = [
   "Ask the chief. It plans the work, and the coders each take a task in their own worktree",
-  "/lane bob opens one lane in full, /queue the merge queue, /plan the tasks",
+  "/tasks lists every task: see its diff, why it is where it is, pause, retry or drop it",
+  "/lane bob opens one lane in full",
   "/land fast-forwards your target branch to the finished work, after a confirm that defaults to No",
   "/target picks the branch the finished work lands on, /checklist shows what is set",
   "@alice talks to a lane directly",
@@ -144,7 +144,7 @@ export function vocabFor(hello: Partial<HelloInfo> | null | undefined): Vocab {
   const who = lane ? `${lane.label} to talk to ${lane.label.slice(1)}` : "@chief to talk to the chief"
   const swarm = hello.layout === "swarm"
   const has = (id: string) => cmds.known.includes(id)
-  const hints = ["lane", "queue", "plan", "land", "budget"].filter(has).map((id) => (id === "lane" ? "/lane bob" : `/${id}`)).join(" · ")
+  const hints = ["tasks", "land", "budget"].filter(has).map((id) => (id === "lane" ? "/lane bob" : `/${id}`)).join(" · ")
   return {
     preset,
     layout: hello.layout,
@@ -153,7 +153,7 @@ export function vocabFor(hello: Partial<HelloInfo> | null | undefined): Vocab {
     tips: swarm ? SWARM_TIPS : CHAT_TIPS,
     placeholder: swarm ? `Ask the chief…   ${hints}` : `Ask the team…  (${who})`,
     empty: swarm
-      ? ["Ask the chief to start. It plans the work and the coders take a task each, in their own worktrees.", "/plan, /queue, /lane <name>, /target and /status open full screen."]
+      ? ["Ask the chief to start. It plans the work and the coders take a task each, in their own worktrees.", "/tasks, /lane <name>, /target and /status open full screen."]
       : ["Ask the team to start. The chief hands code changes to the coder.", `${lane ? `${lane.label} talks to a lane directly. ` : ""}/status, /target and /checklist open full screen.`],
     roster: { people, commands: cmds.rows, screens: cmds.screens },
     ink,

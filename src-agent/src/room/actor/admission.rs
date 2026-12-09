@@ -79,6 +79,8 @@ pub enum Wait {
     Budget,
     /// The avatar's previous work lane is still live.
     Lane,
+    /// The user holds its task, or the whole goal. Apart from the budget: neither clears the other.
+    Held,
 }
 
 impl Wait {
@@ -88,8 +90,24 @@ impl Wait {
             Wait::Coding { running, limit } => format!("coding lanes {running}/{limit}"),
             Wait::Budget => "budget".to_string(),
             Wait::Lane => "its previous lane".to_string(),
+            Wait::Held => "held by you".to_string(),
         }
     }
+}
+
+/// Why a request waits, first reason first: the user's hold, the slots, the budget, the avatar's previous lane.
+/// The hold and the budget are independent inputs, so lifting one never shows or hides the other.
+pub fn wait_reason(limits: &AdmissionLimits, running: Running, code: bool, held: bool, over_budget: bool, lane_live: bool) -> Option<Wait> {
+    if held {
+        return Some(Wait::Held);
+    }
+    if let Some(wait) = slot_wait(limits, running, code) {
+        return Some(wait);
+    }
+    if over_budget {
+        return Some(Wait::Budget);
+    }
+    lane_live.then_some(Wait::Lane)
 }
 
 /// The slot rules, without the budget. `code` is a request that writes code.

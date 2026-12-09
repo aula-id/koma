@@ -80,27 +80,32 @@ fn author_worktree(c: &StepCtx<'_>, env: &GitEnv, t: &Task) -> String {
 /// One pass of the gate: the leased task's pipeline, conflicts, the merge queue, then the next lease.
 pub fn step(c: &StepCtx<'_>, cfg: &Cfg, used: &mut HashSet<String>) -> R<Vec<Effect>> {
     let mut fx = Vec::new();
+    let holds = super::user::Holds::load(c.conn)?;
     for t in store::tasks_of(c.conn, &c.work.id)? {
+        // A task the user holds is left exactly as it is.
+        if holds.has(&t.id) {
+            continue;
+        }
         match t.phase.as_str() {
             phase::TESTING => fx.extend(testing(c, &t, cfg, used)?),
             phase::CONFLICT => fx.extend(conflict(c, &t)?),
             _ => {}
         }
     }
-    fx.extend(merge_queue(c)?);
-    fx.extend(grant(c)?);
+    fx.extend(merge_queue(c, &holds)?);
+    fx.extend(grant(c, &holds)?);
     Ok(fx)
 }
 
 // ---- the lease ----
 
 /// The next approved task takes the test lease, FIFO, when nobody holds it.
-fn grant(c: &StepCtx<'_>) -> R<Vec<Effect>> {
+fn grant(c: &StepCtx<'_>, holds: &super::user::Holds) -> R<Vec<Effect>> {
     let tasks = store::tasks_of(c.conn, &c.work.id)?;
     if tasks.iter().any(|t| t.phase == phase::TESTING) {
         return Ok(Vec::new());
     }
-    let Some(next) = tasks.iter().filter(|t| t.phase == phase::REVIEW_PASSED).min_by_key(|t| (t.updated, t.seq)) else { return Ok(Vec::new()) };
+    let Some(next) = tasks.iter().filter(|t| t.phase == phase::REVIEW_PASSED && !holds.has(&t.id)).min_by_key(|t| (t.updated, t.seq)) else { return Ok(Vec::new()) };
     let Some(onto) = int_head(c.conn) else { return Ok(Vec::new()) };
     let env = env_of(c.conn).ok_or("no repository")?;
     store::set_phase(c.conn, &next.id, phase::TESTING)?;
@@ -307,7 +312,7 @@ fn pass(c: &StepCtx<'_>, t: &Task, candidate: &str, onto: &str) -> R<Vec<Effect>
 
 /// One item at a time, first in first out: fast-forward the integration ref when the candidate was
 /// tested on the current head; otherwise send it back for a fresh candidate.
-fn merge_queue(c: &StepCtx<'_>) -> R<Vec<Effect>> {
+fn merge_queue(c: &StepCtx<'_>, holds: &super::user::Holds) -> R<Vec<Effect>> {
     let tasks = store::tasks_of(c.conn, &c.work.id)?;
     if tasks.iter().any(|t| t.phase == phase::MERGING) {
         return Ok(Vec::new());
@@ -319,6 +324,9 @@ fn merge_queue(c: &StepCtx<'_>) -> R<Vec<Effect>> {
             store::queue_remove(c.conn, &row.task_id)?;
             continue;
         };
+        if holds.has(&t.id) {
+            continue;
+        }
         if row.tested_on == cur {
             let attempt = journal::with_prefix(c.conn, &format!("ff:{}:", t.id))?.len() + 1;
             let op = GitOp {
