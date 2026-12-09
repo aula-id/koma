@@ -19,7 +19,6 @@ import { OwnProposal } from "./room-minion.ts"
 import { SaveOverlay } from "./room-save.tsx"
 import { ConfirmOverlay } from "./room-overlay.tsx"
 import type { OverlaySpec } from "./room-overlay.ts"
-import { NotesPanel } from "./room-notes.tsx"
 import { BrowseScreen, type BrowseData, type OpenItem } from "./room-browse.tsx"
 import { openRoom, openUltraRoom, retireUltraRoom, roomRunning, stopRoom, stopUltraRoom } from "./paths.ts"
 import type { UltraCard } from "./protocol.ts"
@@ -29,7 +28,7 @@ import type { WipeInfo } from "./room-link.ts"
 import { LaneView, LandOverlay, SwarmBody } from "./room-swarm.tsx"
 import { GoalOverlay } from "./room-goal.tsx"
 import { answerGoal, gitInitSpec } from "./room-goal.ts"
-import { findLane } from "./room-swarm.ts"
+import { activityParts, findLane } from "./room-swarm.ts"
 import { changeRows, laneCard, tooSmall } from "./room-agents.ts"
 import { UltraTooSmall } from "./room-agents.tsx"
 import { TasksView, type TasksData, type TasksIo } from "./room-tasks.tsx"
@@ -40,6 +39,7 @@ import { parseRaise, spendLabel, spendRows } from "./room-budget.ts"
 import { goalBranch, headerTarget, repoCountOf, targetSlot, targetStrip } from "./room-checklist.ts"
 import { vocabFor } from "./room-vocab.ts"
 import { prettyText, toolDigest } from "./room-pretty.ts"
+import { isTipsCommand, tipsNotice, toggleTips } from "./tips-setting.ts"
 import { OpeningSplash } from "./loading.tsx"
 import { IDLE_COLLECT_MS, ramTone, useIdleCollect, usePressureValve } from "./pressure.ts"
 import { memoryFootprint } from "./footprint.ts"
@@ -523,9 +523,13 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   const baseVocab = useMemo(() => vocabFor(hello), [hello])
   // `/budget` exists in every ultra preset, whatever its layout. The shipping /security room never offers it.
   const budgetOn = ultra && Boolean(hello?.commands?.includes("budget"))
-  const vocab = useMemo(() => budgetOn && !baseVocab.roster.commands.some((c) => c.label === "/budget")
-    ? { ...baseVocab, roster: { ...baseVocab.roster, commands: [...baseVocab.roster.commands, BUDGET_ROW] } }
-    : baseVocab, [baseVocab, budgetOn])
+  // `/tips` is the terminal's own and works in every /ultra room, whichever preset.
+  const vocab = useMemo(() => {
+    let rows = baseVocab.roster.commands
+    if (budgetOn && !rows.some((c) => c.label === "/budget")) rows = [...rows, BUDGET_ROW]
+    if (ultra && !rows.some((c) => c.label === "/tips")) rows = [...rows, TIPS_ROW]
+    return rows === baseVocab.roster.commands ? baseVocab : { ...baseVocab, roster: { ...baseVocab.roster, commands: rows } }
+  }, [baseVocab, budgetOn, ultra])
   const chat = vocab.layout === "chat"
   const swarmLayout = vocab.layout === "swarm"
   // Both layouts of the code presets have a target slot and a checklist.
@@ -545,7 +549,8 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   // The boxes of the coded layouts read the files the lanes changed from the transcript itself.
   const changes = useMemo(() => coded ? changeRows(lines, swarm) : [], [coded, lines, swarm])
   // The coded layouts have one spinner timer for the whole room, and only while a lane is busy.
-  const tick = useSpinner(coded && working)
+  const activity = useMemo(() => activityParts(swarm), [swarm])
+  const tick = useSpinner(coded && (working || activity.length > 0))
   useIdleCollect(() => !working, IDLE_COLLECT_MS)
   const [full, setFull] = useState<FullView | null>(null)
   // Every yes/no outside a panel is one overlay above the composer (spec section 5). A panel (budget, model, minion, tasks) shows its own.
@@ -629,6 +634,11 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
     return () => clearTimeout(timer)
   }, [hint])
   const run = (text: string) => {
+    if (ultra && isTipsCommand(text)) {
+      setHint(tipsNotice(toggleTips()))
+      onDraft("")
+      return
+    }
     if (text.trim().toLowerCase() === "/clear" && vocab.commands.includes("clear")) {
       if (!onClear) { setHint("this room cannot be cleared from here"); return }
       onClear()
@@ -759,14 +769,20 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
       <box flexDirection="column" flexShrink={0}>{overlayNode}</box>
     </box>
   ) : page
-  if (view === "shelf" && coded && notes) {
-    return over(<NotesPanel theme={theme} preset={vocab.preset} notes={notes.data} onRefresh={notes.onRefresh} onDelete={notes.onDelete} onBack={() => setFull(null)} />)
-  }
   if (view === "shelf" || view === "trajectory" || view === "report") {
-    return over(<BrowseScreen view={view} theme={theme} syntaxStyle={ownStyle} data={browse} item={item} onOpenItem={onOpenItem} onRefresh={onBrowse} onBack={() => setFull(null)} />)
+    // One shelf browser for every preset. An ultra room also reads the team's notes, to search their words and to delete one under kb/.
+    const team = ultra && coded && notes
+    return over(<BrowseScreen
+      view={view} theme={theme} syntaxStyle={ownStyle} data={browse} item={item} onOpenItem={onOpenItem}
+      head={ultra ? `ultra · ${vocab.preset}` : undefined}
+      notes={team ? notes.data : null}
+      onDelete={team ? notes.onDelete : undefined}
+      onRefresh={() => { onBrowse(); if (team) notes.onRefresh() }}
+      onBack={() => setFull(null)}
+    />)
   }
   if (view === "tasks" && swarmLayout && tasks) {
-    return over(<TasksView theme={theme} swarm={swarm} spend={spend} lanes={panes.table ?? []} target={goalBranch(checklist)} data={tasks.data} io={tasks.io} onBack={() => setFull(null)} />)
+    return over(<TasksView theme={theme} swarm={swarm} spend={spend} lanes={panes.table ?? []} lineup={hello?.lineup} target={goalBranch(checklist)} data={tasks.data} io={tasks.io} onBack={() => setFull(null)} />)
   }
   if (view === "lane" && swarmLayout) {
     const tile = laneCard(panes.table ?? [], hello?.lineup, swarm, laneOpen, true)
@@ -853,9 +869,10 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
         head={vocab.head}
         title={vocab.title}
         tips={vocab.tips}
+        forceTips={!ultra}
         footer={
           <box flexDirection="row">
-            <box flexGrow={1} flexShrink={1} minWidth={0} overflow="hidden">{coded ? <RunLine on={working} tick={tick} theme={theme} /> : <Standings rows={panes.table ?? []} theme={theme} room={width - 4 - 2 - RAM_COLS - 1} />}</box>
+            <box flexGrow={1} flexShrink={1} minWidth={0} overflow="hidden">{coded ? <RunLine on={working || activity.length > 0} label={activity.length ? activity.join(" · ") : "running"} tick={tick} theme={theme} /> : <Standings rows={panes.table ?? []} theme={theme} room={width - 4 - 2 - RAM_COLS - 1} />}</box>
             <box width={1} flexShrink={0} />
             <Ram tone={ramTone(pressure)} theme={theme} />
           </box>
@@ -884,12 +901,12 @@ const SPIN = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "�
  * The coded layouts' activity line under the composer: the room's spinner tick and "running" while any
  * lane runs. It shares the footer row, so the row is there idle or busy and the layout does not move.
  */
-function RunLine({ on, tick, theme }: { on: boolean; tick: number; theme: Theme }) {
+function RunLine({ on, label = "running", tick, theme }: { on: boolean; label?: string; tick: number; theme: Theme }) {
   if (!on) return null
   return (
     <text wrapMode="none">
       <span fg={theme.accent}>{`${SPIN[tick % SPIN.length]} `}</span>
-      <span fg={theme.fg}>running</span>
+      <span fg={theme.fg}>{label}</span>
     </text>
   )
 }
@@ -942,6 +959,7 @@ export function standingsFit(widths: number[], room: number): number {
 
 export type FullView = "status" | "shelf" | "trajectory" | "report" | "model" | "checklist" | "budget" | "minion" | "lane" | "tasks"
 /** The `/budget` suggestion for a layout whose manifest vocabulary does not carry it (the security layout in an ultra room). */
+const TIPS_ROW = { label: "/tips", detail: "show or hide the tips line (saved for every chat)", insert: "/tips" }
 const BUDGET_ROW = { label: "/budget", detail: "spend limits per lane and for all of /ultra; /budget +5 raises this goal's", insert: "/budget" }
 const FULL_COMMANDS: Record<string, FullView> = { "/status": "status", "/shelf": "shelf", "/trajectory": "trajectory", "/report": "report", "/model": "model", "/minion": "minion" }
 
@@ -1148,6 +1166,11 @@ const Message = memo(function Message({ line, theme, syntaxStyle, ink }: { line:
         </box>
       </box>
     )
+  }
+  // The room's own progress notes (`Alice started t2`): one dim line, no card.
+  if (line.author === "room") {
+    const first = line.items[0]
+    return <text fg={theme.dim} wrapMode="word">{first?.kind === "text" ? first.text : ""}</text>
   }
   const label = line.lane === "work" ? `${line.author} · working` : line.author
   return (

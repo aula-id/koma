@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import type { LaneInfo, LineupMember, SpendInfo, SwarmStatus, SwarmTask } from "./room-link.ts"
 import type { Line } from "./room-turns.ts"
 import {
-  agentCols, agentLine, agentRows, agentsTitle, agentSub, casualWidths, changeLine, changeRows, CHANGE_ROWS, coderWindow, laneCard, limitLine, MIN_HEIGHT, MIN_WIDTH, shortName, swarmWidths, tailPath, tooSmall,
+  type AgentRow, agentCols, agentLine, agentRows, agentsTitle, agentSub, casualWidths, changeLine, changeRows, CHANGE_ROWS, coderFit, coderHeight, coderWindow, laneCard, limitLine, MIN_HEIGHT, MIN_WIDTH, shortName, swarmWidths, tailPath, tooSmall,
 } from "./room-agents.ts"
 
 const lane = (avatar: string, role: string, over: Partial<LaneInfo> = {}): LaneInfo => ({
@@ -212,4 +212,27 @@ test("change_rows_carry_the_repo_with_several_repos", () => {
   expect(text).toContain("alice t2  player · src/login.tsx")
   // Single repo: the line is today's.
   expect(changeLine(one[0]!, 60, true, 5).map((s) => s.text).join("")).not.toContain("·")
+})
+
+const coderRow = (avatar: string, sub = ""): AgentRow => ({ avatar, name: shortName(avatar), bot: false, glyph: "·", spinning: false, tone: "dim", state: "idle", spend: "$0.00", spendTone: "dim", sub })
+
+test("a coder with no task is one row; the second line is only there when it has something to say", () => {
+  expect(coderHeight(coderRow("coder-alice"))).toBe(1)
+  expect(coderHeight(coderRow("coder-alice", "token refresh"))).toBe(2)
+  // Four idle coders fit in four rows (they used to take eight, with a blank row under each).
+  const idle = ["alice", "bob", "carol", "dave"].map((n) => coderRow(`coder-${n}`))
+  expect(coderFit(idle, 4, 0)).toEqual({ start: 0, shown: 4, below: 0, above: 0 })
+  // Mixed: the window counts each coder's real height.
+  const mixed = [coderRow("coder-a", "task a"), coderRow("coder-b"), coderRow("coder-c", "task c"), coderRow("coder-d")]
+  expect(coderFit(mixed, 4, 0)).toEqual({ start: 0, shown: 2, below: 2, above: 0 })
+  expect(coderFit(mixed, 6, 0)).toEqual({ start: 0, shown: 4, below: 0, above: 0 })
+  // Scrolling past the end stops where the last coders fill the window.
+  expect(coderFit(mixed, 4, 99)).toEqual({ start: 1, shown: 3, below: 0, above: 1 })
+  expect(coderFit([], 4, 0)).toEqual({ start: 0, shown: 0, below: 0, above: 0 })
+})
+
+test("the agent rows of an idle coder carry no sub line, a coder with a task does", () => {
+  const table = [lane("coder-alice", "coder", { phase: "running", task: "code: token refresh" }), lane("coder-bob", "coder")]
+  const coders = agentRows(table, undefined, undefined, false).coders
+  expect(coders.map((c) => [c.name, c.sub])).toEqual([["alice", "token refresh"], ["bob", ""]])
 })

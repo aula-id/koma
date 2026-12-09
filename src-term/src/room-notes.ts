@@ -1,4 +1,4 @@
-import type { NoteRow } from "./room-link.ts"
+import type { NoteRow, ShelfRow } from "./room-link.ts"
 
 /** The kinds a team note can have, in the order the filter cycles through them. */
 export const NOTE_KINDS = ["pattern", "contract", "decision", "gotcha"] as const
@@ -34,8 +34,26 @@ export function noteLine(n: NoteRow, width: number): string {
   return `${head}${title}${tail}`
 }
 
+/** Only the team's notes under `kb/` can be deleted from the shelf. */
+export const isDeletable = (key: string): boolean => key.startsWith("kb/")
+
+/**
+ * The shelf rows that match a search: every word in the row's key, kind, title or status, or in the body, files or
+ * author of the team note with that key. A folder shows only while one of its leaves does.
+ */
+export function matchShelf(rows: ShelfRow[], notes: NoteRow[], query: string): ShelfRow[] {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean)
+  if (!words.length) return rows
+  const byKey = new Map(notes.map((n) => [n.key, n]))
+  return rows.filter((r) => {
+    const note = byKey.get(r.key)
+    const hay = `${r.key} ${r.kind} ${r.title} ${r.status} ${note ? `${note.body} ${note.files.join(" ")} ${note.author}` : ""}`.toLowerCase()
+    return words.every((w) => hay.includes(w))
+  })
+}
+
 /** What the delete confirm says. No is the default answer. */
-export function deleteCopy(n: NoteRow): { title: string; lines: string[]; no: string; yes: string } {
+export function deleteCopy(n: Pick<NoteRow, "kind" | "title">): { title: string; lines: string[]; no: string; yes: string } {
   return {
     title: `Delete the ${n.kind} "${n.title}"?`,
     lines: ["The other lanes will no longer find it.", "This cannot be undone."],

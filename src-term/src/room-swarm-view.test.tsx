@@ -279,14 +279,44 @@ test("/status in the swarm layout shows the checklist rows first", async () => {
 })
 
 test("the ultracode composer says running with a spinner while a lane runs, and the row is gone when idle", async () => {
-  const idle = await open(120, 40, "", { panes: { ...panes, table: [lane("coder-alice"), lane("coder-bob")] } })
+  const still = { ...swarm, counts: { ...swarm.counts, queued: 3, coding: 0, review: 0 } }
+  const idle = await open(120, 40, "", { swarm: still, panes: { ...panes, table: [lane("coder-alice"), lane("coder-bob")] } })
   const idleText = await idle.shows("Plan: 3 tasks.")
   await idle.close()
-  expect(idleText).not.toMatch(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] running/)
+  expect(idleText).not.toMatch(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] (running|\d)/)
 
   const busy = await open(120, 40)
-  const text = await busy.shows("running")
+  const text = await busy.shows("1 coding")
   await busy.close()
-  expect(text).toMatch(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] running/)
+  // It says what is happening, counted from the swarm: one task coding, one in review.
+  expect(text).toMatch(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] 1 coding · 1 in review/)
   expect(text.split("\n").length).toBe(idleText.split("\n").length)
+
+  // A lane running with nothing counted (the chief answering) still says "running".
+  const calm = { ...swarm, counts: { ...swarm.counts, coding: 0, review: 0, queued: 3 } }
+  const chief = await open(120, 40, "", { swarm: calm })
+  const word = await chief.shows("running")
+  await chief.close()
+  expect(word).toMatch(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] running/)
+})
+
+test("scouts running show as 'N scouting' under the composer and as 'scouting N' in the goal box", async () => {
+  const scouting = { ...swarm, counts: { ...swarm.counts, total: 0, queued: 0, coding: 0, review: 0 }, tasks: [], task_count: 0, scouts: [{ avatar: "coder-alice", summary: "map the player service", status: "running" as const }, { avatar: "coder-bob", summary: "read the gateway", status: "running" as const }, { avatar: "coder-eve", summary: "old run", status: "done" as const }] }
+  const r = await open(120, 40, "", { swarm: scouting, panes: { ...panes, table: [lane("coder-alice", { phase: "running" })] } })
+  const text = await r.shows("2 scouting")
+  await r.close()
+  expect(text).toMatch(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] 2 scouting/)
+  expect(text).toMatch(/│ scouting 2 +│/)
+})
+
+test("the room's own progress notes are dim lines in the chat, not a card with a name", async () => {
+  const lines: Line[] = [...chat, say("room", "Alice started t2"), say("room", "t2 committed, now in review")]
+  const r = await open(120, 40, "", { lines })
+  const text = await r.shows("Alice started t2")
+  await r.close()
+  expect(text).toContain("t2 committed, now in review")
+  // No `room` heading and no card gutter around them.
+  expect(text).not.toMatch(/┊ room/)
+  const row = text.split("\n").find((l) => l.includes("Alice started t2"))!
+  expect(row.trimStart().startsWith("Alice started t2")).toBe(true)
 })

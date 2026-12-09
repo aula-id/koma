@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import type { LaneInfo, SpendInfo, SwarmStatus, SwarmTask, TaskDiff, TaskWhy } from "./room-link.ts"
-import { repoColumn, diffLines, dropConfirm, dropGoalConfirm, goalLine, listItems, pageOf, READ_ROWS, retryable, retryConfirm, taskLine, taskMenu, whyLines } from "./room-tasks.ts"
+import { noTasksText, repoColumn, scoutLines, taskCols, taskHeader, taskRow, diffLines, dropConfirm, dropGoalConfirm, goalLine, listItems, pageOf, READ_ROWS, retryable, retryConfirm, taskLine, taskMenu, whyLines } from "./room-tasks.ts"
 
 const task = (id: string, phase: string, owner = "", over: Partial<SwarmTask> = {}): SwarmTask => ({ id, title: `title ${id}`, phase, owner, adds: 0, dels: 0, files: 0, round: 0, held: false, spend_usd: 0, dependents: [], has_commits: false, note: "", ...over })
 const swarm = (tasks: SwarmTask[], over: Partial<SwarmStatus> = {}): SwarmStatus => ({
@@ -18,23 +18,107 @@ test("the goal line is the phases and the spend in one row, and says when the go
   expect(goalLine(undefined, null)).toBe("Goal  none yet · tell the chief what to build")
 })
 
-test("a task row names the id, title, owner, state, delta, files and cost within its width", () => {
+test("a task row names the id, title, coder, state, delta, files and cost in columns within its width", () => {
   const row = taskLine(task("t2", "coding", "coder-alice", { title: "token refresh", adds: 120, dels: 4, files: 5, spend_usd: 0.84 }), 100)
-  expect(row.text).toBe("● t2  token refresh                  alice     code     +120 −4    5f     $0.84")
+  expect(row.text).toMatch(/^● t2 +token refresh +alice +code +\+120 −4 +5f +\$0\.84$/)
   expect(row.tone).toBe("info")
   const held = taskLine(task("t3", "coding", "coder-bob", { held: true }), 100)
   expect(held.text.startsWith("‖ t3")).toBe(true)
+  expect(held.text).toContain("held")
   expect(held.tone).toBe("warn")
   expect(taskLine(task("t1", "queued", "", { title: "x".repeat(200) }), 70).text.length).toBeLessThanOrEqual(70)
+})
+
+const two = (extra: Partial<SwarmStatus> = {}) => swarm([], { repos: [{ repo: "app", short: "app", branch: "", head: "", queue: 0, test_command: "" }, { repo: "rpx/kantara-player", short: "kantara-player", branch: "", head: "", queue: 0, test_command: "" }, { repo: "dsm5", short: "kantara-dsm5", branch: "", head: "", queue: 0, test_command: "" }], ...extra })
+
+test("the table keeps one space between columns, so a long id and repo never glue together", () => {
+  // The bug seen: `map-dsm5kantara-dsm5` and `map-player…tara-player`.
+  const a = task("map-dsm5", "coding", "coder-alice", { title: "map the dsm5 service", repo: "dsm5", spend_usd: 1.5 })
+  const b = task("map-player", "review", "coder-bob", { title: "map the player", repo: "rpx/kantara-player", adds: 12, dels: 3, files: 2 })
+  const s = two({ tasks: [a, b] })
+  const rows = [a, b].map((t) => ({ task: t, repo: repoColumn(t, s) }))
+  const cols = taskCols(rows, true, 120)
+  const lines = rows.map((r) => taskRow(r.task, cols, r.repo).text)
+  expect(lines[0]).toMatch(/map-dsm5 +kantara-dsm5 /)
+  expect(lines[1]).toMatch(/map-player +kantara-player /)
+  expect(lines[0]).not.toContain("map-dsm5kantara")
+  // Same columns on every row: the title starts at one place.
+  expect(lines[0]!.indexOf("map the dsm5")).toBe(lines[1]!.indexOf("map the player"))
+  expect(taskHeader(cols)).toMatch(/^ {2}task +repo +title +coder +state +\+\/- +files +cost$/)
+  expect(taskHeader(cols).indexOf("title")).toBe(lines[0]!.indexOf("map the dsm5"))
+})
+
+test("each column is cut on its own with an ellipsis, and the title gets the slack", () => {
+  const long = task("a-very-long-task-id-here", "coding", "coder-alexandrina", { title: "t".repeat(90), repo: "dsm5", adds: 123456, dels: 654321, files: 12345, spend_usd: 123.456 })
+  const cols = taskCols([{ task: long, repo: "a-repo-with-a-long-name" }], true, 100)
+  const text = taskRow(long, cols, "a-repo-with-a-long-name").text
+  expect(text.length).toBeLessThanOrEqual(100)
+  expect(text).toContain("a-very-long… ")
+  expect(text).toContain("a-repo-with-a… ")
+  expect(text).toContain("alexandr… ")
+  // The title is what is left after the others.
+  expect(cols.title).toBeGreaterThan(cols.coder)
+  const narrow = taskCols([{ task: long, repo: "a-repo" }], true, 60)
+  expect(taskRow(long, narrow, "a-repo").text.length).toBeLessThanOrEqual(60)
+  expect(narrow.title).toBeGreaterThanOrEqual(8)
+})
+
+test("the repo column is there only with several repos, and the per-task cost is shown", () => {
+  const t = task("t2", "coding", "coder-alice", { title: "token refresh", spend_usd: 0.84 })
+  const withCost = taskLine(t, 100).text
+  expect(withCost).toContain("$0.84")
+  expect(taskCols([{ task: t }], false, 100).repo).toBe(0)
+  expect(taskHeader(taskCols([{ task: t }], false, 100))).not.toContain("repo")
+  // A finished goal still shows what each task cost (the daemon fills spend_usd).
+  expect(taskLine(task("t3", "integrated", "coder-bob", { spend_usd: 2.5 }), 100).text).toContain("$2.50")
+})
+
+test("the scouting section lists avatar, summary and state, newest first, with a cap", () => {
+  const lineup = [{ avatar: "coder-alice", role: "coder", display: "Alice", alias: "AL", origin: "preset", order: 1, ink: "success" }]
+  const s = swarm([], { scouts: [
+    { avatar: "coder-alice", summary: "map the player service", status: "running" },
+    { avatar: "coder-bob", summary: "read the gateway", status: "done" },
+    { avatar: "coder-eve", summary: "try the old api", status: "failed" },
+  ] })
+  const out = scoutLines(s, lineup, 80)!
+  expect(out.title).toBe("Scouting · 1 running")
+  expect(out.rows.map((r) => r.text)).toEqual([
+    "◐ Alice · map the player service · scouting",
+    "✓ Bob   · read the gateway · done",
+    "✕ Eve   · try the old api · failed",
+  ])
+  expect(out.rows.map((r) => r.tone)).toEqual(["info", "success", "error"])
+  expect(scoutLines(swarm([]), lineup, 80)).toBeNull()
+  const many = swarm([], { scouts: Array.from({ length: 8 }, (_, i) => ({ avatar: `coder-a${i}`, summary: `run ${i}`, status: "done" as const })) })
+  expect(scoutLines(many, undefined, 80)!.rows.at(-1)!.text).toBe("  +3 more")
+  // Narrow: the summary is cut, the state stays.
+  expect(scoutLines(s, lineup, 40)!.rows[0]!.text.length).toBeLessThanOrEqual(46)
+})
+
+test("while scouts run the list does not say there is nothing going on", () => {
+  expect(noTasksText(swarm([]))).toBe("No tasks yet. Tell the chief a goal and it will plan them.")
+  expect(noTasksText(undefined)).toBe("No tasks yet. Tell the chief a goal and it will plan them.")
+  const running = swarm([], { scouts: [{ avatar: "a", summary: "x", status: "running" }, { avatar: "b", summary: "y", status: "running" }] })
+  expect(noTasksText(running)).toBe("2 coders are scouting. The tasks show up here once the chief plans them.")
+  expect(noTasksText(swarm([], { scouts: [{ avatar: "a", summary: "x", status: "running" }] }))).toContain("A coder is scouting")
+  expect(noTasksText(swarm([], { scouts: [{ avatar: "a", summary: "x", status: "done" }] }))).toBe("Scouting is done. Tell the chief a goal and it will plan the tasks.")
 })
 
 test("the list is every task, then pause or resume everything, drop the goal, and land onto the target", () => {
   const items = listItems(swarm([task("t1", "coding"), task("t2", "queued")]), "feat/login")
   expect(items.map((i) => (i.kind === "task" ? i.task.id : i.label))).toEqual(["t1", "t2", "Pause everything", "Drop the goal", "Land onto feat/login"])
-  expect(listItems(swarm([], { goal_held: true }), "").map((i) => (i.kind === "goal" ? [i.action, i.label] : "task"))).toEqual([["resume", "Resume everything"], ["drop", "Drop the goal"], ["land", "Land (no goal yet)"]])
+  expect(listItems(swarm([], { goal_held: true }), "").map((i) => (i.kind === "goal" ? [i.action, i.label] : "task"))).toEqual([["resume", "Resume everything"], ["drop", "Drop the goal"], ["land", "Land the work"]])
   expect(listItems(undefined, "main").filter((i) => i.kind === "task")).toHaveLength(0)
-  // No goal: nothing to pause or drop.
-  expect(listItems(undefined, "").map((i) => (i.kind === "goal" ? i.label : "task"))).toEqual(["Land (no goal yet)"])
+  // No goal: nothing to pause, drop or land.
+  expect(listItems(undefined, "")).toEqual([])
+})
+
+test("the Land row is hidden when the daemon says nothing is landable", () => {
+  const labels = (landable: boolean | undefined) => listItems(swarm([task("t1", "integrated")], { landable }), "feat/login").map((i) => (i.kind === "task" ? i.task.id : i.label))
+  expect(labels(true)).toContain("Land onto feat/login")
+  expect(labels(false)).toEqual(["t1", "Pause everything", "Drop the goal"])
+  // An older daemon does not say: the row stays.
+  expect(labels(undefined)).toContain("Land onto feat/login")
 })
 
 test("the menu is filtered by the task's state", () => {
@@ -157,15 +241,15 @@ test("a page is a clamped window of a read", () => {
 test("repo_column_only_with_several_repos", () => {
   const t = task("t2", "coding", "coder-alice", { title: "token refresh", repo: "rpx/kantara-player" })
   const one = swarm([t])
-  const two = swarm([t], { repos: [{ repo: "app", short: "app", branch: "", head: "", queue: 0, test_command: "" }, { repo: "rpx/kantara-player", short: "kantara-player", branch: "", head: "", queue: 0, test_command: "" }] })
+  const several = two()
   expect(repoColumn(t, one)).toBeUndefined()
   expect(repoColumn(t, undefined)).toBeUndefined()
-  const col = repoColumn(t, two)
-  expect(col).toBe("…tara-player")
+  const col = repoColumn(t, several)
+  expect(col).toBe("kantara-player")
   const plain = taskLine(t, 100).text
   const withRepo = taskLine(t, 100, col).text
-  expect(plain).not.toContain("tara-player")
-  expect(withRepo).toContain("t2  …tara-player token refresh")
-  // Single repo: the row is byte for byte today's.
+  expect(plain).not.toContain("player")
+  expect(withRepo).toMatch(/t2 +kantara-player token refresh/)
+  // Single repo: the same task with or without the dot repo reads the same.
   expect(taskLine(task("t2", "coding", "coder-alice", { title: "token refresh" }), 100).text).toBe(taskLine(task("t2", "coding", "coder-alice", { title: "token refresh", repo: "." }), 100).text)
 })

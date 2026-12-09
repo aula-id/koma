@@ -36,6 +36,7 @@ import { nextStreamPaint, STREAM_PAINT_MS, type StreamPaint } from "./stream-pai
 import { BORDER_LEFT, BORDER_TOP, scrollbars, type Theme } from "./theme.ts"
 
 import { Toast, type LocalNotice } from "./toast.tsx"
+import { isTipsCommand, tipsNotice, toggleTips, useTips } from "./tips-setting.ts"
 import { memlogEnabled, registerMemorySource } from "./memlog.ts"
 import { CALM, fullSweep, IDLE_COLLECT_MS, ramTone, useCleaning, useIdleCollect, useLiveSweep, usePressureValve, useScrollSweep, type Pressure } from "./pressure.ts"
 import { memoryFootprint } from "./footprint.ts"
@@ -2599,6 +2600,7 @@ function Composer({
   const lastSnapInput = useRef(snap.global.input)
   // A queued follow-up armed for removal by Delete, waiting for Enter.
   const armedSteer = useRef<number | null>(null)
+  const tips = useTips()
   const [notice, setNotice] = useState<string | null>(null)
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const showNotice = useCallback((text: string | null, ms = 0) => {
@@ -2846,6 +2848,13 @@ function Composer({
   const submitRef = useRef<() => void>(noop)
   submitRef.current = () => {
     if (!focused) return
+    // `/tips` is the terminal's own: it flips the tips line and sends nothing to the daemon.
+    if (isTipsCommand(area.current?.plainText ?? "")) {
+      showNotice(tipsNotice(toggleTips()), 2500)
+      area.current?.setText("")
+      scheduleRef.current()
+      return
+    }
     if (paletteOpen && dismissed === token) {
       // Enter must not run a row the user cannot see: it brings the popup back, like Tab.
       setDismissed(null)
@@ -3199,7 +3208,7 @@ function Composer({
         {latest ? <box height={1} flexGrow={1} minWidth={0} /> : null}
         {header.model ? <text height={1} flexShrink={0} wrapMode="none" fg={theme.dim}>{header.model}</text> : null}
       </box>
-      {paletteVisible && !interaction ? <PaletteHint theme={theme} width={width} files={!commandSuggestions(snap.global.command_palette, snap.global.palette_sel).rows.length} /> : <Tips theme={theme} width={width} />}
+      {paletteVisible && !interaction ? <PaletteHint theme={theme} width={width} files={!commandSuggestions(snap.global.command_palette, snap.global.palette_sel).rows.length} /> : tips ? <Tips theme={theme} width={width} /> : null}
       <box flexDirection="column" flexShrink={0}>{interaction ?? (paletteVisible ? <Palette snap={snap} theme={theme} onPick={onPick} /> : null)}<FolderGuide draft={draft} cwd={session.cwd} theme={theme} /></box>
       <box height={boxHeight} flexShrink={0}>
       {/* The accent marks the box that owns the keys. An open interaction (rewind, approval, a menu)

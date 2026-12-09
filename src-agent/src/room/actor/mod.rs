@@ -377,7 +377,11 @@ impl RoomActor {
                     crate::room::oracle::save(&self.shelf, &claim_key, revision, &report);
                 }
                 ActorMsg::LaneEvent { avatar, kind, event } => self.on_lane_event(&avatar, kind, event),
-                ActorMsg::Effects(effects) => self.apply_effects(effects),
+                ActorMsg::Effects(effects) => {
+                    self.apply_effects(effects);
+                    // A tool call (a plan, a delegation, a result) moved the swarm: the terminal sees it now.
+                    self.emit_status();
+                }
                 ActorMsg::Flag(item) => {
                     self.inbox.push(item);
                     self.maybe_start_chief();
@@ -936,6 +940,7 @@ impl RoomActor {
             }
             // A work lane that ended frees its slot for the next in line.
             self.admit();
+            self.emit_status();
         }
         if kind == LaneKind::Chat {
             self.lanes.remove(&slot);

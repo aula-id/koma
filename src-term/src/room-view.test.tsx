@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, test, beforeEach, afterEach } from "bun:test"
 import { testRender } from "@opentui/react/test-utils"
 import { act } from "react"
 import { RoomView, authorInk } from "./room.tsx"
@@ -189,6 +189,12 @@ test("a failed tool result shows the failure mark instead of the check", async (
 })
 
 import { useState } from "react"
+import { withTips } from "./tips-test-helper.ts"
+
+// These tests look at the tips line, which is off unless /tips turned it on.
+let restoreTips = () => {}
+beforeEach(() => { restoreTips = withTips(true) })
+afterEach(() => restoreTips())
 
 function Live({ sent, start = "" }: { sent: string[]; start?: string }) {
   const [draft, setDraft] = useState(start)

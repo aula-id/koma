@@ -1,7 +1,7 @@
 [[tool]]
 name = "group_delegate"
 handler = "group_delegate"
-description = "Hand a read-only investigation to a coder by avatar id: look around, explain, scan, scout before planning. One assignment per coder per batch; reuse goal_key for later rounds. Code changes for the team are not delegated here: write them into the plan with put_plan once a goal is confirmed. With no goal, make small changes yourself."
+description = "Send coders on read-only scouting by avatar id: look around, map, explain, scan, scout before planning. It needs no goal, so use it any time you want to explore. One assignment per coder per batch; reuse goal_key for later rounds. Code changes for the team are not delegated here: write them into the plan with put_plan once a goal is confirmed. With no goal, make small changes yourself."
 [tool.schema]
 type = "object"
 required = ["goal_key", "goal", "dispatch_key", "assignments"]
@@ -59,7 +59,7 @@ avatar = { type = "string", description = "The coder to stop, such as coder" }
 [[tool]]
 name = "propose_goal"
 handler = "propose_goal"
-description = "Propose a goal from what the user told you: which repos and ONE branch name used in every repo (an existing branch, or a new one from each repo's current branch). It writes nothing: the user sees the goal on screen and answers y or n, and you see their answer as your next input. If an older goal exists, their y also cleans it up (worktrees, ultra branches, tasks, shelf). Until they say yes, put_plan and the coders are not available."
+description = "Propose a goal from what the user told you: which repos and ONE branch name used in every repo (an existing branch, or a new one from each repo's current branch). It writes nothing: the user sees the goal on screen and answers y or n, and you see their answer as your next input. If an older goal exists, their y also cleans it up (worktrees, ultra branches, tasks, shelf). Until they say yes, put_plan is not available and the coders cannot change code. Never propose a goal just to explore: scouting needs no goal."
 [tool.schema]
 type = "object"
 required = ["repos", "branch", "reason"]

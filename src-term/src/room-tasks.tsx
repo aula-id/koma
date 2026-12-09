@@ -2,12 +2,12 @@ import { useMemo, useState, type ReactNode } from "react"
 import { useTerminalDimensions } from "@opentui/react"
 import { useKeyboard } from "./room-inert.ts"
 import type { Theme } from "./theme.ts"
-import type { LaneInfo, LandDryRun, SpendInfo, SwarmStatus, SwarmTask, TaskAction, TaskDiff, TaskWhy } from "./room-link.ts"
+import type { LaneInfo, LandDryRun, LineupMember, SpendInfo, SwarmStatus, SwarmTask, TaskAction, TaskDiff, TaskWhy } from "./room-link.ts"
 import { clip, type Tone } from "./room-status.ts"
 import { LandOverlay } from "./room-swarm.tsx"
 import { ConfirmOverlay, PanelOverlay } from "./room-overlay.tsx"
 import type { OverlayLine, OverlaySpec } from "./room-overlay.ts"
-import { diffLines, dropConfirm, dropGoalConfirm, goalLine, listItems, pageOf, repoColumn, retryConfirm, taskLine, taskMenu, whyLines, type Confirm, type ListItem, type ReadRow, type TaskPick } from "./room-tasks.ts"
+import { diffLines, dropConfirm, dropGoalConfirm, goalLine, listItems, noTasksText, pageOf, repoColumn, retryConfirm, scoutLines, taskCols, taskHeader, taskLine, taskMenu, taskRow, whyLines, type Confirm, type ListItem, type ReadRow, type TaskPick } from "./room-tasks.ts"
 
 /**
  * `/tasks` (ultracode): a full-screen dashboard like `/status`. The list, then a task's menu, then
@@ -71,25 +71,36 @@ function useCursor(count: number, onPick: (at: number) => void, onBack: () => vo
   return [clamped, setAt]
 }
 
-function ListStage({ swarm, spend, target, result, theme, cursor, onPick, onBack }: { cursor: [number, (at: number) => void]; swarm?: SwarmStatus; spend?: SpendInfo | null; target: string; result: TaskAction | null; theme: Theme; onPick: (item: ListItem) => void; onBack: () => void }) {
+function ListStage({ swarm, spend, target, result, theme, cursor, lineup, onPick, onBack }: { cursor: [number, (at: number) => void]; lineup?: LineupMember[]; swarm?: SwarmStatus; spend?: SpendInfo | null; target: string; result: TaskAction | null; theme: Theme; onPick: (item: ListItem) => void; onBack: () => void }) {
   const { width, height } = useTerminalDimensions()
   const items = useMemo(() => listItems(swarm, target), [swarm, target])
   const [at] = useCursor(items.length, (i) => items[i] && onPick(items[i]!), onBack, cursor)
   const tasks = items.filter((i) => i.kind === "task").length
-  // The cursor's window: what fits between the goal line and the status line.
-  const room = Math.max(4, height - 9)
-  const first = Math.max(0, Math.min(at - Math.floor(room / 2), items.length - room))
   const inner = Math.max(20, width - 6)
+  const scouts = useMemo(() => scoutLines(swarm, lineup, inner), [swarm, lineup, inner])
+  // One set of columns for the whole list, so every row lines up.
+  const cols = useMemo(() => taskCols((swarm?.tasks ?? []).map((task) => ({ task, repo: repoColumn(task, swarm) })), (swarm?.repos?.length ?? 0) > 1, inner - 2), [swarm, inner])
+  // The cursor's window: what fits between the goal line and the status line, less the scouting section and the table's heading.
+  const above = scouts ? scouts.rows.length + 2 : 0
+  const room = Math.max(4, height - 9 - above - (tasks ? 1 : 0))
+  const first = Math.max(0, Math.min(at - Math.floor(room / 2), items.length - room))
   return (
     <Frame title="tasks" theme={theme} hint="↑↓ choose · Enter open · Esc back">
       <text fg={theme.accent} wrapMode="none">{clip(goalLine(swarm, spend), inner)}</text>
       <text> </text>
-      {!swarm || tasks === 0 ? <text fg={theme.dim} wrapMode="none">No tasks yet. Tell the chief a goal and it will plan them.</text> : null}
+      {scouts ? (
+        <box flexDirection="column" flexShrink={0}>
+          <text fg={theme.dim} wrapMode="none">{scouts.title}</text>
+          {scouts.rows.map((row, i) => <text key={i} fg={inkOf(theme, row.tone)} wrapMode="none">{clip(row.text, inner)}</text>)}
+          <text> </text>
+        </box>
+      ) : null}
+      {!swarm || tasks === 0 ? <text fg={theme.dim} wrapMode="none">{clip(noTasksText(swarm), inner)}</text> : <text fg={theme.dim} wrapMode="none">{`  ${taskHeader(cols)}`}</text>}
       {items.slice(first, first + room).map((item, n) => {
         const i = first + n
         const mark = i === at ? "▸ " : "  "
         if (item.kind === "task") {
-          const row = taskLine(item.task, inner - 2, repoColumn(item.task, swarm))
+          const row = taskRow(item.task, cols, repoColumn(item.task, swarm))
           return <text key={item.task.id} fg={i === at ? theme.accent : inkOf(theme, row.tone === "dim" ? "fg" : row.tone)} wrapMode="none">{`${mark}${row.text}`}</text>
         }
         return (
@@ -185,8 +196,8 @@ function ConfirmStage({ confirm, theme, onAnswer }: { confirm: Confirm; theme: T
 }
 
 /** The dashboard. `lanes` tells which owners failed (a retry is offered for them), `target` is the goal branch that names the land row. */
-export function TasksView({ theme, swarm, spend, lanes, target, data, io, onBack }: {
-  theme: Theme; swarm?: SwarmStatus; spend?: SpendInfo | null; lanes: LaneInfo[]; target: string; data: TasksData; io: TasksIo; onBack: () => void
+export function TasksView({ theme, swarm, spend, lanes, lineup, target, data, io, onBack }: {
+  theme: Theme; lineup?: LineupMember[]; swarm?: SwarmStatus; spend?: SpendInfo | null; lanes: LaneInfo[]; target: string; data: TasksData; io: TasksIo; onBack: () => void
 }) {
   const [stage, setStage] = useState<Stage>({ k: "list" })
   // The list keeps its place while a menu, a read or a confirm is open over it.
@@ -203,7 +214,7 @@ export function TasksView({ theme, swarm, spend, lanes, target, data, io, onBack
   if (stage.k === "list") {
     return (
       <ListStage
-        swarm={swarm} spend={spend} target={target} result={data.result} theme={theme} cursor={cursor} onBack={close}
+        swarm={swarm} spend={spend} target={target} result={data.result} theme={theme} cursor={cursor} lineup={lineup} onBack={close}
         onPick={(item) => {
           if (item.kind === "task") return setStage({ k: "menu", id: item.task.id })
           if (item.action === "hold") { io.onHoldGoal(); return }

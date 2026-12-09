@@ -73,6 +73,51 @@ export function phaseRows(swarm: SwarmStatus | undefined): { label: string; valu
 
 export type GoalRow = { text: string; tone: Tone | "fg" }
 
+/** How many scouting runs are going right now. */
+export const scoutingNow = (swarm: SwarmStatus | undefined): number => (swarm?.scouts ?? []).filter((s) => s.status === "running").length
+
+/**
+ * What is happening, as counted words: `3 coding`, `1 in review`, `2 scouting`. Empty when nothing is
+ * in flight. This is the 'running' line under the composer.
+ */
+export function activityParts(swarm: SwarmStatus | undefined): string[] {
+  const c = swarm?.counts
+  const out: string[] = []
+  if (c?.coding) out.push(`${c.coding} coding`)
+  if (c?.review) out.push(`${c.review} in review`)
+  if (c?.test) out.push(`${c.test} testing`)
+  if (c?.merge) out.push(`${c.merge} merging`)
+  const scouting = scoutingNow(swarm)
+  if (scouting) out.push(`${scouting} scouting`)
+  return out
+}
+
+/**
+ * The goal box's first rows: what is in flight per phase (`coding 3 · review 1 · integrated 2/7`),
+ * packed into rows of at most `inner` characters, with `scouting N` on top while scouts run.
+ */
+export function countRows(swarm: SwarmStatus | undefined, inner: number): GoalRow[] {
+  if (!swarm) return []
+  const c = swarm.counts
+  const rows: GoalRow[] = []
+  const scouting = scoutingNow(swarm)
+  if (scouting) rows.push({ text: `scouting ${scouting}`, tone: "info" })
+  const parts: string[] = []
+  if (c.queued) parts.push(`queued ${c.queued}`)
+  if (c.coding) parts.push(`coding ${c.coding}`)
+  if (c.review) parts.push(`review ${c.review}`)
+  if (c.test) parts.push(`test ${c.test}`)
+  if (c.merge) parts.push(`merge ${c.merge}`)
+  if (c.total) parts.push(`integrated ${c.integrated}/${c.total - c.dropped}`)
+  let row = ""
+  for (const part of parts) {
+    const next = row ? `${row} · ${part}` : part
+    if (row && [...next].length > inner) { rows.push({ text: row, tone: "fg" }); row = part } else row = next
+  }
+  if (row) rows.push({ text: row, tone: "fg" })
+  return rows
+}
+
 const ORDER = ["coding", "rework", "review", "review_passed", "testing", "conflict", "merging", "merge_ready"]
 const flight = (phase: string) => ORDER.indexOf(phase)
 const who = (owner: string) => owner.replace(/^code(?:r)?-/, "") || "—"
@@ -81,9 +126,11 @@ const who = (owner: string) => owner.replace(/^code(?:r)?-/, "") || "—"
  * Everything the goal box scrolls: the phases, a blank row, then the merge queue (ready tasks first,
  * then what is in flight, then what waits, then what merged). At most one row per task of the window.
  */
-export function goalRows(swarm: SwarmStatus | undefined): GoalRow[] {
+export function goalRows(swarm: SwarmStatus | undefined, inner = 21): GoalRow[] {
   const pad = (a: string, b: string) => `${a.padEnd(10)}${b}`
-  const rows: GoalRow[] = phaseRows(swarm).map((p) => ({ text: pad(p.label, p.value), tone: p.tone === "fg" ? "fg" : p.tone }))
+  const counts = countRows(swarm, inner)
+  const rows: GoalRow[] = counts.length ? [...counts, { text: "", tone: "dim" }] : []
+  rows.push(...phaseRows(swarm).map((p): GoalRow => ({ text: pad(p.label, p.value), tone: p.tone === "fg" ? "fg" : p.tone })))
   if (!swarm) return rows
   rows.push({ text: "", tone: "dim" }, { text: swarm.queue_total ? `merge queue · ${swarm.queue_total} ready` : "merge queue", tone: "dim" })
   const queued = new Set(swarm.merge_queue.map((q) => q.task))

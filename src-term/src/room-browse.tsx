@@ -7,6 +7,9 @@ import { Action, Panel } from "./modes/bits.tsx"
 import { MarkdownBody } from "./chat.tsx"
 import type { Goal, GoalNode, Report } from "./room-link.ts"
 import { describe, fields, goalRows, press, reportRows, shelfRows, windowOf, type TreeRow } from "./room-tree.ts"
+import { Confirm } from "./ultra-pick.tsx"
+import { deleteCopy, isDeletable, matchShelf } from "./room-notes.ts"
+import type { NoteRow } from "./room-link.ts"
 import { boxAt, drawGraph, layoutGraph, pan, readingOrder, reveal, windowLines, type Tone } from "./room-graph.ts"
 
 export type BrowseView = "shelf" | "trajectory" | "report"
@@ -33,7 +36,13 @@ const isKey = (text: string) => PREFIXES.some((p) => text.startsWith(p)) && !/\s
  * The browse screens: a folder tree you can open and close, and a detail screen for what you
  * pick. Keys: arrows move, Right or Enter opens, Left closes or climbs, Esc goes back.
  */
-export function BrowseScreen({ view, theme, syntaxStyle, data, item, onOpenItem, onRefresh, onBack }: {
+export function BrowseScreen({ view, theme, syntaxStyle, data, item, onOpenItem, onRefresh, onBack, head = "secure room", notes = null, onDelete }: {
+  /** The words after `Koma | `: `secure room`, or `ultra · casual` in an ultra room. */
+  head?: string
+  /** The team's notes (`kb/`), only to search their words and to name one in the delete card. */
+  notes?: NoteRow[] | null
+  /** Delete one `kb/` note. Without it Ctrl+X does nothing. */
+  onDelete?: (key: string) => void
   view: BrowseView
   theme: Theme
   syntaxStyle: SyntaxStyle
@@ -49,6 +58,10 @@ export function BrowseScreen({ view, theme, syntaxStyle, data, item, onOpenItem,
   const [start, setStart] = useState(0)
   const [trail, setTrail] = useState<Detail[]>([])
   const [pick, setPick] = useState(0)
+  // The shelf: type to search; Ctrl+X on a `kb/` note asks before it deletes.
+  const [query, setQuery] = useState("")
+  const [asking, setAsking] = useState<{ key: string; back: "list" | "detail" } | null>(null)
+  const [aside, setAside] = useState("")
   const detail = trail.at(-1) ?? null
   // Items already opened, so going back to one does not wait for a fetch that never comes. Bounded by the trail's reach.
   const opened = useRef(new Map<string, OpenItem>())
@@ -80,16 +93,21 @@ export function BrowseScreen({ view, theme, syntaxStyle, data, item, onOpenItem,
 
   const rows = useMemo<TreeRow[]>(() => {
     if (!data) return []
-    return view === "shelf" ? shelfRows(data.shelf, collapsed) : view === "trajectory" ? goalRows(data.goals, collapsed) : reportRows(data.reports)
-  }, [data, view, collapsed])
+    return view === "shelf" ? (query.trim() ? shelfRows(matchShelf(data.shelf, notes ?? [], query), new Set()) : shelfRows(data.shelf, collapsed)) : view === "trajectory" ? goalRows(data.goals, collapsed) : reportRows(data.reports)
+  }, [data, view, collapsed, query, notes])
 
   // The room already pads this screen by two columns on each side; the rest is our own chrome.
   const inner = Math.max(20, width - 4)
-  const listHeight = Math.max(3, height - 7)
+  const listHeight = Math.max(3, height - 7 - (view === "shelf" ? 4 : 0))
   const viewSize = { width: Math.max(10, inner - 4), height: listHeight }
   const shown = windowOf(rows, selected, start, listHeight)
   useEffect(() => { if (shown.from !== start) setStart(shown.from) }, [shown.from])
-  useEffect(() => { if (!selected && rows[0]) setSelected(rows[0].id) }, [rows, selected])
+  // A search can drop the selected row: the first note that is left takes the highlight (a folder only when no note is).
+  useEffect(() => {
+    if (!rows[0]) return
+    if (!selected) setSelected(rows[0].id)
+    else if (query.trim() && !rows.some((r) => r.id === selected && r.ref)) setSelected((rows.find((r) => r.ref) ?? rows[0]).id)
+  }, [rows, selected, query])
 
   const open = (row: TreeRow) => {
     if (!row.ref) return
@@ -136,7 +154,9 @@ export function BrowseScreen({ view, theme, syntaxStyle, data, item, onOpenItem,
   useKeyboard((key) => {
     if (key.eventType === "release") return
     const name = key.name
+    if (asking) return
     if (detail) {
+      if (detail.type === "item" && onDelete && isDeletable(detail.key) && (name === "d" || name === "delete")) { setAsking({ key: detail.key, back: "detail" }); return }
       if (name === "escape" || name === "left" || name === "backspace" || name === "q") { back(); return }
       const box = bodyRef.current
       const page = Math.max(1, (box?.viewport.height ?? 10) - 1)
@@ -151,6 +171,22 @@ export function BrowseScreen({ view, theme, syntaxStyle, data, item, onOpenItem,
       return
     }
     if (graphOn && name === "escape") { setMode("tree"); return }
+    if (view === "shelf") {
+      // The search box owns the letters: only these keys move, open or leave.
+      if (name === "escape") { if (query) setQuery(""); else onBack(); return }
+      if (key.ctrl && name === "x") {
+        const row = rows.find((r) => r.id === selected)
+        if (row?.ref?.type === "item" && onDelete && isDeletable(row.ref.key)) setAsking({ key: row.ref.key, back: "list" })
+        else if (row) setAside("Only notes under kb/ can be deleted.")
+        return
+      }
+      if (key.ctrl || key.meta) return
+      if (name === "pageup") { jump(-Math.max(1, listHeight - 1)); return }
+      if (name === "pagedown") { jump(Math.max(1, listHeight - 1)); return }
+      if (name === "up" || name === "down" || name === "return" || name === "enter") { setAside(""); step(name); return }
+      if (!query && (name === "left" || name === "right")) step(name)
+      return
+    }
     if (name === "escape" || name === "q") { onBack(); return }
     if (view === "trajectory" && name === "g" && !graphOn && data && data.goals.length) {
       // Start the graph at the goal and node the tree had selected.
@@ -223,8 +259,25 @@ export function BrowseScreen({ view, theme, syntaxStyle, data, item, onOpenItem,
     jump(dir * 3)
   }
 
+  if (asking) {
+    const row = notes?.find((n) => n.key === asking.key) ?? data?.shelf.find((r) => r.key === asking.key)
+    const copy = deleteCopy({ kind: row?.kind || "note", title: row?.title || asking.key })
+    return (
+      <Confirm
+        theme={theme} title={copy.title} lines={copy.lines} no={copy.no} yes={copy.yes} hint="Enter = No · y = Yes · Esc = No"
+        onAnswer={(yes) => {
+          setAsking(null)
+          if (!yes) return
+          onDelete?.(asking.key)
+          if (asking.back === "detail") setTrail((t) => t.slice(0, -1))
+          onRefresh()
+        }}
+      />
+    )
+  }
+
   const backLabel = detail ? "Back (esc)" : "Close (esc)"
-  const lead = `Koma | secure room · ${TITLES[view]}`
+  const lead = `Koma | ${head} · ${TITLES[view]}`
   // The crumb gives way first: it is clipped with an ellipsis so the Back action never wraps or leaves the row.
   const crumbRoom = inner - lead.length - (backLabel.length + 2) - 3
   const trailText = detail && crumbRoom >= 6 ? ` · ${clip(crumb(detail), crumbRoom)}` : ""
@@ -234,18 +287,36 @@ export function BrowseScreen({ view, theme, syntaxStyle, data, item, onOpenItem,
         <text wrapMode="none">
           <span fg={theme.fg}>Koma</span>
           <span fg={theme.dim}> | </span>
-          <span fg={theme.accent}>{`secure room · ${TITLES[view]}`}</span>
+          <span fg={theme.accent}>{`${head} · ${TITLES[view]}`}</span>
           {trailText ? <span fg={theme.dim}>{trailText}</span> : null}
         </text>
       </box>
       <Action label={backLabel} theme={theme} plain onPress={() => detail ? back() : onBack()} />
     </box>
   )
-  const hint = fitHints(hintSegments(detail !== null, links.length > 0, graphOn, view), inner - 1)
+  const hint = aside || fitHints(hintSegments(detail !== null, links.length > 0, graphOn, view, onDelete !== undefined, detail?.type === "item" && isDeletable(detail.key)), inner - 1)
 
   return (
     <box flexDirection="column" flexGrow={1} backgroundColor={theme.bg} paddingTop={1} paddingBottom={1} onMouseScroll={wheel}>
       {header}
+      {view === "shelf" && !detail ? (
+        <box flexDirection="column" flexShrink={0} paddingTop={1}>
+          <box height={3} flexShrink={0} border borderStyle="rounded" borderColor={theme.accent} title=" Search " titleColor={theme.accent}>
+            <input
+              value={query}
+              focused
+              placeholder="Words from a key, title or note"
+              placeholderColor={theme.dim}
+              textColor={theme.fg}
+              focusedTextColor={theme.fg}
+              backgroundColor={theme.bg}
+              focusedBackgroundColor={theme.bg}
+              cursorColor={theme.accent}
+              onInput={(value: string) => { setQuery(value); setAside("") }}
+            />
+          </box>
+        </box>
+      ) : null}
       <box flexDirection="column" flexGrow={1} flexBasis={0} minHeight={0} paddingTop={1}>
         {detail ? (
           <DetailView bodyRef={bodyRef} detail={detail} data={data} itemFor={itemFor} links={links} pick={pick} onPick={setPick} onFollow={follow} theme={theme} syntaxStyle={syntaxStyle} width={inner} height={height} />
@@ -330,12 +401,16 @@ function clip(text: string, room: number): string {
 }
 
 /** Footer segments, highest priority first. */
-export function hintSegments(detail: boolean, links: boolean, graph: boolean, view: BrowseView): string[] {
-  if (detail) return links
-    ? ["esc goes back", "enter follows", "↑↓ choose a link, then scroll", "pgup/pgdn/space/home/end scroll"]
-    : ["esc goes back", "↑↓ pgup/pgdn/space/home/end scroll"]
+export function hintSegments(detail: boolean, links: boolean, graph: boolean, view: BrowseView, deletes = false, deletable = false): string[] {
+  if (detail) {
+    const base = links
+      ? ["esc goes back", "enter follows", "↑↓ choose a link, then scroll", "pgup/pgdn/space/home/end scroll"]
+      : ["esc goes back", "↑↓ pgup/pgdn/space/home/end scroll"]
+    return deletes && deletable ? [base[0]!, "d deletes this note", ...base.slice(1)] : base
+  }
   if (graph) return ["esc tree", "t tree", "enter opens", "[ ] goal", "tab next node", "←→↑↓ wheel scroll", "shift+wheel across"]
   if (view === "trajectory") return ["esc closes", "g graph", "enter opens", "↑↓ pgup/pgdn wheel move", "space or ←→ folds", "click the arrow to fold, the line to open"]
+  if (view === "shelf") return ["esc clears or closes", "type to search", "enter opens", "↑↓ pgup/pgdn wheel move", ...(deletes ? ["ctrl+x deletes a kb/ note"] : []), "click folds or opens"]
   return ["esc closes", "enter opens", "↑↓ pgup/pgdn wheel move", "← closes", "click folds or opens"]
 }
 

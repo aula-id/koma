@@ -31,7 +31,8 @@ impl RoomActor {
     /// The status frame's swarm, with each task's spend filled in from the goal's book.
     pub(super) fn swarm_with_spend(&self) -> Option<Box<crate::room::ultra::swarm::SwarmStatus>> {
         let mut swarm = self.coordinator.swarm_status()?;
-        let book = self.coordinator.active_brief().map(|(goal, _, _)| match self.spend.get(&goal) {
+        // The goal that owns the tasks, even after it finished: a finished goal keeps its costs on screen.
+        let book = self.coordinator.spend_goal().map(|goal| match self.spend.get(&goal) {
             Some(book) => book.clone(),
             None => crate::room::ledger::load(&self.shelf, &goal),
         });

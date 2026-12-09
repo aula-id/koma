@@ -13,6 +13,8 @@ use super::{Shelf, ShelfError};
 
 /// Where notes live on the shelf.
 pub const PREFIX: &str = "kb/";
+/// Where a finished investigation's report lives. `shelf_find` and `shelf_get` read these too, labelled as reports.
+pub const REPORTS: &str = "results/";
 /// The kinds a note may have.
 pub const KINDS: &[&str] = &["pattern", "contract", "decision", "gotcha"];
 const MAX_TITLE: usize = 120;
@@ -147,6 +149,32 @@ fn all(conn: &Connection) -> Result<Vec<Note>, ShelfError> {
     Ok(out)
 }
 
+/// One stored report, as the finder and `shelf_get` show it.
+struct Report {
+    key: String,
+    revision: i64,
+    title: String,
+    body: String,
+}
+
+/// A report is a `results/` item: a record with a title and a body, or plain text (the key is its title then).
+fn report_of(key: &str, revision: i64, content: &str) -> Report {
+    let map = parse_object(content);
+    let field = |name: &str| map.as_ref().and_then(|m| m.get(name)).and_then(Value::as_str).map(str::to_string);
+    Report { key: key.to_string(), revision, title: field("title").unwrap_or_else(|| key.trim_start_matches(REPORTS).to_string()), body: field("body").unwrap_or_else(|| content.to_string()) }
+}
+
+fn reports(conn: &Connection) -> Result<Vec<(Report, i64)>, ShelfError> {
+    let mut stmt = conn.prepare("SELECT key, revision, updated, content FROM shelf_items WHERE substr(key, 1, 8) = ?1 ORDER BY key")?;
+    let rows = stmt.query_map(params![REPORTS], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?)))?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (key, revision, updated, content) = row?;
+        out.push((report_of(&key, revision, &content), updated));
+    }
+    Ok(out)
+}
+
 /// `shelf_find`: compact results by text and kind, best match first. No bodies.
 pub(super) fn find(conn: &Connection, args: &Args) -> Result<Value, ShelfError> {
     let query = text(args, "query", false, 200)?.unwrap_or_default().to_lowercase();
@@ -172,18 +200,40 @@ pub(super) fn find(conn: &Connection, args: &Args) -> Result<Value, ShelfError> 
         hits.push((score, note));
     }
     hits.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.updated.cmp(&a.1.updated)).then(a.1.key.cmp(&b.1.key)));
-    let total = hits.len();
-    let notes: Vec<Value> = hits
+    // Reports of finished investigations (`results/`) are searched too. They have no kind, so a kind filter leaves them out.
+    let mut found: Vec<(usize, i64, String, Value)> = hits
         .into_iter()
-        .take(limit)
-        .map(|(_, n)| json!({ "key": n.key, "kind": n.kind, "title": n.title, "author": n.author, "files": n.files, "snippet": clip(&n.body, SNIPPET) }))
+        .map(|(score, n)| (score, n.updated, n.key.clone(), json!({ "type": "note", "key": n.key, "kind": n.kind, "title": n.title, "author": n.author, "files": n.files, "snippet": clip(&n.body, SNIPPET) })))
         .collect();
+    if kind.is_none() {
+        for (r, updated) in reports(conn)? {
+            let title = r.title.to_lowercase();
+            let rest = format!("{} {}", r.body, r.key).to_lowercase();
+            if !terms.iter().all(|t| title.contains(t) || rest.contains(t)) {
+                continue;
+            }
+            let score = terms.iter().map(|t| if title.contains(t) { 3 } else { 1 }).sum();
+            found.push((score, updated, r.key.clone(), json!({ "type": "report", "key": r.key, "title": r.title, "snippet": clip(&r.body, SNIPPET) })));
+        }
+    }
+    found.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)));
+    let total = found.len();
+    let notes: Vec<Value> = found.into_iter().take(limit).map(|(_, _, _, v)| v).collect();
     Ok(json!({ "count": total, "notes": notes, "more": total > limit }))
 }
 
-/// `shelf_get`: one whole note.
+/// `shelf_get`: one whole note, or a whole report (`results/<key>`).
 pub(super) fn get(conn: &Connection, args: &Args) -> Result<Value, ShelfError> {
     let key = text_req(args, "key", 128)?;
+    if key.starts_with(REPORTS) {
+        return match get_row(conn, &key)? {
+            Some(row) => {
+                let r = report_of(&key, row.revision, &row.content);
+                Ok(json!({ "type": "report", "key": r.key, "revision": r.revision, "title": r.title, "body": r.body }))
+            }
+            None => fail("Report not found"),
+        };
+    }
     let note = get_row(conn, &key)?.filter(|_| key.starts_with(PREFIX)).and_then(|r| note_of(&key, r.revision, r.updated, &r.content));
     match note {
         Some(n) => Ok(json!({ "key": n.key, "revision": n.revision, "kind": n.kind, "title": n.title, "body": n.body, "files": n.files, "author": n.author })),

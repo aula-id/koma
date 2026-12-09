@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, test, beforeEach, afterEach } from "bun:test"
 import { act, useMemo } from "react"
 import { SyntaxStyle } from "@opentui/core"
 import { useRenderer } from "@opentui/react"
@@ -6,6 +6,12 @@ import { testRender } from "@opentui/react/test-utils"
 import { COMPOSER_TIPS, Chat, nextTipCount, Tips, TIP_PAUSE_MS, TIP_STEP_CHARS, TIP_STEP_MS, tipReveal } from "./chat.tsx"
 import { fold } from "./protocol.ts"
 import { themeFor } from "./theme.ts"
+import { withTips } from "./tips-test-helper.ts"
+
+// These tests look at the tips line, which is off unless /tips turned it on.
+let restoreTips = () => {}
+beforeEach(() => { restoreTips = withTips(true) })
+afterEach(() => restoreTips())
 
 test("composer tips start with help and reveal one step at a time", () => {
   expect(COMPOSER_TIPS[0]).toContain("/help")

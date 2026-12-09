@@ -26,7 +26,7 @@ export function SwarmBody({ transcript, table, swarm, lineup, spend, changes, ti
   const w = swarmWidths(width)
   const rows = useMemo(() => agentRows(table, lineup, swarm, true), [table, lineup, swarm])
   const limit = useMemo(() => limitLine(spend), [spend])
-  const goal = useMemo(() => goalRows(swarm), [swarm])
+  const goal = useMemo(() => goalRows(swarm, Math.max(8, w.goal - 3)), [swarm, w.goal])
   return (
     <box flexDirection="column" flexGrow={1} flexBasis={0} minHeight={0} overflow="hidden">
       {small ? <SmallNote theme={theme} /> : (

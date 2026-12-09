@@ -588,7 +588,7 @@ fn note_spec(name: &str) -> Option<ToolSpec> {
             } }),
         ),
         "shelf_find" => (
-            "Search the room's shared shelf notes by text and kind. Returns compact results (key, kind, title, author, short snippet); open one with shelf_get. Do this before writing a helper or an endpoint.",
+            "Search the room's shared shelf by text and kind: short notes (type note) and the reports of finished investigations (type report, keys results/...). Returns compact results (type, key, title, short snippet); open one with shelf_get. Do this before writing a helper or an endpoint, and before scouting something the team may already have mapped.",
             json!({ "type": "object", "additionalProperties": false, "properties": {
                 "query": { "type": "string", "description": "Words to look for in titles, bodies and file names" },
                 "kind": { "type": "string", "enum": kinds, "description": "Only this kind" },
@@ -596,8 +596,8 @@ fn note_spec(name: &str) -> Option<ToolSpec> {
             } }),
         ),
         "shelf_get" => (
-            "Read one shelf note in full by its key.",
-            json!({ "type": "object", "required": ["key"], "additionalProperties": false, "properties": { "key": { "type": "string", "description": "A note key from shelf_find" } } }),
+            "Read one shelf note or investigation report in full by its key (kb/... or results/...).",
+            json!({ "type": "object", "required": ["key"], "additionalProperties": false, "properties": { "key": { "type": "string", "description": "A key from shelf_find" } } }),
         ),
         _ => return None,
     };

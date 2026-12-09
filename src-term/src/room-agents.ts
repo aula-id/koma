@@ -209,6 +209,26 @@ export function coderWindow(count: number, slots: number, top: number): { start:
   return { start, shown, below: Math.max(0, count - start - shown), above: start }
 }
 
+/** Rows a coder takes in the box: its line, and a second one only when it has a task to show. */
+export const coderHeight = (row: AgentRow): number => (row.sub ? 2 : 1)
+
+/**
+ * The coders that fit in `room` rows, from the wheel's `top` (clamped so the last window is full).
+ * A coder with nothing to say is one row; no blank line is left under it.
+ */
+export function coderFit(coders: AgentRow[], room: number, top: number): { start: number; shown: number; below: number; above: number } {
+  const budget = Math.max(0, room)
+  // The first start from which everything after it fits: scrolling further down shows nothing new.
+  let last = coders.length
+  let used = 0
+  while (last > 0 && used + coderHeight(coders[last - 1]!) <= budget) { last--; used += coderHeight(coders[last]!) }
+  const start = Math.max(0, Math.min(top, last))
+  let shown = 0
+  used = 0
+  while (start + shown < coders.length && used + coderHeight(coders[start + shown]!) <= budget) { used += coderHeight(coders[start + shown]!); shown++ }
+  return { start, shown, below: Math.max(0, coders.length - start - shown), above: start }
+}
+
 // ---- the changes box ----
 
 export type ChangeRow = { coder: string; task: string; file: string; adds: number; dels: number; deleted: boolean; /** The holder task's repo (short name). Only with several repos. */ repo?: string }

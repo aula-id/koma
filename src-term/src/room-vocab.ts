@@ -86,7 +86,7 @@ const COMMAND_COPY: Record<string, { detail: string; screen: boolean }> = {
   minion: { detail: "add, edit or delete your own minions", screen: true },
   clear: { detail: CLEAR_DETAIL, screen: false },
   status: { detail: "the checklist and every lane at a glance", screen: true },
-  shelf: { detail: "team notes: search, open, delete", screen: true },
+  shelf: { detail: "the shelf: team notes, reports and findings; search, open, delete a note", screen: true },
   budget: { detail: "spend limits per lane and for all of /ultra; /budget +5 raises the current limit", screen: false },
   target: { detail: "shortcut to set a goal: the repos and the branch (or just tell the chief)", screen: true },
   checklist: { detail: "what is set for this room: goal, repos, test command", screen: true },

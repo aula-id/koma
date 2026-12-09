@@ -208,6 +208,15 @@ pub fn assignments_of(conn: &Connection, work_id: &str) -> R<Vec<Assignment>> {
     db(rows.collect())
 }
 
+/// The newest `limit` investigation assignments over every goal, newest first.
+pub fn recent_investigations(conn: &Connection, limit: usize) -> R<Vec<Assignment>> {
+    let mut stmt = db(conn.prepare(&format!(
+        "SELECT {ASSIGNMENT_COLS} FROM assignments WHERE kind = 'investigation' AND status != 'superseded' ORDER BY seq DESC LIMIT ?1"
+    )))?;
+    let rows = db(stmt.query_map(params![limit as i64], assignment_from))?;
+    db(rows.collect())
+}
+
 fn work_with_assignments(
     conn: &Connection,
     row: Option<(String, String, String, String, Option<String>)>,

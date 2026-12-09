@@ -6,6 +6,7 @@ import type { Attachment } from "./protocol.ts"
 import type { Theme } from "./theme.ts"
 import { clip } from "./room-status.ts"
 import { setCaretChar } from "./caret.ts"
+import { useTips } from "./tips-setting.ts"
 
 /** Width of `Koma | ` before the room's label. The whole label is this plus the label's own width (18 for `secure room`). */
 const HEAD_PREFIX = 7
@@ -54,6 +55,7 @@ export function RoomComposer({
   head = "secure room",
   title = " secure ",
   tips = ROOM_TIPS,
+  forceTips = false,
 }: {
   theme: Theme
   draft: string
@@ -77,9 +79,14 @@ export function RoomComposer({
   head?: string
   title?: string
   tips?: string[]
+  /** Show the tips line whatever `/tips` says: the shipping security room has no `/tips`. */
+  forceTips?: boolean
 }) {
   const { height, width } = useTerminalDimensions()
   const renderer = useRenderer()
+  // Off by default: with no tips and no message, the row is not there at all.
+  const tipsSetting = useTips()
+  const showTips = forceTips || tipsSetting
   const area = useRef<TextareaRenderable | null>(null)
   const [lines, setLines] = useState(Math.max(1, draft.split("\n").length))
   const [wrapped, setWrapped] = useState(1)
@@ -155,7 +162,7 @@ export function RoomComposer({
           <text fg={status.color} wrapMode="none">{headRoom > 0 ? clip(status.text, headRoom) : ""}</text>
         </box>
       </box>
-      {hint ? <box height={1} flexShrink={0} paddingLeft={1} paddingRight={1}><text fg={hint.color} wrapMode="none">{clip(hint.text, Math.max(1, width - 6))}</text></box> : <Tips theme={theme} width={width} tips={tips} />}
+      {hint ? <box height={1} flexShrink={0} paddingLeft={1} paddingRight={1}><text fg={hint.color} wrapMode="none">{clip(hint.text, Math.max(1, width - 6))}</text></box> : showTips ? <Tips theme={theme} width={width} tips={tips} /> : null}
       {chips.length ? <box flexShrink={0} paddingLeft={1} paddingRight={1}><AttachmentPile attachments={chips} theme={theme} /></box> : null}
       <box flexDirection="column" flexShrink={0}>{popup}</box>
       <box height={boxHeight} flexShrink={0}>

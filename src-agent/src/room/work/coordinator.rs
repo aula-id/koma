@@ -696,6 +696,22 @@ impl Coordinator {
         self.store.with_tx(crate::room::ultra::land::summary).ok().flatten()
     }
 
+    /// The key of the goal whose spend the swarm's tasks show: the goal that owns the first task (it may
+    /// have finished), else the active one.
+    pub fn spend_goal(&self) -> Option<String> {
+        self.store
+            .with_tx(|conn| {
+                if let Some(t) = crate::room::ultra::store::all_tasks(conn)?.first() {
+                    if let Some(w) = store::work_by_id(conn, &t.work_id)? {
+                        return Ok(Some(w.key));
+                    }
+                }
+                Ok(store::active_work(conn)?.map(|w| w.key))
+            })
+            .ok()
+            .flatten()
+    }
+
     /// The swarm picture for the status frame. `None` in a room with no daemon git.
     pub fn swarm_status(&self) -> Option<Box<crate::room::ultra::swarm::SwarmStatus>> {
         self.room_git.as_ref()?;
@@ -1139,6 +1155,14 @@ impl Coordinator {
                 work_id: work.id.clone(),
                 audience: Audience::Team,
             });
+            // Scouting is seen as it happens (ultracode): who looks around, and what they were asked.
+            if item.kind == AssignmentKind::Investigation && self.policy.id() == "ultracode" {
+                effects.push(Effect::note(
+                    &work.id,
+                    format!("scout-start:{}", assignment.id),
+                    format!("{display} is scouting: {}", crate::room::ultra::swarm::summary_of(&item.prompt)),
+                ));
+            }
             effects.push(Effect::StartLane { assignment: assignment.clone(), goal: work.prompt.clone() });
             created.push(assignment);
         }
@@ -1232,16 +1256,18 @@ impl Coordinator {
 
         self.complete_fails.lock().unwrap_or_else(|e| e.into_inner()).remove(&own.id);
         store::submit_assignment(conn, &own.id, &input.result, input.outcome, &input.references)?;
-        Ok((
-            json!({ "ok": true, "note": "Result recorded; completion waits for this run to end. End your turn." }),
-            vec![Effect::Visible {
-                author: avatar.clone(),
-                text: input.result,
-                nonce: format!("group-result:{}", own.id),
-                work_id: own.work_id.clone(),
-                audience: Audience::Team,
-            }],
-        ))
+        let mut effects = vec![Effect::Visible {
+            author: avatar.clone(),
+            text: input.result,
+            nonce: format!("group-result:{}", own.id),
+            work_id: own.work_id.clone(),
+            audience: Audience::Team,
+        }];
+        if own.kind == AssignmentKind::Investigation && self.policy.id() == "ultracode" {
+            let who = self.registry.current().display_of(avatar).to_string();
+            effects.push(Effect::note(&own.work_id, format!("scout-done:{}", own.id), format!("{who} finished scouting")));
+        }
+        Ok((json!({ "ok": true, "note": "Result recorded; completion waits for this run to end. End your turn." }), effects))
     }
 
     fn finish(&self, conn: &Connection, input: FinishInput) -> R<Out> {
