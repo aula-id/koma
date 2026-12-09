@@ -133,6 +133,11 @@ pub(super) enum PushEnvelope {
         /// Sealed graph node count. Cleared on mode switch.
         #[serde(rename = "sdlcSealed", skip_serializing_if = "Option::is_none")]
         sdlc_sealed: Option<usize>,
+        /// The chat's remembered ultra preset id (`casual`, `ultracode`, `security`). Present only
+        /// when the coding daemon projects it, i.e. under the `/ultra` dev gate; absent from the
+        /// wire otherwise, so the GUI shows no `/ultra` chip.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        ultra: Option<String>,
     },
     /// Swap-START signal: the host is about to tear down the current attach and connect
     /// a different (or freshly minted) session. `to` is the target session id/uuid — the

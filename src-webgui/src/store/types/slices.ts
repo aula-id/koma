@@ -58,6 +58,9 @@ export type SessionSlice = {
   sdlcBranch: string | null
   sdlcOpen: number | null
   sdlcSealed: number | null
+  // The chat's remembered ultra preset id (host Snapshot `ultra`). Present only when the coding
+  // daemon runs under the /ultra dev gate; null otherwise, so no chip and no /ultra reply.
+  ultra: string | null
   // Usage counters + running cost projected on every Status push (host
   // token-accounting). Drive the UsageFooter statusline. Default to 0 when the
   // host hasn't projected them yet.

@@ -57,6 +57,8 @@ import { splitDesignMessage } from '../lib/design'
 import { ModelPicker } from './ModelPicker'
 import { EffortPicker } from './EffortPicker'
 import { ModeSelector } from './ModeSelector'
+import { UltraChip } from './UltraChip'
+import { ULTRA_WEB_REPLY, isUltraCommand } from '../lib/ultra'
 import { CatMascot } from './CatMascot'
 import { DiagramSketch } from './DiagramVisual'
 import {
@@ -495,6 +497,14 @@ export function Composer() {
     const text = [prose.trim() ? prose : '', mermaid, designs, fences, trailingMarkers.join(' ')].filter(Boolean).join('\n\n')
     const stagedPaste = staged.length > 0 || locals.some((item) => item.markerN != null)
     if (!text && !stagedPaste) return
+    // `/ultra` opens in the terminal. Replied to here only when the snapshot carries `ultra`
+    // (the coding daemon's dev gate); otherwise the text is an ordinary message.
+    if (useKoma.getState().session.ultra && isUltraCommand(text) && !stagedPaste) {
+      showToast(ULTRA_WEB_REPLY, 'info')
+      editorApi.current?.setMarkdown('')
+      setInput('')
+      return
+    }
     const bodies = [
       ...locals.map((item) => item.text),
       ...staged.flatMap((item) => {
@@ -1386,6 +1396,7 @@ export function Composer() {
             <EffortPicker />
             {/* Agent mode (Auto/Plan/Normal) — compact, drops UP above the composer. */}
             <ModeSelector />
+            <UltraChip />
           </div>
 
           <div className="flex flex-none items-center gap-1.5 @max-xs/chat:gap-1">

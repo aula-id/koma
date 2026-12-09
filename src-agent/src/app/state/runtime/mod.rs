@@ -467,6 +467,9 @@ pub struct SessionRuntime {
     pub sdlc_prev_short_send: Option<bool>,
     /// Active mission phase for THIS session: assess | execute | integrate | done.
     pub sdlc_phase: Option<String>,
+    /// The ultra room this chat remembers, mirrored from the snapshot for the thin-client shadow
+    /// (GUI chip). `None` unless the coding daemon runs under the `/ultra` dev gate.
+    pub ultra: Option<crate::room::ultra::entry::UltraMark>,
     /// Mission branch (intent or bound) for header/projection. Transient — not serialised.
     pub sdlc_branch: Option<String>,
     /// Approved mission goal projected from disk at snapshot time. Cached on the
@@ -810,6 +813,7 @@ impl SessionRuntime {
             sdlc_goal: None,
             sdlc_open: None,
             sdlc_sealed: None,
+            ultra: None,
             sdlc_assess_entry_branch: None,
             pending_mission_seed: None,
             pending_plan_seed: false,

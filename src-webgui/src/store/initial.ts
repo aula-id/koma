@@ -100,6 +100,7 @@ export const initialSession: SessionSlice = {
   sdlcBranch: null,
   sdlcOpen: null,
   sdlcSealed: null,
+  ultra: null,
   tokensIn: 0,
   tokensCached: 0,
   tokensOut: 0,

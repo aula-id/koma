@@ -1,0 +1,44 @@
+---
+title: Ultra rooms
+description: A team of helpers beside your chat. Not released yet.
+---
+
+# Ultra rooms
+
+:::warning[Not released yet]
+`/ultra` is hidden until it ships. It appears only in builds that start with `KOMA_ULTRA_DEV=1`. These pages are not linked from the menu yet.
+:::
+
+An ultra room is a team of helpers that works beside your chat. You talk to the chief. The chief hands work to the others.
+
+Type `/ultra`. The first time, koma asks which team this chat should use:
+
+| Team | What it is |
+|---|---|
+| Casual | A small team that works in your own folder, next to your chat. |
+| Ultracode | A swarm of coders. Each works in its own copy of the repository. Reviewers and testers check the work before it is merged. |
+| Security | The security lab: probe, verify, report. |
+
+Each chat remembers its team. Later, `/ultra` opens that room straight away. Type `/ultra` again, or `/leave`, to go back to the chat.
+
+Koma runs `/ultra` on this computer only. A conversation on another computer cannot open a room.
+
+## Your own team
+
+Everything you add is yours and is used in every project:
+
+- `/minion` adds, edits and removes your own helpers. Helpers the team ships with are locked.
+- `/model` chooses the model for each helper.
+- `/budget` sets spend limits and how many helpers run at once. There are no limits until you set them.
+
+The chief can suggest a helper or a model. A suggestion is only a question. Nothing is saved unless you answer yes, and the answer starts as No.
+
+## Switching teams
+
+`/preset` switches to another team. This deletes the current room. Work that was not merged is lost, and it cannot be undone. koma shows what would be deleted and asks first. The answer starts as No. Your helpers, models and limits are kept.
+
+## More
+
+- [Casual](/ultra/casual)
+- [Ultracode](/ultra/ultracode)
+- [Commands inside a room](/ultra/commands)

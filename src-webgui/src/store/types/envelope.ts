@@ -63,6 +63,7 @@ export type PushEvent =
       sdlcBranch?: string | null
       sdlcOpen?: number | null
       sdlcSealed?: number | null
+      ultra?: string
     }
   // Swap-START signal pushed the instant a Select/New is acted on host-side,
   // BEFORE teardown, so the loader rises deterministically across the
