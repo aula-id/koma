@@ -348,3 +348,50 @@ test("a streaming fence keeps one in-place code widget and gets no frame box", a
     expect(view.captureCharFrame()).toContain("  const")
   } finally { await act(async () => { await view.dispose() }) }
 })
+
+// Streaming reasoning is capped: a dim "…" row when older text is hidden, then the 4 newest
+// wrapped lines. Finished reasoning is collapsed and expands to the full text on click.
+const thought = Array.from({ length: 12 }, (_, i) => `thought line ${i}`).join("\n")
+test("long streaming reasoning shows an ellipsis and exactly the newest 4 lines", async () => {
+  const m = await mount(snapOf([{ role: "user", content: "go" }], { working: true, waiting: true, stream_reasoning: thought }))
+  try {
+    const frame = m.frame()
+    expect(frame).toContain("…")
+    for (const i of [8, 9, 10, 11]) expect(frame).toContain(`thought line ${i}`)
+    expect(frame).not.toContain("thought line 7")
+    expect(frame).not.toContain("thought line 0")
+  } finally { await m.done() }
+})
+
+test("long wrapped streaming reasoning counts visual lines", async () => {
+  const words = Array.from({ length: 120 }, (_, i) => `w${i}`).join(" ")
+  const m = await mount(snapOf([{ role: "user", content: "go" }], { working: true, waiting: true, stream_reasoning: words }))
+  try {
+    const rows = m.frame().split("\n").filter((l) => /w\d+/.test(l))
+    expect(rows.length).toBe(4)
+    expect(m.frame()).toContain("…")
+    expect(m.frame()).toContain("w119")
+    expect(m.frame()).not.toContain("w0 ")
+  } finally { await m.done() }
+})
+
+test("short streaming reasoning shows no ellipsis", async () => {
+  const m = await mount(snapOf([{ role: "user", content: "go" }], { working: true, waiting: true, stream_reasoning: "one\ntwo\nthree" }))
+  try {
+    expect(m.frame()).not.toContain("…")
+    for (const w of ["one", "two", "three"]) expect(m.frame()).toContain(w)
+  } finally { await m.done() }
+})
+
+test("finished reasoning is collapsed and expands to the full text on click", async () => {
+  const m = await mount(snapOf([{ role: "user", content: "go" }, { role: "assistant", content: "done", reasoning: thought }]), 80, 40)
+  try {
+    expect(m.frame()).toContain("▸ reasoning")
+    expect(m.frame()).not.toContain("thought line 0")
+    await m.click("reasoning")
+    expect(m.frame()).toContain("thought line 0")
+    expect(m.frame()).toContain("thought line 11")
+    await m.click("reasoning")
+    expect(m.frame()).not.toContain("thought line 0")
+  } finally { await m.done() }
+})
