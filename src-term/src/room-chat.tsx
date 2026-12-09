@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react"
 import { useKeyboard, useTerminalDimensions } from "@opentui/react"
 import type { Theme } from "./theme.ts"
-import type { ChecklistSlot, LaneInfo, LineupMember, SpendInfo, TargetAsk, TargetValue } from "./room-link.ts"
-import { checklistRows, NO_TARGET_ROW, targetCard } from "./room-checklist.ts"
+import type { ChecklistSlot, LaneInfo, LineupMember, SpendInfo } from "./room-link.ts"
+import { checklistRows, NO_TARGET_ROW } from "./room-checklist.ts"
 import { clip } from "./room-status.ts"
 import { agentRows, agentsTitle, casualWidths, limitLine, tooSmall, type ChangeRow } from "./room-agents.ts"
 import { AgentsBox, ChangesBox, SmallNote } from "./room-agents.tsx"
@@ -77,36 +77,6 @@ export function ChecklistCard({ slots, preset, theme, onTarget, onBack }: { slot
         <ChecklistRows slots={slots} theme={theme} />
         <text> </text>
         <text fg={theme.dim} wrapMode="none">t set target branch · Esc back</text>
-      </box>
-    </box>
-  )
-}
-
-/**
- * The casual one-confirm card (§3.10). Enter is No, `y` is Yes, Esc is No; the arrows move the highlight.
- * Yes is absent on a detached HEAD, where the card only says what to do.
- */
-export function TargetCard({ ask, theme, onPick }: { ask: TargetAsk; theme: Theme; onPick: (target: TargetValue | null, confirmDefault: boolean) => void }) {
-  const view = targetCard(ask)
-  const [yes, setYes] = useState(false)
-  const choose = (value: boolean) => (value && view.target ? onPick(view.target, view.confirmDefault) : onPick(null, false))
-  useKeyboard((key) => {
-    if (key.eventType === "release") return
-    if (key.name === "escape" || key.name === "n") choose(false)
-    else if (key.name === "y") choose(true)
-    else if (key.name === "return" || key.name === "enter") choose(yes)
-    else if (view.yes && (key.name === "left" || key.name === "right" || key.name === "tab")) setYes((v) => !v)
-  })
-  return (
-    <box flexDirection="column" flexGrow={1} backgroundColor={theme.bg} paddingTop={1}>
-      <box flexDirection="column" border borderStyle="rounded" borderColor={theme.accent} title={` ${view.title} `} titleColor={theme.accent} paddingLeft={1} paddingRight={1} flexShrink={0}>
-        {view.lines.map((line, i) => <text key={i} fg={line.startsWith("⚠") ? theme.warn : theme.fg} wrapMode="word">{line}</text>)}
-        <text> </text>
-        <box flexDirection="row" gap={3}>
-          <text fg={!yes || !view.yes ? theme.accent : theme.dim} wrapMode="none" onMouseDown={() => choose(false)}>{`${!yes || !view.yes ? "▸ " : "  "}[ No, not now ]`}</text>
-          {view.yes ? <text fg={yes ? theme.accent : theme.dim} wrapMode="none" onMouseDown={() => choose(true)}>{`${yes ? "▸ " : "  "}[ ${view.yes} ]`}</text> : null}
-        </box>
-        <text fg={theme.dim} wrapMode="none">{view.yes ? "Enter = No · y = Yes · Esc = No" : "Enter or Esc = back"}</text>
       </box>
     </box>
   )

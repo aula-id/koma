@@ -1,6 +1,6 @@
 id = "code-tester"
 display = "Code tester"
-shelf_allow = ["get", "list", "put_test_report"]
+shelf_allow = ["get", "list", "put_test_report", "shelf_put", "shelf_find", "shelf_get"]
 
 [chat]
 [work]

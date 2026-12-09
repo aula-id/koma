@@ -194,6 +194,11 @@ fn l9_briefs_have_no_template_or_control_bytes_but_any_length() {
         assert_eq!(msg(one(&v, &toml("use {{var}}"))), "Briefs can't contain {{.");
         assert_eq!(rules(one(&v, &format!("id = \"{id}\"\nbrief = \"a\\u0000b\"\n"))), vec!["L9"]);
         assert_eq!(rules(one(&v, &format!("id = \"{id}\"\nbrief = \"a\\u001bb\"\n"))), vec!["L9"]);
+        for bad_char in ["\\r", "\\u0007", "\\u009b", "\\u202e", "\\u2066", "\\u200b", "\\ufeff", "\\u200f", "\\u0890", "\\u08e2", "\\U000110BD", "\\U000110CD", "\\U0001343F", "\\U0001BCA0", "\\U0001D173", "\\u200c"] {
+            let r = one(&v, &format!("id = \"{id}\"\nbrief = \"a{bad_char}b\"\n"));
+            assert_eq!(rules(r), vec!["L9"], "{bad_char}");
+        }
+        assert!(one(&v, &format!("id = \"{id}\"\nbrief = \"a\\tb\\nc\"\n")).is_ok());
         assert!(one(&v, &toml("{ single } braces, unicode \u{00e9}\u{4e2d}, and newlines\n\n")).is_ok());
         // 1 MiB (and more): no size rule.
         let big = "x".repeat(1024 * 1024);
@@ -224,6 +229,13 @@ fn l10_display_and_alias() {
         assert!(one(&v, &format!("id = \"{id}\"\ndisplay = \"{}\"\n", "d".repeat(32))).is_ok());
         assert_eq!(rules(one(&v, &format!("id = \"{id}\"\ndisplay = \"{}\"\n", "d".repeat(33)))), vec!["L10"]);
         assert_eq!(rules(one(&v, &format!("id = \"{id}\"\ndisplay = \"a\\tb\"\n"))), vec!["L10"]);
+        for bad_char in ["\\u202e", "\\u2066", "\\u2069", "\\u200b", "\\u200f", "\\ufeff", "\\u0007", "\\u009b", "\\u202a", "\\u0891", "\\U0001D17A", "\\U0001BCA3", "\\U00013430"] {
+            assert_eq!(rules(one(&v, &format!("id = \"{id}\"\ndisplay = \"a{bad_char}b\"\n"))), vec!["L10"], "{bad_char}");
+        }
+        assert!(one(&v, &format!("id = \"{id}\"\ndisplay = \"Zoë K-9, v2.0!\"\n")).is_ok());
+        // The zero-width joiner stays legal so emoji sequences work, in a name and in a brief.
+        assert!(one(&v, &format!("id = \"{id}\"\ndisplay = \"\u{1F468}\\u200d\u{1F4BB} Dev\"\n")).is_ok());
+        assert!(one(&v, &format!("id = \"{id}\"\nbrief = \"\u{1F468}\\u200d\u{1F4BB}\"\n")).is_ok());
         for bad_alias in ["ABCD", "a-b", "\u{e9}"] {
             assert_eq!(rules(one(&v, &format!("id = \"{id}\"\nalias = \"{bad_alias}\"\n"))), vec!["L10"], "{bad_alias}");
         }

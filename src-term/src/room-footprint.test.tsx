@@ -43,7 +43,7 @@ export const TREND_SLACK = 6 * MIB
 export const TRANSIENT = 8 * MIB
 const hello: HelloInfo = {
   preset: "casual", layout: "chat", lineup_total: 3,
-  commands: ["model", "minion", "preset", "status", "budget", "target", "checklist", "leave"],
+  commands: ["model", "minion", "clear", "status", "budget", "target", "checklist", "leave"],
   lineup: [
     { avatar: "chief", role: "chief", display: "Chief", alias: "CF", origin: "preset", order: 0, ink: "accent" },
     { avatar: "clerk", role: "clerk", display: "Clerk", alias: "CK", origin: "preset", order: 1, ink: "success" },
@@ -334,7 +334,7 @@ test.skipIf(!CHILD)("child footprint scenario c: the minion panel over 200 lanes
 const SWARM_LANES = 30
 const swarmHello: HelloInfo = {
   preset: "ultracode", layout: "swarm", lineup_total: SWARM_LANES + 2,
-  commands: ["model", "minion", "preset", "status", "budget", "target", "checklist", "lane", "tasks", "land", "leave"],
+  commands: ["model", "minion", "clear", "status", "budget", "target", "checklist", "lane", "tasks", "land", "leave"],
   lineup: [
     { avatar: "chief", role: "chief", display: "Chief", alias: "CF", origin: "preset", order: 0, ink: "accent" },
     { avatar: "clerk", role: "clerk", display: "Clerk", alias: "CK", origin: "preset", order: 1, ink: "success" },

@@ -6,6 +6,7 @@
 
 mod args;
 mod links;
+mod notes;
 mod record;
 mod reporter;
 mod schema;
@@ -23,6 +24,8 @@ pub use schema::typed_tool;
 pub use similar::near as claims_are_near;
 #[allow(unused_imports)]
 pub use store::{Shelf, ShelfEntry, ShelfEvent};
+#[allow(unused_imports)]
+pub use notes::{Note, AS_CHIEF, KINDS as NOTE_KINDS};
 
 /// A shelf rule or storage failure, as text the model can act on.
 #[derive(Debug, Clone, PartialEq)]

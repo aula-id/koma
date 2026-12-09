@@ -1,4 +1,4 @@
-//! The room daemon's half of the `/preset` wipe (design §8.12 steps 1-3). The coding daemon does
+//! The room daemon's half of the `/clear` wipe (design §8.12 steps 1-3). The coding daemon does
 //! the rest (`RetireUltra`), because a daemon cannot delete the directory it is running in.
 
 use std::path::PathBuf;
@@ -48,7 +48,7 @@ impl Wiper {
     /// the caller writes `WipeDone` and sets `shutting_down`. A refusal is a notice and nothing changed.
     pub async fn execute(&self, token: &str) -> Result<RoomServer, String> {
         if !self.tokens.redeem(token) {
-            return Err("That confirmation expired. Choose the preset again.".into());
+            return Err("That confirmation expired. Type /clear again.".into());
         }
         let next = self.next.lock().unwrap_or_else(|e| e.into_inner()).clone();
         // 1. the marker, in the parent dir, before anything is destroyed
@@ -82,5 +82,19 @@ pub fn summary_frame(token: String, s: WipeSummary) -> RoomServer {
         lanes: s.lanes,
         empty: s.is_empty(),
         worktrees: s.worktrees,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_expired_or_unknown_confirmation_tells_the_user_to_type_clear_again() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let wiper = Wiper::new(std::env::temp_dir().join("koma-wipe-expired-test"), "casual", "room", None, tx);
+        let err = wiper.execute("not-a-token").await.expect_err("an unknown token is refused");
+        assert_eq!(err, "That confirmation expired. Type /clear again.");
+        assert!(!err.contains("preset"));
     }
 }

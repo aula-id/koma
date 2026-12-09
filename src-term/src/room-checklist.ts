@@ -1,4 +1,4 @@
-import type { ChecklistSlot, TargetAsk, TargetValue } from "./room-link.ts"
+import type { ChecklistSlot, TargetValue } from "./room-link.ts"
 
 /** The canonical strings (§3.9). One per state; the header, strip, card and tests reuse them. */
 export const NO_TARGET_HEADER = "✗ no target · /target"
@@ -52,45 +52,4 @@ export function checklistRows(slots: ChecklistSlot[]): string[] {
     const note = slot.locked_by ? "locked for this goal" : slot.set_by ? `set by ${slot.set_by}` : slot.slot === "target_branch" ? "" : "detected"
     return `${slot.value ? "✓" : "·"} ${pad(label, 13)}   ${pad(`${value} `, 15)}${note}`.trimEnd()
   })
-}
-
-/** What the target card says and what Yes does, from the daemon's facts. */
-export type TargetCardView = {
-  title: string
-  lines: string[]
-  /** The Yes button's label, or null when there is no Yes (a detached HEAD). */
-  yes: string | null
-  target: TargetValue | null
-  /** True when Yes lands on the repo's default branch (the daemon then needs the explicit confirm). */
-  confirmDefault: boolean
-}
-
-export function targetCard(ask: TargetAsk): TargetCardView {
-  if (!ask.repo) {
-    return {
-      title: "Code changes go in this folder?",
-      lines: ["This folder is not a git repository. Coders will edit files in place."],
-      yes: "Yes, edit in place",
-      target: { kind: "workspace" },
-      confirmDefault: false,
-    }
-  }
-  if (ask.detached) {
-    return {
-      title: "Where should code changes go?",
-      lines: [`You're not on a branch (detached at ${ask.detached}). Switch to a branch in the chat first.`],
-      yes: null,
-      target: null,
-      confirmDefault: false,
-    }
-  }
-  const lines = [
-    "Casual's coders edit files in this folder, on the branch that is",
-    `checked out now: ${ask.current}. You commit from the chat as usual.`,
-    "To use another branch, switch to it in the chat first, then /target.",
-  ]
-  const confirmDefault = Boolean(ask.default_branch) && ask.current === ask.default_branch
-  if (confirmDefault) lines.push(`⚠ ${ask.current} is your default branch. Code changes will be made on it.`)
-  const title = ask.reason && /^You switched to /.test(ask.reason) ? ask.reason : `Code changes go on ${ask.current}?`
-  return { title, lines, yes: `Yes, use ${ask.current}`, target: { kind: "branch", name: ask.current }, confirmDefault }
 }

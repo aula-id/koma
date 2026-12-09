@@ -185,3 +185,79 @@ export function pickerHint(search: boolean, room: number): string {
   }
   return [...text].length <= room ? text : "esc back"
 }
+
+/** One row of the single-lane chooser: `id` is what the caller gets back (`null` keeps, `""` is the session default). */
+export type ChooserRow = { id: string | null; label: string; detail: string; off?: boolean }
+
+/** The rows of the chooser: the leading rows (keep, session default) while no search is typed, then the matching registered models, Plan rows dimmed. */
+export function chooserRows(choices: ModelChoice[], query: string, lead: { id: string | null; label: string; detail: string }[]): ChooserRow[] {
+  return [
+    ...(query.trim() ? [] : lead),
+    ...filterModels(choices, query).map((c) => ({ id: c.id, label: c.name, detail: usable(c) ? [c.provider, c.model_id].filter(Boolean).join(" · ") : "not available", off: !usable(c) })),
+  ]
+}
+
+/**
+ * The searchable model list for one lane, as the picker's model step draws it, without the
+ * minion and lane steps: type to search, ↑↓ move, Enter chooses, Esc goes back with nothing
+ * changed. A dimmed (Plan) row is shown and never chosen; the line under the list says why.
+ */
+export function ModelChooser({ theme, title, choices, lead, current, onPick, onBack }: {
+  theme: Theme
+  title: string
+  choices: ModelChoice[]
+  lead: { id: string | null; label: string; detail: string }[]
+  /** The value held now, to start the cursor on it. */
+  current: string | null
+  onPick: (id: string | null) => void
+  onBack: () => void
+}) {
+  const { height } = useTerminalDimensions()
+  const [query, setQuery] = useState("")
+  const rows = chooserRows(choices, query, lead)
+  const [at, setAt] = useState(() => Math.max(0, chooserRows(choices, "", lead).findIndex((r) => r.id === current)))
+  const [flash, setFlash] = useState("")
+  const selected = Math.min(at, Math.max(0, rows.length - 1))
+  const visible = Math.max(3, height - 12)
+  const start = paletteWindow(0, selected, rows.length, visible)
+  const choose = (index: number) => {
+    const row = rows[index]
+    if (!row) return
+    if (row.off) return setFlash(disabledNote(choices))
+    onPick(row.id)
+  }
+  useKeyboard((key) => {
+    if (key.eventType === "release") return
+    if (key.name === "escape") return onBack()
+    if (key.name === "up") return setAt(Math.max(0, selected - 1))
+    if (key.name === "down") return setAt(Math.min(Math.max(0, rows.length - 1), selected + 1))
+    if (key.name === "pageup") return setAt(Math.max(0, selected - visible + 1))
+    if (key.name === "pagedown") return setAt(Math.min(Math.max(0, rows.length - 1), selected + visible - 1))
+  })
+  const note = flash || disabledNote(choices)
+  return (
+    <box flexDirection="column" flexShrink={0}>
+      <box height={3} flexShrink={0} border borderStyle="rounded" borderColor={theme.accent} title=" Search " titleColor={theme.accent}>
+        <input
+          value={query}
+          focused
+          placeholder="Name, model id or provider"
+          placeholderColor={theme.dim}
+          textColor={theme.fg}
+          focusedTextColor={theme.fg}
+          backgroundColor={theme.bg}
+          focusedBackgroundColor={theme.bg}
+          cursorColor={theme.accent}
+          onInput={(value: string) => { setQuery(value); setAt(0); setFlash("") }}
+          onSubmit={() => choose(selected)}
+        />
+      </box>
+      <Panel title={title} hot={false} theme={theme} status={rows.length > visible ? `${start + 1}-${start + Math.min(visible, rows.length - start)} of ${rows.length}` : undefined}>
+        {rows.length === 0 ? <text fg={theme.dim} paddingLeft={1}>{choices.length === 0 ? "No model is registered in the coding agent. Add one with /settings." : "Nothing matches."}</text> : rows.slice(start, start + visible).map((row, index) => (
+          <Choice key={`${row.id ?? "keep"}-${start + index}`} label={row.label} detail={row.detail} theme={theme} neutral={row.off} selected={start + index === selected} onPress={() => choose(start + index)} />
+        ))}
+      </Panel>
+      {note ? <box flexShrink={0} paddingLeft={1}><text fg={theme.dim} wrapMode="word">{note}</text></box> : null}
+    </box>
+  )
+}

@@ -12,7 +12,7 @@ pub const LAYOUTS: &[&str] = &["chat", "swarm", "security"];
 pub const WORKFLOWS: &[&str] = crate::room::policy::WORKFLOW_IDS;
 /// Slash commands a preset may offer.
 pub const COMMANDS: &[&str] = &[
-    "model", "minion", "preset", "status", "budget", "target", "checklist", "lane",
+    "model", "minion", "clear", "status", "budget", "target", "checklist", "lane",
     "tasks", "land", "leave", "shelf", "trajectory", "report",
 ];
 /// Compiled checklist slot ids.
@@ -161,9 +161,10 @@ fn check_standalone(dir: &str, m: &PresetMeta) -> Result<(), String> {
         }
     }
     if m.routing.contains_key("code")
+        && m.host.git == "daemon"
         && !m.checklist.iter().any(|s| s.slot == "target_branch" && s.hard)
     {
-        return err("a preset with a 'code' route must declare checklist slot 'target_branch' with hard = true".into());
+        return err("a preset whose daemon runs git must declare checklist slot 'target_branch' with hard = true".into());
     }
     if let Some(k) = m.routing.keys().find(|k| !ROUTING_KINDS.contains(&k.as_str())) {
         return err(format!("unknown routing kind '{k}'"));
@@ -339,6 +340,9 @@ mod tests {
         // Appending tables after [limits] keeps the file valid TOML.
         assert!(parse_err(&slot).contains("unknown checklist slot"));
         let route = bad("probe = [\"red\", \"re\"]", "code = [\"red\"]");
+        // A code route with no daemon git (casual, security) needs no target slot at all.
+        parse("security", &route).unwrap();
+        let route = route.replacen("git = \"none\"", "git = \"daemon\"", 1);
         assert!(parse_err(&route).contains("target_branch"));
         let soft = format!("{route}\n[[checklist]]\nslot = \"target_branch\"\nhard = false\n");
         assert!(parse_err(&soft).contains("target_branch"));

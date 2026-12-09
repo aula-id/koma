@@ -287,6 +287,12 @@ async fn handle_conn(
                     RoomClient::Browse => {
                         let _ = to_actor.send(ActorMsg::Browse);
                     }
+                    RoomClient::Notes => {
+                        let _ = to_actor.send(ActorMsg::Notes);
+                    }
+                    RoomClient::DeleteNote { key } => {
+                        let _ = to_actor.send(ActorMsg::DeleteNote { key });
+                    }
                     RoomClient::Open { key } => {
                         let _ = to_actor.send(ActorMsg::Open { key });
                     }

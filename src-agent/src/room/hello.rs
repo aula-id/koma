@@ -39,7 +39,7 @@ impl HelloPreset {
     /// The hello of the shipping `/security` room: the same manifest, minus the commands only an
     /// ultra room answers, so the terminal draws exactly the room it always did.
     pub fn for_secure_room(mut self) -> Self {
-        self.commands.retain(|c| !matches!(c.as_str(), "minion" | "budget" | "preset"));
+        self.commands.retain(|c| !matches!(c.as_str(), "minion" | "budget" | "clear"));
         self
     }
 }
@@ -119,12 +119,15 @@ mod tests {
     }
 
     #[test]
-    fn the_casual_hello_is_the_chat_layout_with_the_checklist_commands() {
+    fn the_casual_hello_is_the_chat_layout_without_the_checklist_commands() {
         let reg = RegistryHandle::embedded_preset("casual").expect("registry").current();
         let hello = hello_preset(&reg);
         assert_eq!((hello.preset.as_str(), hello.layout.as_str()), ("casual", "chat"));
-        for want in ["target", "checklist", "status", "budget", "leave"] {
+        for want in ["status", "budget", "leave"] {
             assert!(hello.commands.contains(&want.to_string()), "{want}");
+        }
+        for gone in ["target", "checklist"] {
+            assert!(!hello.commands.contains(&gone.to_string()), "{gone}");
         }
         let ids: Vec<&str> = hello.lineup.iter().map(|m| m.avatar.as_str()).collect();
         assert_eq!(ids, ["chief", "clerk", "coder"]);

@@ -4,9 +4,9 @@ import type { Theme } from "./theme.ts"
 import type { UltraCard } from "./protocol.ts"
 import type { WipeInfo } from "./room-link.ts"
 import { saveKey, type SaveChoice } from "./room-model.ts"
-import { LEGACY_STOP, LEGACY_STOP_KEYS, firstRow, pickKey, wipeCopy } from "./ultra-pick.ts"
+import { LEGACY_STOP, LEGACY_STOP_KEYS, firstRow, pickKey, clearCopy } from "./ultra-pick.ts"
 
-/** The /ultra and /preset picker: one row per preset, the current one marked, rows that cannot be used shown with their reason. */
+/** The /ultra picker, also shown after /clear: one row per preset, the current one marked, rows that cannot be used shown with their reason. */
 export function PresetPicker({ theme, cards, current, title, onPick, onCancel }: { theme: Theme; cards: UltraCard[]; current: string | null; title: string; onPick: (id: string) => void; onCancel: () => void }) {
   const [selected, setSelected] = useState(() => firstRow(cards, current))
   useKeyboard((key) => {
@@ -35,7 +35,7 @@ export function PresetPicker({ theme, cards, current, title, onPick, onCancel }:
 }
 
 /** A yes/no confirm with No highlighted first. Nothing happens until Yes is answered. */
-function Confirm({ theme, title, lines, no, yes, hint, onAnswer }: { theme: Theme; title: string; lines: string[]; no: string; yes: string; hint: string; onAnswer: (yes: boolean) => void }) {
+export function Confirm({ theme, title, lines, no, yes, hint, onAnswer }: { theme: Theme; title: string; lines: string[]; no: string; yes: string; hint: string; onAnswer: (yes: boolean) => void }) {
   const [selected, setSelected] = useState<SaveChoice>("no")
   useKeyboard((key) => {
     if (key.eventType === "release") return
@@ -60,9 +60,9 @@ function Confirm({ theme, title, lines, no, yes, hint, onAnswer }: { theme: Them
   )
 }
 
-/** The wipe confirm for `/preset`. */
-export function WipeConfirm({ theme, cards, current, next, info, onAnswer }: { theme: Theme; cards: UltraCard[]; current: string; next: string; info: WipeInfo; onAnswer: (yes: boolean) => void }) {
-  const copy = wipeCopy(cards, current, next, info)
+/** The confirm for `/clear`. */
+export function ClearConfirm({ theme, current, info, onAnswer }: { theme: Theme; current: string; info: WipeInfo; onAnswer: (yes: boolean) => void }) {
+  const copy = clearCopy(current, info)
   return <Confirm theme={theme} title={copy.title} lines={copy.lines} no={copy.no} yes={copy.yes} hint="Enter = No · y = Yes · Esc = No" onAnswer={onAnswer} />
 }
 

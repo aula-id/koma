@@ -16,7 +16,7 @@ export type RoomFrame =
   | { type: "part"; author: string; lane: string; part: LanePart; audience?: Audience }
   | { type: "status"; digest: string; timeline: string; shelf: string; trajectory: string; open: number; verified: number; returned: number; reports: number; lanes: LaneInfo[]; events: EventInfo[]; now_ms: number; spend?: SpendInfo; swarm?: SwarmStatus; idle_more?: number }
   | { type: "budget"; view: BudgetView }
-  | { type: "draft_check"; ok: boolean; errors: FieldError[] }
+  | { type: "draft_check"; ok: boolean; errors: FieldError[]; alias?: string; id?: string }
   | { type: "models"; choices: ModelChoice[]; lanes: LaneRow[] }
   | { type: "notice"; text: string }
   | ({ type: "proposal" } & Proposal)
@@ -25,6 +25,7 @@ export type RoomFrame =
   | ({ type: "minion" } & MinionBrief)
   | { type: "pasted"; insert: string }
   | { type: "browse"; shelf: ShelfRow[]; goals: Goal[]; reports: Report[] }
+  | { type: "notes"; notes: NoteRow[] }
   | { type: "item"; key: string; revision: number; updated: number; content: string }
   | { type: "wipe_summary"; summary: WipeInfo }
   | { type: "wipe_done"; token: string }
@@ -211,6 +212,9 @@ export function landDryRunOf(d: Record<string, unknown>): LandDryRun {
   }
 }
 
+/** One team note on the shelf (casual and ultracode). */
+export type NoteRow = { key: string; revision: number; updated: number; kind: string; title: string; body: string; files: string[]; author: string }
+
 /** One row of the shelf tree. */
 export type ShelfRow = { key: string; revision: number; updated: number; kind: string; title: string; status: string }
 export type GoalNode = { id: string; label: string; kind: string; status: string; severity: string; note: string; resource_key: string; rank: number; row: number }
@@ -315,6 +319,8 @@ export type MinionBrief = { id: string; brief: string; tools?: string[]; shelf?:
 /** A minion as the add and edit steps build it. The role is never sent: it comes from the kind. */
 export type MinionDraft = { id: string; kind: string; display?: string; alias?: string; brief?: string; tools?: string[]; shelf?: string[]; chat_model?: string; work_model?: string }
 export type DraftError = { field: string; text: string }
+/** The daemon's dry run of a minion: what is wrong, the alias the name would get, and the draft id it answers (stale answers are dropped). */
+export type DraftResult = { ok: boolean; errors: DraftError[]; alias?: string; id?: string }
 /** What one lane of one avatar runs. */
 export type LaneRow = { avatar: string; display: string; lane: string; model: string }
 
@@ -481,7 +487,11 @@ export function parseRoomFrame(value: unknown): RoomFrame | null {
   const draftCheck = body("draft_check")
   if (draftCheck) {
     const errors = Array.isArray(draftCheck.errors) ? draftCheck.errors as Record<string, unknown>[] : []
-    return { type: "draft_check", ok: draftCheck.ok === true, errors: errors.map((e) => ({ field: String(e.field ?? ""), text: String(e.text ?? "") })) }
+    return {
+      type: "draft_check", ok: draftCheck.ok === true, errors: errors.map((e) => ({ field: String(e.field ?? ""), text: String(e.text ?? "") })),
+      ...(typeof draftCheck.alias === "string" ? { alias: draftCheck.alias } : {}),
+      ...(typeof draftCheck.id === "string" ? { id: draftCheck.id } : {}),
+    }
   }
   const models = body("models")
   if (models) {
@@ -494,6 +504,17 @@ export function parseRoomFrame(value: unknown): RoomFrame | null {
         ...(c.available === false ? { available: false, reason: String(c.reason ?? "") } : {}),
       })),
       lanes: rows("lanes").map((l) => ({ avatar: String(l.avatar ?? ""), display: String(l.display ?? ""), lane: String(l.lane ?? ""), model: String(l.model ?? "") })),
+    }
+  }
+  const notes = body("notes")
+  if (notes) {
+    const list = Array.isArray(notes.notes) ? notes.notes as Record<string, unknown>[] : []
+    return {
+      type: "notes",
+      notes: list.map((n) => ({
+        key: String(n.key ?? ""), revision: Number(n.revision ?? 0), updated: Number(n.updated ?? 0), kind: String(n.kind ?? ""), title: String(n.title ?? ""),
+        body: String(n.body ?? ""), files: Array.isArray(n.files) ? n.files.map(String) : [], author: String(n.author ?? ""),
+      })),
     }
   }
   const browse = body("browse")
@@ -647,6 +668,16 @@ export class RoomLink {
     this.send("browse")
   }
 
+  /** Ask for the team notes (casual and ultracode). */
+  notes(): void {
+    this.send("notes")
+  }
+
+  /** Delete one team note, after the user said yes. The daemon answers with the notes that are left. */
+  deleteNote(key: string): void {
+    this.send({ delete_note: { key } })
+  }
+
   /** Ask for one shelf item in full. */
   open(key: string): void {
     this.send({ open: { key } })
@@ -700,8 +731,8 @@ export class RoomLink {
     this.send({ decide: { id, yes, base_revision: baseRevision } })
   }
 
-  /** `/preset` picked `next`: ask what a wipe would delete. Answered by a `wipe_summary` frame; nothing is touched. */
-  wipePreview(next: string): void {
+  /** `/clear`: ask what a wipe would delete (`next` stays null: no preset follows). Answered by a `wipe_summary` frame; nothing is touched. */
+  wipePreview(next: string | null = null): void {
     this.send({ wipe_preview: { next } })
   }
 

@@ -44,3 +44,16 @@ test("/ultra at 110 columns opens normally", async () => {
   await r.close()
   expect(text).not.toContain("/ultra needs a terminal")
 })
+
+test("after /clear the picker has no current preset, so the same one can be picked, and Esc goes back to the coding agent", async () => {
+  let left = 0
+  const r = await mount(120, 40, () => { left += 1 })
+  const text = r.frame()
+  expect(text).toContain("Ultra · pick a preset")
+  expect(text).not.toContain("(current)")
+  expect(text).not.toContain("Already on")
+  await act(async () => { r.view.mockInput.pressEscape() })
+  await r.settle()
+  await r.close()
+  expect(left).toBe(1)
+})

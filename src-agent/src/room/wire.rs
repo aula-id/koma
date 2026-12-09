@@ -28,6 +28,10 @@ pub enum RoomClient {
     Browse,
     /// Open one shelf item in full.
     Open { key: String },
+    /// Open the team notes panel (casual and ultracode). Answered by [`RoomServer::Notes`].
+    Notes,
+    /// Delete one team note. The panel asked for a yes first. Answered by [`RoomServer::Notes`].
+    DeleteNote { key: String },
     Control { command: RoomControl },
     /// Ask for the registered models and what each lane runs.
     Models,
@@ -110,10 +114,10 @@ pub enum RoomClient {
     /// The user's yes to the land prompt (No is the default), echoing the token of the summary.
     /// The default-branch warning is part of that prompt; nothing is pushed.
     Land { token: String },
-    /// `/preset` picked another preset: ask what a wipe would delete. Answered by
+    /// `/clear`: ask what a wipe would delete (`next` None: no preset follows). Answered by
     /// [`RoomServer::WipeSummary`]; nothing is touched.
     WipePreview {
-        /// The preset the user picked: recorded in the parent's marker when the wipe runs.
+        /// The preset to switch to, when one follows; `/clear` sends none and the picker opens instead.
         #[serde(default)]
         next: Option<String>,
     },
@@ -290,6 +294,8 @@ pub enum RoomServer {
     Pasted { insert: String },
     /// The shelf, goals and reports, answering [`RoomClient::Browse`].
     Browse { shelf: Vec<crate::room::browse::ShelfRow>, goals: Vec<crate::room::browse::Goal>, reports: Vec<crate::room::browse::Report> },
+    /// Every team note, answering [`RoomClient::Notes`] and [`RoomClient::DeleteNote`].
+    Notes { notes: Vec<crate::room::shelf::Note> },
     /// One shelf item, answering [`RoomClient::Open`].
     Item { key: String, revision: i64, updated: i64, content: String },
     Chief { text: String },
@@ -362,7 +368,17 @@ pub enum RoomServer {
     Budget(crate::room::actor::BudgetView),
     /// The answer to [`RoomClient::BudgetDraft`] or [`RoomClient::MinionDraft`]: whether the draft
     /// would be accepted, and what is wrong.
-    DraftCheck { ok: bool, errors: Vec<DraftError> },
+    ///
+    /// A minion draft's answer also names the draft it answers (`id`, so a slow reply for an
+    /// older keystroke can be dropped) and the alias the name would get. Budget drafts carry neither.
+    DraftCheck {
+        ok: bool,
+        errors: Vec<DraftError>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        alias: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+    },
     /// One page of the team, answering [`RoomClient::ListMinions`]. Rows carry no briefs.
     Minions {
         rows: Vec<MinionRow>,
@@ -620,6 +636,7 @@ impl RoomServer {
             RoomEvent::Part { author, lane, part, audience } => RoomServer::Part { author, lane, part, audience: Some(audience) },
             RoomEvent::Status(status) => Self::from_status(status),
             RoomEvent::Browse(b) => RoomServer::Browse { shelf: b.shelf, goals: b.goals, reports: b.reports },
+            RoomEvent::Notes(notes) => RoomServer::Notes { notes },
             RoomEvent::Item(i) => RoomServer::Item { key: i.key, revision: i.revision, updated: i.updated, content: i.content },
             RoomEvent::Notice(text) => RoomServer::Notice { text },
             RoomEvent::Checklist(slots) => RoomServer::Checklist { slots },

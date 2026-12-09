@@ -9,7 +9,7 @@ const member = (avatar: string, role = avatar, ink = "success", display = avatar
 const SECURITY_LINEUP = ["chief", "red", "reviewer", "reporter", "clerk", "red-web", "red-api", "researcher", "re", "builder", "blue"].map((id) => member(id))
 const security: HelloInfo = { preset: "security", layout: "security", commands: ["model", "status"], lineup: SECURITY_LINEUP, lineup_total: 11 }
 const casual: HelloInfo = {
-  preset: "casual", layout: "chat", commands: ["model", "minion", "preset", "status", "budget", "target", "checklist", "leave"], lineup_total: 3,
+  preset: "casual", layout: "chat", commands: ["model", "minion", "clear", "status", "budget", "leave"], lineup_total: 3,
   lineup: [member("chief", "chief", "accent", "Chief"), member("clerk", "clerk", "success", "Clerk"), member("coder", "coder", "success", "Coder")],
 }
 
@@ -37,7 +37,9 @@ test("the casual vocabulary comes from the hello: computed head, roster people, 
   expect(vocab.roster.people.map((p) => p.label)).toEqual(["@chief", "@coder"])
   expect(vocab.placeholder).toContain("@coder")
   // Only what this terminal can run is offered, in manifest order, with /stop before /leave.
-  expect(vocab.roster.commands.map((c) => c.label)).toEqual(["/model", "/minion", "/status", "/budget", "/target", "/checklist", "/stop", "/leave"])
+  expect(vocab.roster.commands.map((c) => c.label)).toEqual(["/model", "/minion", "/clear", "/status", "/budget", "/stop", "/leave"])
+  expect(vocab.roster.commands.some((c) => c.label === "/target" || c.label === "/checklist")).toBe(false)
+  expect(JSON.stringify(vocab.tips) + JSON.stringify(vocab.empty)).not.toMatch(/target|checklist/)
   expect(vocab.ink.coder).toBe("success")
   expect(vocab.ink.chief).toBe("accent")
   expect(JSON.stringify(vocab)).not.toMatch(/secure|\/shelf|@red/)
@@ -46,18 +48,17 @@ test("the casual vocabulary comes from the hello: computed head, roster people, 
 test("a user lane in the roster is addressable and a typo is judged against the preset's own commands", () => {
   const vocab = vocabFor({ ...casual, lineup: [...casual.lineup!, { ...member("coder-dana", "coder"), origin: "user" }] })
   expect(suggest("@coder-", vocab.roster).rows.map((r) => r.label)).toEqual(["@coder-dana"])
-  expect(suggest("/ta", vocab.roster).rows.map((r) => r.label)).toEqual(["/target"])
+  expect(suggest("/ta", vocab.roster).rows).toEqual([])
   expect(suggest("/sh", vocab.roster).rows).toEqual([])
   expect(classify("/shelf", vocab.roster)).toEqual({ kind: "unknown", word: "/shelf", near: "" })
   expect(classify("/screen split", vocab.roster)).toMatchObject({ kind: "unknown" })
-  expect(classify("/target", vocab.roster)).toEqual({ kind: "message" })
-  expect(classify("/target now", vocab.roster)).toEqual({ kind: "args", word: "/target" })
+  expect(classify("/target", vocab.roster)).toMatchObject({ kind: "unknown", word: "/target" })
   expect(classify("/stop coder", vocab.roster)).toEqual({ kind: "stop", who: "coder" })
   // The security room still knows its own words.
   expect(classify("/shelf")).toEqual({ kind: "message" })
 })
 
-test("the checklist and target commands take no argument and /stop offers the roster", () => {
+test("casual offers /stop with the roster and no target or checklist command", () => {
   const vocab = vocabFor(casual)
   expect(suggest("/stop ", vocab.roster).rows.map((r) => r.label)).toEqual(["all", "coder"])
 })
@@ -65,7 +66,7 @@ test("the checklist and target commands take no argument and /stop offers the ro
 test("the security preset inside an ultra room gains /minion; the shipping security room's own hello does not", () => {
   expect(vocabFor(security)).toBe(SECURITY_VOCAB)
   const ultra = vocabFor({ ...security, commands: ["model", "minion", "status"] })
-  expect(ultra.roster.commands.map((c) => c.label)).toEqual(["/model", "/minion", "/status", "/shelf", "/trajectory", "/report", "/screen", "/stop", "/security", "/leave"])
+  expect(ultra.roster.commands.map((c) => c.label)).toEqual(["/model", "/minion", "/clear", "/status", "/shelf", "/trajectory", "/report", "/screen", "/stop", "/security", "/leave"])
   expect(ultra.roster.screens).toContain("/minion")
   expect(classify("/minion", ultra.roster)).toEqual({ kind: "message" })
   expect(classify("/minion x", ultra.roster)).toEqual({ kind: "args", word: "/minion" })
@@ -76,7 +77,7 @@ test("the security preset inside an ultra room gains /minion; the shipping secur
 
 test("the ultracode vocabulary offers /tasks and never /plan or /queue; casual has no /tasks", () => {
   const ultracode: HelloInfo = {
-    preset: "ultracode", layout: "swarm", lineup_total: 2, commands: ["model", "minion", "preset", "status", "budget", "target", "checklist", "lane", "tasks", "land", "leave"],
+    preset: "ultracode", layout: "swarm", lineup_total: 2, commands: ["model", "minion", "clear", "status", "budget", "target", "checklist", "lane", "tasks", "land", "leave"],
     lineup: [member("chief", "chief", "accent", "Chief"), member("coder-alice", "coder", "success", "coder-alice")],
   }
   const vocab = vocabFor(ultracode)

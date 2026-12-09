@@ -1,4 +1,4 @@
-//! Ending an ultra room for good: the `/preset` wipe (design §3.4, §8.12) and `koma ultra retire`.
+//! Ending an ultra room for good: the `/clear` wipe (design §3.4, §8.12) and `koma ultra retire`.
 //!
 //! The wipe is truly destructive (U15): no recovery ref, no backup copy of lane branches,
 //! worktrees or the shelf. It has two phases. [`summarize`] reads what would be lost and the room

@@ -4,27 +4,43 @@ import type { Theme } from "./theme.ts"
 import { Panel } from "./modes/bits.tsx"
 import { paletteWindow } from "./palette.ts"
 import { SavePrompt } from "./room-save.tsx"
+import { ModelChooser } from "./room-model.tsx"
 import { sizeLabel } from "./room-brief.ts"
-import type { DraftError, MinionBrief, MinionDraft, MinionsPage, ModelChoice, Proposal } from "./room-link.ts"
-import { ALWAYS_TOOL, LOCKED, TOOL_ROWS, filterTools, toolWindow, addedLine, draftOf, editForm, errorsFor, kindOf, lockGlyph, modelIndex, modelOptions, newForm, nextStep, pageStart, prevStep, rowLine, toggleTool, type Form, type Step } from "./room-minion.ts"
+import type { DraftResult, MinionBrief, MinionDraft, MinionsPage, ModelChoice, Proposal } from "./room-link.ts"
+import { ALWAYS_TOOL, LOCKED, TOOL_ROWS, addedLine, blockers, briefError, discardTitle, draftOf, editForm, errorsFor, fieldValue, fieldsOf, filterTools, freshCheck, isDirty, kindOf, lockGlyph, modelOptions, moveField, nameError, newForm, pageStart, rebase, rowLine, toggleTool, toolWindow, type Field, type Form, type Mode } from "./room-minion.ts"
 
-/** How long typing in the brief pauses before the draft is checked once. */
-export const BRIEF_PAUSE_MS = 300
+const LABELS: Record<Field, string> = { name: "Name", brief: "Brief", tools: "Tools", chat: "Chat", work: "Work", save: "Save for every project…" }
+const bytesOf = (s: string) => sizeLabel(new TextEncoder().encode(s).length)
 
-const STEP_NAMES: Record<Step, string> = { kind: "Kind", name: "Name", brief: "Brief", tools: "Tools", models: "Models" }
+/** The key hint of each screen of the form. */
+export function formHint(mode: Mode, field: Field, blocked: boolean): string {
+  switch (mode) {
+    case "kind": return "↑↓ move · enter chooses · esc back"
+    case "name": return "type the name · enter done · ↑↓ leave · esc stops typing"
+    case "brief": return "enter new line · esc done (the text is kept)"
+    case "tools": return "type to filter · ↑↓ move · space turns a tool off or on · enter or esc done"
+    case "chat":
+    case "work": return "type to search · ↑↓ move · enter chooses · esc back"
+    case "discard": return "enter keeps editing · y discards · esc keeps editing"
+    default: return field === "save" ? (blocked ? "↑↓ move · fix the lines above to save · esc back" : "↑↓ move · enter asks to save · esc back") : "↑↓ move · enter opens the field · esc back"
+  }
+}
 
 /**
  * `/minion` in an ultra room: the team (the locked lineup, then the user's own lanes) one page at a
  * time, and the add, edit and delete flows. Rows carry no briefs; an edit fetches its one brief and
  * drops it when it closes. Nothing here saves: a finished form asks the daemon for a proposal, and
- * the shared save prompt (No by default) answers it.
+ * the shared save prompt (No by default) answers it; No returns to the form with everything intact,
+ * and the form closes only when the daemon reports the proposal saved (`saved` moves).
  */
-export function MinionPanel({ theme, preset = "", page, loaded, check, choices, notice, proposal, onList, onGet, onDraft, onPropose, onRemove, onDecide, onModel, onBack, onDrop }: {
+export function MinionPanel({ theme, preset = "", page, loaded, check, saved = 0, choices, notice, proposal, onList, onGet, onDraft, onPropose, onRemove, onDecide, onModel, onBack, onDrop }: {
   theme: Theme
   preset?: string
   page: MinionsPage | null
   loaded: MinionBrief | null
-  check: { ok: boolean; errors: DraftError[] } | null
+  check: DraftResult | null
+  /** Counts the saves the daemon closed with `saved`; the open form closes when it moves. */
+  saved?: number
   choices: ModelChoice[]
   notice: string
   proposal: Proposal | null
@@ -43,10 +59,13 @@ export function MinionPanel({ theme, preset = "", page, loaded, check, choices, 
   const [at, setAt] = useState(0)
   const [flash, setFlash] = useState("")
   const [form, setForm] = useState<Form | null>(null)
-  const [cursor, setCursor] = useState(0)
+  const [cursor, setCursorState] = useState(0)
   const [filter, setFilterState] = useState("")
+  const [live, setLive] = useState("")
+  /** The cursor and the filter live in refs too: fast typing delivers keys faster than renders, and the key handler must read both from the same moment. */
+  const cursorRef = useRef(0)
   const filterRef = useRef("")
-  /** The filter lives in a ref too: fast typing delivers keys faster than renders. */
+  const setCursor = (v: number) => { cursorRef.current = v; setCursorState(v) }
   const setFilter = (v: string) => { filterRef.current = v; setFilterState(v) }
   const rows = page?.rows ?? []
   const kinds = page?.kinds ?? []
@@ -55,10 +74,10 @@ export function MinionPanel({ theme, preset = "", page, loaded, check, choices, 
   const lock = lockGlyph()
   const asked = useRef(-1)
   const area = useRef<{ plainText: string } | null>(null)
-  const pause = useRef<ReturnType<typeof setTimeout> | null>(null)
   const brief = useRef("")
   const formRef = useRef<Form | null>(null)
   formRef.current = form
+  const lastSaved = useRef(saved)
 
   // Page in whatever page holds the selection. A request is made once per page.
   useEffect(() => {
@@ -69,7 +88,9 @@ export function MinionPanel({ theme, preset = "", page, loaded, check, choices, 
     }
   }, [at, start])
   useEffect(() => { if (page) asked.current = -1 }, [page?.offset])
-  useEffect(() => () => { if (pause.current) clearTimeout(pause.current) }, [])
+
+  /** An edit has nothing to show or pick until the saved minion has arrived. */
+  const arrived = (f: Form) => !f.editing || (!!loaded && loaded.id === `${kindOf(f, kinds)?.prefix ?? ""}${f.suffix}`)
 
   // An edit starts from what is saved: its brief and narrowing arrive after `e`.
   useEffect(() => {
@@ -77,8 +98,15 @@ export function MinionPanel({ theme, preset = "", page, loaded, check, choices, 
     brief.current = loaded.brief
     const all = kindOf(form, kinds)?.tools ?? []
     const narrowed = loaded.tools && loaded.tools.length < all.length ? all.filter((t) => loaded.tools!.includes(t)) : null
-    setForm({ ...form, brief: loaded.brief, tools: narrowed })
+    setForm(rebase({ ...form, brief: loaded.brief, tools: narrowed }))
   }, [loaded, form?.editing])
+
+  // The daemon saved the proposal: only now does the form go away.
+  useEffect(() => {
+    if (saved === lastSaved.current) return
+    lastSaved.current = saved
+    if (formRef.current) close()
+  }, [saved])
 
   const selected = rows[at - start]
   const visible = Math.max(3, height - 12)
@@ -86,22 +114,31 @@ export function MinionPanel({ theme, preset = "", page, loaded, check, choices, 
   const first = paletteWindow(0, local, rows.length, visible)
 
   const close = () => {
-    if (pause.current) clearTimeout(pause.current)
     brief.current = ""
     setForm(null)
     onDrop()
   }
-  /** The brief as typed so far: the editor owns it until the step is left. */
-  const syncBrief = (f: Form): Form => (f.step === "brief" && area.current ? { ...f, brief: (brief.current = area.current.plainText) } : f)
-  const go = (f: Form, step: Step) => {
-    const synced = syncBrief(f)
-    // Leaving the brief step sends the whole draft once; name and kind drafts never carry it.
-    if (f.step === "brief") onDraft(draftOf(synced, kinds, true))
-    setForm({ ...synced, step })
-    setCursor(0)
-    setFilter("")
+  /** The brief as typed so far: the editor owns it until it is closed. */
+  const syncBrief = (f: Form): Form => (f.mode === "brief" && area.current ? { ...f, brief: (brief.current = area.current.plainText) } : f)
+  const show = (f: Form, mode: Mode) => { setForm({ ...f, mode }); setCursor(0); setFilter("") }
+  const finish = (f: Form) => onPropose(draftOf(f, kinds, true))
+  const openField = (f: Form) => {
+    if (f.field === "name") return show(f, "name")
+    if (f.field === "brief") {
+      // An edit has nothing to show until its saved brief has arrived.
+      if (!arrived(f)) return
+      setLive(f.brief)
+      return show(f, "brief")
+    }
+    if (!arrived(f)) return
+    if (f.field === "tools" || f.field === "chat" || f.field === "work") return show(f, f.field)
+    if (blockers(f, kinds, check, arrived(f)).length === 0) finish(f)
   }
-  const finish = (f: Form) => onPropose(draftOf(syncBrief(f), kinds, true))
+  const pickModel = (f: Form, lane: "chat" | "work", id: string | null) => {
+    const updated = { ...f, [lane]: id, mode: "list" as Mode }
+    setForm(updated)
+    onDraft(draftOf(updated, kinds, false))
+  }
 
   useKeyboard((key) => {
     if (key.eventType === "release" || proposal) return
@@ -132,57 +169,65 @@ export function MinionPanel({ theme, preset = "", page, loaded, check, choices, 
       }
       return
     }
-    // A form is open. Esc steps back; at the first step it closes the form.
-    if (key.name === "escape" || (key.name === "tab" && key.shift)) {
-      const prev = prevStep(f, kinds)
-      return prev ? go(f, prev) : close()
-    }
     const kind = kindOf(f, kinds)
-    if (f.step === "kind") {
-      if (key.name === "up") return setCursor(Math.max(0, cursor - 1))
-      if (key.name === "down") return setCursor(Math.min(kinds.length - 1, cursor + 1))
-      if (key.name === "return" || key.name === "enter") {
-        const chosen = kinds[cursor]
-        if (chosen) { setForm({ ...f, kind: chosen.kind, step: "name" }); setCursor(0) }
-      }
-      return
-    }
-    if (f.step === "name") return // the input owns its keys; Enter arrives as onSubmit
-    if (f.step === "brief") {
-      if (key.name === "tab") { const next = nextStep(f, kinds); if (next) go(f, next) }
-      return
-    }
-    if (f.step === "tools") {
-      const names = filterTools(kind?.tools ?? [], filterRef.current)
-      if (key.name === "up") return setCursor(Math.max(0, cursor - 1))
-      if (key.name === "down") return setCursor(Math.min(Math.max(0, names.length - 1), cursor + 1))
-      if (key.name === "space" || key.name === " ") {
-        const name = names[cursor]
-        if (name) { const tools = toggleTool(kind?.tools ?? [], f.tools, name); setForm({ ...f, tools }); onDraft(draftOf({ ...f, tools }, kinds, false)) }
+    switch (f.mode) {
+      case "kind": {
+        if (key.name === "escape") return close()
+        if (key.name === "up") return setCursor(Math.max(0, cursorRef.current - 1))
+        if (key.name === "down") return setCursor(Math.min(kinds.length - 1, cursorRef.current + 1))
+        if (key.name === "return" || key.name === "enter") {
+          const chosen = kinds[cursorRef.current]
+          if (chosen) { setForm({ ...f, kind: chosen.kind, mode: "name", field: "name" }); setCursor(0) }
+        }
         return
       }
-      if (key.name === "return" || key.name === "enter" || key.name === "tab") { const next = nextStep(f, kinds); if (next) go(f, next); return }
-      if (key.name === "backspace") { setFilter([...filterRef.current].slice(0, -1).join("")); return setCursor(0) }
-      // Any other printable key edits the filter.
-      if (!key.ctrl && !key.meta && key.sequence && [...key.sequence].length === 1 && key.sequence >= " ") { setFilter(filterRef.current + key.sequence); setCursor(0) }
-      return
+      case "name": {
+        // The input owns the typing and Enter (onSubmit); the arrows and Esc always leave it.
+        if (key.name === "escape") return setForm({ ...f, mode: "list" })
+        if (key.name === "up") return setForm({ ...f, mode: "list", field: "name" })
+        if (key.name === "down") return setForm({ ...f, mode: "list", field: moveField(false, "name", 1) })
+        return
+      }
+      case "brief": {
+        if (key.name === "escape") {
+          const synced = syncBrief(f)
+          onDraft(draftOf(synced, kinds, true))
+          setForm({ ...synced, mode: "list" })
+        }
+        return
+      }
+      case "tools": {
+        const names = filterTools(kind?.tools ?? [], filterRef.current)
+        if (key.name === "escape" || key.name === "return" || key.name === "enter") return setForm({ ...f, mode: "list" })
+        if (key.name === "up") return setCursor(Math.max(0, cursorRef.current - 1))
+        if (key.name === "down") return setCursor(Math.min(Math.max(0, names.length - 1), cursorRef.current + 1))
+        if (key.name === "space" || key.name === " ") {
+          const name = names[cursorRef.current]
+          if (name) { const tools = toggleTool(kind?.tools ?? [], f.tools, name); setForm({ ...f, tools }); onDraft(draftOf({ ...f, tools }, kinds, false)) }
+          return
+        }
+        if (key.name === "backspace") { setFilter([...filterRef.current].slice(0, -1).join("")); return setCursor(0) }
+        // Any other printable key edits the filter.
+        if (!key.ctrl && !key.meta && key.sequence && [...key.sequence].length === 1 && key.sequence >= " ") { setFilter(filterRef.current + key.sequence); setCursor(0) }
+        return
+      }
+      case "chat":
+      case "work":
+        return // the chooser owns its keys
+      case "discard": {
+        if (key.name === "y" && !key.ctrl && !key.meta) return close()
+        if (key.name === "escape" || key.name === "n" || key.name === "return" || key.name === "enter") setForm({ ...f, mode: "list" })
+        return
+      }
+      default: {
+        if (key.name === "escape") return isDirty(f) ? setForm({ ...f, mode: "discard" }) : close()
+        if (key.name === "up" || key.name === "down") return setForm({ ...f, field: moveField(f.editing, f.field, key.name === "up" ? -1 : 1) })
+        if (key.name === "return" || key.name === "enter") openField(f)
+      }
     }
-    // models
-    if (key.name === "up" || key.name === "down") return setCursor(cursor === 0 ? 1 : 0)
-    if (key.name === "left" || key.name === "right") {
-      const options = modelOptions(choices, f.editing)
-      const lane = cursor === 0 ? "chat" : "work"
-      const now = modelIndex(options, f[lane])
-      const next = options[(now + (key.name === "right" ? 1 : options.length - 1)) % options.length]!
-      const updated = { ...f, [lane]: next.id }
-      setForm(updated)
-      onDraft(draftOf(updated, kinds, false))
-      return
-    }
-    if (key.name === "return" || key.name === "enter") finish(f)
   })
 
-  if (proposal) return <SavePrompt theme={theme} proposal={proposal} onAnswer={(yes) => { if (formRef.current) close(); onDecide(yes) }} />
+  if (proposal) return <SavePrompt theme={theme} proposal={proposal} onAnswer={onDecide} />
 
   const head = (
     <box flexDirection="row" justifyContent="space-between" flexShrink={0}>
@@ -191,104 +236,214 @@ export function MinionPanel({ theme, preset = "", page, loaded, check, choices, 
         <span fg={theme.dim}> | </span>
         <span fg={theme.accent}>{`ultra${preset ? ` · ${preset}` : ""} · minions`}</span>
       </text>
-      <text fg={theme.dim} onMouseDown={() => (form ? close() : onBack())}>Back (esc)</text>
+      <text fg={theme.dim} onMouseDown={() => {
+        if (!form) return onBack()
+        // The editor owns the brief while it is open: take it into the form before asking whether anything changed.
+        const synced = syncBrief(form)
+        if (isDirty(synced)) setForm({ ...synced, mode: "discard" })
+        else close()
+      }}>Back (esc)</text>
     </box>
   )
 
   if (form) {
     const kind = kindOf(form, kinds)
-    const id = `${kind?.prefix ?? ""}${form.suffix}`
-    const errors = check?.errors ?? []
-    const mine = errorsFor(form.step, errors)
-    const options = modelOptions(choices, form.editing)
-    const label = (lane: "chat" | "work") => options[modelIndex(options, form[lane])]?.label ?? "session default"
-    const editorWidth = Math.max(20, width - 10)
+    const prefix = kind?.prefix ?? ""
+    const id = `${prefix}${form.suffix}`
+    const result = freshCheck(check, id)
+    const errors = result?.errors ?? []
+    const stop = blockers(form, kinds, check, arrived(form))
+    const title = form.editing ? `Edit ${id}` : `Add a ${form.kind || "minion"}`
+    const shell = (body: unknown, hint: string) => (
+      <box flexDirection="column" flexGrow={1} backgroundColor={theme.bg} paddingTop={1}>
+        {head}
+        <box flexDirection="column" flexGrow={1} flexBasis={0} minHeight={0} paddingTop={1} paddingLeft={2} gap={1}>
+          <text fg={theme.accent} wrapMode="none">{title}</text>
+          {body as never}
+          <text fg={theme.dim} wrapMode="none">{hint}</text>
+        </box>
+      </box>
+    )
+
+    if (form.mode === "kind") {
+      return shell(
+        <box flexDirection="column" flexShrink={0}>
+          <text fg={theme.dim} wrapMode="none">Which kind of minion?</text>
+          {kinds.map((k, i) => <text key={k.kind} fg={i === cursor ? theme.selFg : theme.fg} bg={i === cursor ? theme.selBg : undefined} wrapMode="none">{`  ${i === cursor ? "▸" : " "} ${k.kind}  (${k.used} added)`}</text>)}
+        </box>,
+        formHint("kind", form.field, false),
+      )
+    }
+
+    if (form.mode === "discard") {
+      return shell(
+        <box flexDirection="column" flexShrink={0} gap={1}>
+          <text fg={theme.warn} wrapMode="word">{discardTitle(form, kinds)}</text>
+          <box flexDirection="row" gap={4}>
+            <text fg={theme.selFg} bg={theme.selBg} onMouseDown={() => setForm({ ...form, mode: "list" })}>{"▸ [ No, keep editing ]"}</text>
+            <text fg={theme.fg} onMouseDown={() => close()}>{"  [ Yes, discard ]"}</text>
+          </box>
+        </box>,
+        formHint("discard", form.field, false),
+      )
+    }
+
+    if (form.mode === "brief") {
+      const err = briefError(live)
+      return (
+        <box flexDirection="column" flexGrow={1} backgroundColor={theme.bg} paddingTop={1}>
+          {head}
+          <box flexDirection="column" flexGrow={1} flexBasis={0} minHeight={0} paddingTop={1} paddingLeft={2}>
+            <text fg={theme.accent} wrapMode="none">{`${title} · Brief`}</text>
+            <box flexGrow={1} flexBasis={0} minHeight={3} border borderStyle="rounded" borderColor={theme.accent} width={Math.max(20, width - 6)}>
+              <textarea
+                ref={(r: unknown) => { area.current = r as { plainText: string } | null }}
+                focused
+                flexGrow={1}
+                wrapMode="word"
+                initialValue={form.brief}
+                textColor={theme.fg}
+                focusedTextColor={theme.fg}
+                backgroundColor={theme.bg}
+                focusedBackgroundColor={theme.bg}
+                cursorColor={theme.accent}
+                keyBindings={BRIEF_KEYS}
+                onContentChange={() => { if (area.current) setLive(area.current.plainText) }}
+              />
+            </box>
+            <text fg={theme.dim} wrapMode="none">{`${bytesOf(live)} · added after the lane's own instructions · no limit, but it is sent on every turn`}</text>
+            {err ? <text fg={theme.warn} wrapMode="none">{err}</text> : null}
+            <text fg={theme.dim} wrapMode="none">{formHint("brief", form.field, false)}</text>
+          </box>
+        </box>
+      )
+    }
+
+    if (form.mode === "tools") {
+      const all = kind?.tools ?? []
+      const names = filterTools(all, filter)
+      const w = toolWindow(names.length, cursor)
+      return shell(
+        <box flexDirection="column" flexShrink={0}>
+          <text fg={theme.dim} wrapMode="none">{`filter: ${filter}▏ · ${names.length} of ${all.length}`}</text>
+          <text fg={theme.dim} wrapMode="none">{w.above ? `    ↑ ${w.above} more` : " "}</text>
+          {names.length === 0 ? <text fg={theme.dim} wrapMode="none">{"    no tool matches"}</text> : names.slice(w.first, w.first + TOOL_ROWS).map((t, j) => {
+            const i = w.first + j
+            const on = t === ALWAYS_TOOL || !form.tools || form.tools.includes(t)
+            return <text key={t} fg={i === cursor ? theme.selFg : theme.fg} bg={i === cursor ? theme.selBg : undefined} wrapMode="none">{`  ${i === cursor ? "▸" : " "} [${on ? "x" : " "}] ${t}${t === ALWAYS_TOOL ? "  (always)" : ""}`}</text>
+          })}
+          <text fg={theme.dim} wrapMode="none">{w.below ? `    ↓ ${w.below} more` : " "}</text>
+          {errorsFor("tools", errors).map((e, i) => <text key={i} fg={theme.warn} wrapMode="none">{e.text}</text>)}
+        </box>,
+        formHint("tools", form.field, false),
+      )
+    }
+
+    if (form.mode === "chat" || form.mode === "work") {
+      const lane = form.mode
+      const options = modelOptions(choices, form.editing)
+      const detail = (o: { id: string | null }) => o.id === null ? "leave it as it is now" : "inherit the model of this session"
+      return shell(
+        <ModelChooser
+          theme={theme}
+          title={`${lane} model`}
+          choices={choices}
+          lead={options.filter((o) => o.id === null || o.id === "").map((o) => ({ id: o.id, label: o.label, detail: detail(o) }))}
+          current={form[lane]}
+          onPick={(picked) => pickModel(form, lane, picked)}
+          onBack={() => setForm({ ...form, mode: "list" })}
+        />,
+        formHint(lane, form.field, false),
+      )
+    }
+
+    // The field list.
+    const typing = form.mode === "name"
+    const nameErr = nameError(prefix, form.suffix)
+    const mark = (field: Field) => (form.field === field ? "▸" : " ")
+    const onRow = (field: Field) => form.field === field
+    const rowFg = (field: Field) => (onRow(field) ? theme.selFg : theme.fg)
+    const rowBg = (field: Field) => (onRow(field) ? theme.selBg : undefined)
+    const rowText = (field: "brief" | "tools" | "chat" | "work") => `${mark(field)} ${LABELS[field].padEnd(7)}${fieldValue(form, kinds, choices, field, bytesOf)}`
+    const lines = (field: Field): string[] => {
+      const out: string[] = []
+      if (field === "name") {
+        if (nameErr) out.push(nameErr)
+        else if (form.suffix && result && !errors.some((e) => e.field === "name" || e.field === "kind")) out.push(`✓ ${id}${result.alias ? ` · alias ${result.alias}` : ""}`)
+        else if (form.suffix && !result) out.push(`✓ ${id}`)
+      }
+      if (field === "brief" && briefError(form.brief)) out.push(briefError(form.brief))
+      for (const e of errorsFor(field, errors)) if (!(field === "name" && nameErr) && !out.includes(e.text)) out.push(e.text)
+      return out
+    }
+    const note = (field: Field) => lines(field).map((t, i) => {
+      const good = field === "name" && t.startsWith("✓")
+      return <text key={`${field}${i}`} fg={good ? theme.dim : theme.warn} wrapMode="none">{`          ${t}`}</text>
+    })
     return (
       <box flexDirection="column" flexGrow={1} backgroundColor={theme.bg} paddingTop={1}>
         {head}
         <box flexDirection="column" flexGrow={1} flexBasis={0} minHeight={0} paddingTop={1} paddingLeft={2} gap={1}>
-          <text fg={theme.accent} wrapMode="none">{form.editing ? `Edit ${id}` : `Add a minion${form.kind ? ` · ${form.kind}` : ""}`}</text>
-          {(["kind", "name", "brief", "tools", "models"] as Step[]).filter((s) => !(s === "kind" && kinds.length <= 1) && !(s === "name" && form.editing)).map((s) => (
-            <box key={s} flexDirection="column" flexShrink={0}>
-              <text fg={s === form.step ? theme.accent : theme.dim} wrapMode="none">{`${s === form.step ? "▸" : " "} ${STEP_NAMES[s]}`}</text>
-              {s === "kind" && form.step === "kind" ? kinds.map((k, i) => <text key={k.kind} fg={i === cursor ? theme.selFg : theme.fg} bg={i === cursor ? theme.selBg : undefined} wrapMode="none">{`    ${i === cursor ? "▸" : " "} ${k.kind}  (${k.used} added)`}</text>) : null}
-              {s === "kind" && form.step !== "kind" ? <text fg={theme.dim} wrapMode="none">{`    ${form.kind}`}</text> : null}
-              {s === "name" && form.step === "name" ? (
-                <box flexDirection="row" height={1} flexShrink={0} paddingLeft={4}>
-                  <text fg={theme.dim} wrapMode="none">{kind?.prefix ?? ""}</text>
-                  <input
-                    value={form.suffix}
-                    focused
-                    width={Math.max(8, 40)}
-                    placeholder="name"
-                    placeholderColor={theme.dim}
-                    textColor={theme.fg}
-                    focusedTextColor={theme.fg}
-                    backgroundColor={theme.bg}
-                    focusedBackgroundColor={theme.bg}
-                    cursorColor={theme.accent}
-                    onInput={(value: string) => {
-                      const next = { ...form, suffix: value.trim() }
-                      setForm(next)
-                      onDraft(draftOf(next, kinds, false))
-                    }}
-                    onSubmit={() => { if (form.suffix && errorsFor("name", errors).length === 0) { const n = nextStep(form, kinds); if (n) go(form, n) } }}
-                  />
-                </box>
-              ) : null}
-              {s === "name" && form.step !== "name" ? <text fg={theme.dim} wrapMode="none">{`    ${id}`}</text> : null}
-              {s === "brief" && form.step === "brief" ? (
-                form.editing && !brief.current && !(loaded && loaded.id === id) ? <text fg={theme.dim} wrapMode="none">{"    loading the brief…"}</text> : (
-                  <box flexDirection="column" flexShrink={0} paddingLeft={4}>
-                    <box height={Math.max(3, Math.min(8, height - 22))} border borderStyle="rounded" borderColor={theme.accent} width={editorWidth}>
-                      <textarea
-                        ref={(r: unknown) => { area.current = r as { plainText: string } | null }}
-                        focused
-                        flexGrow={1}
-                        wrapMode="word"
-                        initialValue={form.brief || loaded?.brief || ""}
-                        textColor={theme.fg}
-                        focusedTextColor={theme.fg}
-                        backgroundColor={theme.bg}
-                        focusedBackgroundColor={theme.bg}
-                        cursorColor={theme.accent}
-                        keyBindings={BRIEF_KEYS}
-                        onContentChange={() => {
-                          // The draft is checked once typing pauses, never on every key.
-                          if (pause.current) clearTimeout(pause.current)
-                          pause.current = setTimeout(() => { const f = formRef.current; if (f && area.current) onDraft(draftOf(syncBrief(f), kinds, true)) }, BRIEF_PAUSE_MS)
-                        }}
-                      />
+          <text fg={theme.accent} wrapMode="none">{title}</text>
+          <box flexDirection="column" flexShrink={0}>
+            {fieldsOf(false).map((fl) => {
+              if (fl === "name") {
+                if (form.editing) return <text key={fl} fg={theme.dim} wrapMode="none">{`  ${LABELS.name.padEnd(7)}${id}`}</text>
+                return (
+                  <box key={fl} flexDirection="column" flexShrink={0}>
+                    <box flexDirection="row" height={1} flexShrink={0}>
+                      <text fg={typing ? theme.accent : rowFg("name")} bg={typing ? undefined : rowBg("name")} wrapMode="none">{`${mark("name")} ${LABELS.name.padEnd(7)}`}</text>
+                      {typing ? (
+                        <>
+                          <text fg={theme.dim} wrapMode="none">{prefix}</text>
+                          <input
+                            value={form.suffix}
+                            focused
+                            width={40}
+                            placeholder="name"
+                            placeholderColor={theme.dim}
+                            textColor={theme.fg}
+                            focusedTextColor={theme.fg}
+                            backgroundColor={theme.bg}
+                            focusedBackgroundColor={theme.bg}
+                            cursorColor={theme.accent}
+                            onInput={(value: string) => {
+                              const next = { ...form, suffix: value }
+                              setForm(next)
+                              // The name is checked here on every key; only a name that fits goes to the daemon.
+                              if (next.suffix && !nameError(prefix, next.suffix)) onDraft(draftOf(next, kinds, false))
+                            }}
+                            onSubmit={() => {
+                              const clean = form.suffix && !nameError(prefix, form.suffix) && !errors.some((e) => e.field === "name" || e.field === "kind")
+                              if (clean) setForm({ ...form, mode: "list", field: "brief" })
+                            }}
+                          />
+                          <text fg={theme.accent} wrapMode="none">{"  editing"}</text>
+                        </>
+                      ) : (
+                        <text fg={rowFg("name")} bg={rowBg("name")} wrapMode="none">{form.suffix ? id : "(not named yet)"}</text>
+                      )}
                     </box>
-                    <text fg={theme.dim} wrapMode="none">{`${sizeLabel(new TextEncoder().encode(form.brief).length)} · added after the lane's own instructions (no limit; it is sent on every turn, so long notes cost tokens)`}</text>
+                    {note("name")}
                   </box>
                 )
-              ) : null}
-              {s === "brief" && form.step !== "brief" ? <text fg={theme.dim} wrapMode="none">{`    ${form.brief.trim() ? sizeLabel(new TextEncoder().encode(form.brief).length) : "none"}`}</text> : null}
-              {s === "tools" && form.step === "tools" ? (() => {
-                const all = kind?.tools ?? []
-                const names = filterTools(all, filter)
-                const w = toolWindow(names.length, cursor)
+              }
+              if (fl === "save") {
                 return (
-                  <>
-                    <text fg={theme.dim} wrapMode="none">{`    filter: ${filter}▏ · ${names.length} of ${all.length}`}</text>
-                    <text fg={theme.dim} wrapMode="none">{w.above ? `      ↑ ${w.above} more` : " "}</text>
-                    {names.length === 0 ? <text fg={theme.dim} wrapMode="none">{"      no tool matches"}</text> : names.slice(w.first, w.first + TOOL_ROWS).map((t, j) => {
-                      const i = w.first + j
-                      const on = t === ALWAYS_TOOL || !form.tools || form.tools.includes(t)
-                      return <text key={t} fg={i === cursor ? theme.selFg : theme.fg} bg={i === cursor ? theme.selBg : undefined} wrapMode="none">{`    ${i === cursor ? "▸" : " "} [${on ? "x" : " "}] ${t}${t === ALWAYS_TOOL ? "  (always)" : ""}`}</text>
-                    })}
-                    <text fg={theme.dim} wrapMode="none">{w.below ? `      ↓ ${w.below} more` : " "}</text>
-                  </>
+                  <box key={fl} flexDirection="column" flexShrink={0}>
+                    <text fg={stop.length ? theme.dim : rowFg("save")} bg={stop.length ? undefined : rowBg("save")} wrapMode="none">{`${mark("save")} ${LABELS.save}${stop.length ? `  (${stop[0]})` : ""}`}</text>
+                  </box>
                 )
-              })() : null}
-              {s === "tools" && form.step !== "tools" ? <text fg={theme.dim} wrapMode="none">{`    ${form.tools ? `${form.tools.length} of ${kind?.tools.length ?? 0}` : "all"}`}</text> : null}
-              {s === "models" && form.step === "models" ? ["chat", "work"].map((lane, i) => <text key={lane} fg={i === cursor ? theme.selFg : theme.fg} bg={i === cursor ? theme.selBg : undefined} wrapMode="none">{`    ${i === cursor ? "▸" : " "} ${lane}: ‹ ${label(lane as "chat" | "work")} ›`}</text>) : null}
-              {s === form.step && mine.length ? mine.map((e, i) => <text key={i} fg={theme.warn} wrapMode="none">{`    ${e.text}`}</text>) : null}
-              {s === "name" && form.step === "name" && form.suffix && mine.length === 0 && check?.ok ? <text fg={theme.dim} wrapMode="none">{`    ✓ id ok · ${id}`}</text> : null}
-            </box>
-          ))}
-          <text fg={theme.dim} wrapMode="none">{form.step === "brief" ? "enter new line · tab next · esc back" : form.step === "tools" ? "type to filter · ↑↓ move · space turns a tool off or on · enter next · esc back" : form.step === "models" ? "↑↓ lane · ←→ model · enter asks to save · esc back" : "enter next · esc back"}</text>
+              }
+              return (
+                <box key={fl} flexDirection="column" flexShrink={0}>
+                  <text fg={rowFg(fl)} bg={rowBg(fl)} wrapMode="none">{rowText(fl)}</text>
+                  {note(fl)}
+                </box>
+              )
+            })}
+          </box>
+          <text fg={theme.dim} wrapMode="none">{formHint(form.mode, form.field, stop.length > 0)}</text>
         </box>
       </box>
     )
@@ -324,7 +479,7 @@ export function MinionPanel({ theme, preset = "", page, loaded, check, choices, 
   )
 }
 
-/** Enter makes a new line in the brief; Tab moves on (the panel's key handler takes it). */
+/** Enter makes a new line in the brief; Esc (the panel's key handler) closes the editor and keeps the text. */
 const BRIEF_KEYS = [
   { name: "return", action: "newline" as const },
   { name: "enter", action: "newline" as const },
@@ -333,3 +488,4 @@ const BRIEF_KEYS = [
   { name: "end", action: "line-end" as const },
   { name: "z", ctrl: true, action: "undo" as const },
 ]
+

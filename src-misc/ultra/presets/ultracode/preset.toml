@@ -14,7 +14,7 @@ order = 2
 ready = true
 singles = ["chief", "clerk"]
 lineup = ["chief", "clerk", "coder-alice", "coder-bob", "coder-charlie", "code-tester", "code-reviewer"]
-commands = ["model", "minion", "preset", "status", "budget", "target", "checklist", "lane", "tasks", "land", "leave"]
+commands = ["model", "minion", "clear", "status", "budget", "shelf", "target", "checklist", "lane", "tasks", "land", "leave"]
 
 # No count cap and no brief size cap: a user may add any number of coder lanes.
 [[extend]]

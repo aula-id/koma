@@ -11,20 +11,15 @@ workflow = "casual"
 order = 1
 singles = ["chief", "clerk"]
 lineup = ["chief", "clerk", "coder"]
-commands = ["model", "minion", "preset", "status", "budget", "target", "checklist", "leave"]
+commands = ["model", "minion", "clear", "status", "budget", "shelf", "leave"]
 
 [[extend]]
 kind = "coder"
 prefix = "coder-"
 role = "coder"
 
-# The preflight checklist. Code work waits for the target branch; in casual it
-# defaults to the branch that is checked out now, after one confirm.
-[[checklist]]
-slot = "target_branch"
-hard = true
-
-# Casual has no git of its own: coders edit the files of the user's folder.
+# Casual has no target branch and no checklist: coders edit the checked-out
+# branch of the user's folder, like the normal agent.
 [host]
 git = "none"
 worktrees = false

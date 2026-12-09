@@ -25,6 +25,8 @@ export type Vocab = {
   commands: string[]
 }
 
+const CLEAR_DETAIL = "delete this room and start over: asks first, then the preset picker"
+
 export const SECURITY_VOCAB: Vocab = {
   preset: "security",
   layout: "security",
@@ -46,8 +48,9 @@ export const SECURITY_VOCAB: Vocab = {
 export const ULTRA_SECURITY_VOCAB: Vocab = (() => {
   const minion = { label: "/minion", detail: "add, edit or delete your own minions", insert: "/minion" }
   const at = SECURITY_ROSTER.commands.findIndex((c) => c.label === "/model") + 1
-  const commands = [...SECURITY_ROSTER.commands.slice(0, at), minion, ...SECURITY_ROSTER.commands.slice(at)]
-  return { ...SECURITY_VOCAB, roster: { ...SECURITY_ROSTER, commands, screens: [...SECURITY_ROSTER.screens, "/minion"] }, commands: [...SECURITY_VOCAB.commands.slice(0, 1), "minion", ...SECURITY_VOCAB.commands.slice(1)] }
+  const clear = { label: "/clear", detail: CLEAR_DETAIL, insert: "/clear" }
+  const commands = [...SECURITY_ROSTER.commands.slice(0, at), minion, clear, ...SECURITY_ROSTER.commands.slice(at)]
+  return { ...SECURITY_VOCAB, roster: { ...SECURITY_ROSTER, commands, screens: [...SECURITY_ROSTER.screens, "/minion"] }, commands: [...SECURITY_VOCAB.commands.slice(0, 1), "minion", "clear", ...SECURITY_VOCAB.commands.slice(1)] }
 })()
 
 /** What each person does, by avatar id, then by role. A user lane without an entry is just named. */
@@ -81,7 +84,9 @@ export function peopleFrom(lineup: LineupMember[]): Suggestion[] {
 const COMMAND_COPY: Record<string, { detail: string; screen: boolean }> = {
   model: { detail: "choose the model each minion runs", screen: true },
   minion: { detail: "add, edit or delete your own minions", screen: true },
+  clear: { detail: CLEAR_DETAIL, screen: false },
   status: { detail: "the checklist and every lane at a glance", screen: true },
+  shelf: { detail: "team notes: search, open, delete", screen: true },
   budget: { detail: "spend limits per lane and for all of /ultra; /budget +5 raises this goal's", screen: false },
   target: { detail: "pick the branch the finished work lands on", screen: true },
   checklist: { detail: "what must be set before code work starts", screen: true },
@@ -109,8 +114,7 @@ const CHAT_TIPS = [
   "Shift+Enter or Ctrl+J starts a new line",
   "Ctrl+V pastes an image from the clipboard; a long paste or an image path becomes a chip",
   "Tab completes a command or a name",
-  "/target picks the branch the work lands on, /checklist shows what is set",
-  "/status shows the checklist and every lane",
+  "/status shows every lane",
   "Ctrl+C or Esc stops what is being said; /leave goes back to the chat",
   "/stop coder or /stop all cuts off the work",
   "Esc twice clears the draft; Up on the empty box brings it back",
@@ -154,7 +158,7 @@ export function vocabFor(hello: Partial<HelloInfo> | null | undefined): Vocab {
     placeholder: swarm ? `Ask the chief…   ${hints}` : `Ask the team…  (${who})`,
     empty: swarm
       ? ["Ask the chief to start. It plans the work and the coders take a task each, in their own worktrees.", "/tasks, /lane <name>, /target and /status open full screen."]
-      : ["Ask the team to start. The chief hands code changes to the coder.", `${lane ? `${lane.label} talks to a lane directly. ` : ""}/status, /target and /checklist open full screen.`],
+      : ["Ask the team to start. The chief hands code changes to the coder.", `${lane ? `${lane.label} talks to a lane directly. ` : ""}/status opens full screen.`],
     roster: { people, commands: cmds.rows, screens: cmds.screens },
     ink,
     commands: cmds.known,

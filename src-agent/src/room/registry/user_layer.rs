@@ -335,6 +335,23 @@ fn prefix_of<'a>(base: &'a Registry, kind: &str) -> &'a str {
     base.preset.extend.iter().find(|e| e.kind == kind).map(|e| e.prefix.as_str()).unwrap_or("")
 }
 
+/// Unicode format (Cf) and line/paragraph separator characters: bidi overrides and isolates,
+/// zero-width marks, the BOM, invisible operators and tag characters. They render as nothing or
+/// reorder text, so neither a display name nor a brief may carry them. The zero-width joiner
+/// (U+200D) is the one exception: emoji sequences need it and it cannot reorder or spoof text on
+/// its own. The list is the full Cf category (no general-category crate is in the tree); the
+/// terminal's `room-minion.ts` applies the same rule with `\p{Cf}`.
+pub(crate) fn is_format_char(c: char) -> bool {
+    matches!(c,
+        '\u{00AD}' | '\u{0600}'..='\u{0605}' | '\u{061C}' | '\u{06DD}' | '\u{070F}'
+        | '\u{0890}'..='\u{0891}' | '\u{08E2}' | '\u{180E}'
+        | '\u{200B}'..='\u{200C}' | '\u{200E}'..='\u{200F}' | '\u{2028}'..='\u{202E}'
+        | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}'
+        | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}'
+        | '\u{110BD}' | '\u{110CD}' | '\u{13430}'..='\u{1343F}' | '\u{1BCA0}'..='\u{1BCA3}'
+        | '\u{1D173}'..='\u{1D17A}' | '\u{E0001}' | '\u{E0020}'..='\u{E007F}')
+}
+
 /// The rules that look at one entry alone (L2, L5, L6, L8, L9, L10 display).
 fn check_entry<'a>(base: &Registry, m: &'a UserMinion, ids: &mut BTreeSet<&'a str>) -> Result<Accepted, Violation> {
     let id = m.id.as_str();
@@ -375,13 +392,13 @@ fn check_entry<'a>(base: &Registry, m: &'a UserMinion, ids: &mut BTreeSet<&'a st
         if b.contains("{{") {
             return Err(bad(id, "L9", "Briefs can't contain {{.".into()));
         }
-        if b.contains('\0') || b.contains('\x1b') {
+        if b.chars().any(|c| (c.is_control() && c != '\n' && c != '\t') || is_format_char(c)) {
             return Err(bad(id, "L9", "Briefs can't contain control bytes.".into()));
         }
     }
     let display = m.display.as_deref().map(str::trim).filter(|d| !d.is_empty());
     if let Some(d) = display {
-        if d.chars().count() > MAX_DISPLAY_CHARS || d.chars().any(char::is_control) {
+        if d.chars().count() > MAX_DISPLAY_CHARS || d.chars().any(|c| c.is_control() || is_format_char(c)) {
             return Err(bad(id, "L10", format!("A display name is at most {MAX_DISPLAY_CHARS} printable characters.")));
         }
     }

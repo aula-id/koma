@@ -1,5 +1,4 @@
-//! The casual policy: its assets, the hard check on the target branch (every gate
-//! point), owned paths, finishing without a probe, and a whole room run by a
+//! The casual policy: its assets, no target branch and no checklist, owned paths, finishing without a probe, and a whole room run by a
 //! scripted model.
 
 use std::collections::HashMap;
@@ -17,7 +16,7 @@ use crate::dto::chat::{ChatMessage, FunctionCall, ToolCall};
 use crate::room::actor::{spawn_room, ActorMsg, BuiltinHost, LaneRef, RoomConfig, RoomEvent, RoomHandle, RoomToolRouter};
 use crate::room::clerk::Clerk;
 use crate::room::lane::{LaneKind, ModelClient, ModelReply, ModelRequest, ToolRouter, ToolSpec};
-use crate::room::policy::checklist::{REFUSAL, WRITE_TOOLS};
+use crate::room::policy::checklist::WRITE_TOOLS;
 use crate::room::policy::target::Target;
 use crate::room::registry::{load, source, Registry, RegistryHandle};
 use crate::room::types::AssignmentKind as K;
@@ -142,7 +141,7 @@ fn the_casual_preset_builds_with_its_lineup_and_unique_aliases() {
 }
 
 #[test]
-fn the_chief_gets_the_casual_delegate_enum_and_the_only_ask_tool() {
+fn the_chief_gets_the_casual_delegate_enum_and_no_target_tool() {
     let reg = casual();
     let policy = CasualPolicy;
     let tools = include_str!("../../../../../src-misc/ultra/presets/casual/roles/chief/tools.toml");
@@ -151,14 +150,13 @@ fn the_chief_gets_the_casual_delegate_enum_and_the_only_ask_tool() {
     }
     assert!(!tools.contains("\"verification\"") && !tools.contains("\"probe\""));
     let has = |role: &str| reg.role(role).expect("role").tools.iter().any(|t| t.handler == "ask_target_branch");
-    assert!(has("chief"));
-    assert!(!has("coder") && !has("clerk"));
+    assert!(!has("chief") && !has("coder") && !has("clerk"), "casual has no target tool");
 }
 
 #[test]
 fn ask_target_branch_in_another_roles_tools_is_refused_at_load() {
     let mut tree = source::embedded_tree("casual");
-    let chief_tools = tree["roles/chief/tools.toml"].clone();
+    let chief_tools = source::embedded_tree("ultracode")["roles/chief/tools.toml"].clone();
     let ask = chief_tools[chief_tools.find("[[tool]]\nname = \"ask_target_branch\"").expect("ask")..].split("[[tool]]").nth(1).expect("block").to_string();
     let coder = format!("{}\n[[tool]]{}", tree["roles/coder/tools.toml"], ask);
     tree.insert("roles/coder/tools.toml".into(), coder);
@@ -179,7 +177,7 @@ fn casual_kinds_routing_and_flags() {
     assert_eq!(p.clerk_flag_roles(), &["coder"]);
     assert!(!p.oracle());
     assert_eq!(p.host(), GitMode::None);
-    assert_eq!(p.checklist(), &[SlotDecl { id: "target_branch", hard: true }]);
+    assert!(p.checklist().is_empty(), "casual has no checklist and no target");
     assert!(!p.confines_writes(&reg));
     assert!(p.confines_writes(&casual_with(2, false)));
 }
@@ -187,33 +185,24 @@ fn casual_kinds_routing_and_flags() {
 // ---- the hard check, table-driven over the gate points ----
 
 #[test]
-fn with_the_slot_empty_a_code_batch_is_refused_and_leaves_no_row_but_investigation_runs() {
+fn a_code_batch_needs_no_target_and_nothing_gates_it() {
     let co = coordinator(casual_with(1, false), None);
     let out = delegate(&co, "g1", "d1", one("coder", "code"));
-    assert_eq!(out, json!({ "error": REFUSAL }));
-    assert_eq!(rows(&co), 0, "a refused delegate left a row behind");
-    assert!(co.active_work().is_none());
-    // Light, read-only work needs no target.
-    let ok = delegate(&co, "g1", "d2", one("coder", "investigation"));
-    assert!(!is_err(&ok), "{ok}");
+    assert!(!is_err(&out), "{out}");
+    assert_eq!(rows(&co), 1);
+    assert_eq!(co.checklist_refusal(None, &[K::Code]), None);
     assert_eq!(co.checklist_refusal(None, &[K::Investigation]), None);
-    assert_eq!(co.checklist_refusal(None, &[K::Code]).as_deref(), Some(REFUSAL));
-    assert_eq!(co.chat_write_refusal().as_deref(), Some(REFUSAL));
+    assert_eq!(co.chat_write_refusal(), None);
+    assert!(co.checklist_views().is_empty(), "casual shows no checklist");
 }
 
 #[test]
-fn the_user_sets_the_target_and_the_same_batch_is_accepted() {
+fn casual_has_no_target_to_set_or_clear() {
     let ws = repo("set");
     let co = coordinator(casual_with(1, false), Some(ws.clone()));
-    assert!(is_err(&delegate(&co, "g1", "d1", one("coder", "code"))));
-    // main is the default branch: the user must confirm it.
-    assert!(co.set_target(branch("main"), false).unwrap_err().contains("default branch"));
-    co.set_target(branch("main"), true).expect("set");
-    let views = co.checklist_views();
-    assert_eq!(views[0].value, Some(branch("main")));
-    assert_eq!(views[0].set_by.as_deref(), Some("user"));
-    let out = delegate(&co, "g1", "d1", one("coder", "code"));
-    assert!(!is_err(&out), "{out}");
+    assert!(co.set_target(branch("main"), true).unwrap_err().contains("no target branch"));
+    assert!(co.clear_target().unwrap_err().contains("no target branch"));
+    assert!(co.checklist_views().is_empty());
     let _ = std::fs::remove_dir_all(&ws);
 }
 
@@ -227,106 +216,38 @@ fn no_model_tool_can_fill_the_slot() {
     }
     let lane = Caller::Lane { avatar: "coder".into(), assignment_id: "x".into() };
     assert!(is_err(&co.call(&lane, "group_finish", &json!({ "report": "r" })).value));
-    assert!(co.checklist_views()[0].value.is_none());
+    assert!(co.checklist_views().is_empty());
 }
 
 #[test]
-fn the_target_is_locked_while_a_goal_holds_code_work_and_unlocked_at_finish() {
-    let ws = repo("lock");
-    let co = coordinator(casual_with(1, false), Some(ws.clone()));
-    co.set_target(branch("main"), true).expect("set");
-    assert!(!is_err(&delegate(&co, "g1", "d1", one("coder", "code"))));
-    let locked = co.checklist_views()[0].locked_by.clone();
-    assert!(locked.is_some());
-    let e = co.set_target(branch("main"), true).unwrap_err();
-    assert!(e.starts_with("TargetLocked") && e.contains("main"), "{e}");
-    assert!(co.clear_target().unwrap_err().starts_with("TargetLocked"));
-    complete(&co, K::Code);
-    assert!(!is_err(&finish(&co, false)), "finish");
-    assert!(co.checklist_views()[0].locked_by.is_none(), "the goal ended: the lock goes");
-    co.clear_target().expect("editable between goals");
-    assert!(co.checklist_views()[0].value.is_none());
-    let _ = std::fs::remove_dir_all(&ws);
-}
-
-#[test]
-fn casual_takes_only_the_checked_out_branch() {
-    let ws = repo("branches");
-    git(&ws, &["branch", "feat/login"]);
-    let co = coordinator(casual_with(1, false), Some(ws.clone()));
-    assert!(co.set_target(branch("feat/login"), true).unwrap_err().contains("checked-out branch, main"));
-    let new = Target { kind: "new".into(), name: Some("x".into()), from: Some("abc".into()) };
-    assert!(co.set_target(new, true).unwrap_err().contains("never creates branches"));
-    let workspace = Target { kind: "workspace".into(), name: None, from: None };
-    assert!(co.set_target(workspace, true).unwrap_err().contains("git repository"));
-    assert!(co.set_target(Target { kind: "tag".into(), name: Some("x".into()), from: None }, true).is_err());
-    assert!(co.set_target(Target { kind: "branch".into(), name: None, from: None }, true).is_err());
-    git(&ws, &["checkout", "-q", "feat/login"]);
-    co.set_target(branch("feat/login"), false).expect("a non-default branch needs no extra confirm");
-    let _ = std::fs::remove_dir_all(&ws);
-}
-
-#[test]
-fn a_detached_head_offers_no_yes_and_outside_a_repo_the_value_is_workspace() {
+fn code_runs_on_a_detached_head_and_outside_a_repo_without_any_target() {
     let ws = repo("detached");
     git(&ws, &["checkout", "-q", "--detach"]);
     let co = coordinator(casual_with(1, false), Some(ws.clone()));
-    let e = co.set_target(branch("main"), true).unwrap_err();
-    assert!(e.contains("not on a branch") && e.contains("detached at"), "{e}");
-    let ask = co.target_ask("why");
-    assert!(ask.detached.is_some() && ask.current.is_empty() && ask.repo);
+    assert!(!is_err(&delegate(&co, "g1", "d1", one("coder", "code"))));
     let _ = std::fs::remove_dir_all(&ws);
 
     let plain = temp("plain");
     let co = coordinator(casual_with(1, false), Some(plain.clone()));
-    let ask = co.target_ask("why");
-    assert!(!ask.repo && ask.candidates.is_empty());
-    assert!(co.set_target(branch("main"), true).unwrap_err().contains("not a git repository"));
-    let workspace = Target { kind: "workspace".into(), name: None, from: None };
-    co.set_target(workspace.clone(), false).expect("edit in place");
-    assert_eq!(co.checklist_views()[0].value, Some(workspace));
     assert!(!is_err(&delegate(&co, "g1", "d1", one("coder", "code"))));
     let _ = std::fs::remove_dir_all(&plain);
 }
 
 #[test]
-fn a_branch_switch_after_the_confirm_clears_the_slot_and_reopens_the_ask() {
+fn a_branch_switch_never_refuses_or_cancels_code_work() {
     let ws = repo("switch");
     git(&ws, &["branch", "fix/typo"]);
-    let co = coordinator(casual_with(1, false), Some(ws.clone()));
-    co.set_target(branch("main"), true).expect("set");
+    let co = coordinator(casual_with(2, true), Some(ws.clone()));
+    let two = json!([
+        { "avatar": "coder", "kind": "code", "prompt": "p", "owned_paths": ["a/"] },
+        { "avatar": "coder-bob", "kind": "code", "prompt": "p", "owned_paths": ["b/"] }
+    ]);
+    assert!(!is_err(&delegate(&co, "g1", "d1", two)));
     git(&ws, &["checkout", "-q", "fix/typo"]);
-    // The next code dispatch is refused with the canonical text, and the slot is cleared for good.
-    assert_eq!(delegate(&co, "g1", "d1", one("coder", "code")), json!({ "error": REFUSAL }));
-    assert!(co.checklist_views()[0].value.is_none());
-    assert_eq!(rows(&co), 0);
-    let reason = co.take_reask().expect("ask again");
-    assert_eq!(reason, "You switched to fix/typo. Code changes go on fix/typo?");
-    assert_eq!(co.take_reask(), None);
-    // The user confirms the new branch and the work goes.
-    co.set_target(branch("fix/typo"), false).expect("set again");
-    assert!(!is_err(&delegate(&co, "g1", "d2", one("coder", "code"))));
-    // A switch while a goal holds code work also clears the lock (no stuck lock behind a cleared slot).
-    git(&ws, &["checkout", "-q", "main"]);
-    co.recheck_target(&[K::Code]);
-    assert!(co.checklist_views()[0].value.is_none());
-    assert!(co.checklist_views()[0].locked_by.is_none());
-    let _ = std::fs::remove_dir_all(&ws);
-}
-
-#[test]
-fn a_started_code_assignment_is_dropped_at_the_actor_gate_when_the_slot_was_cleared() {
-    let ws = repo("gate5");
-    let co = coordinator(casual_with(1, false), Some(ws.clone()));
-    co.set_target(branch("main"), true).expect("set");
-    assert!(!is_err(&delegate(&co, "g1", "d1", one("coder", "code"))));
-    let id = co.active_work().expect("work").assignments[0].id.clone();
-    co.store().with_tx(crate::room::policy::target::clear).expect("clear");
-    let text = co.checklist_refusal(None, &[K::Code]).expect("refused");
-    co.cancel_for_checklist(&id, &text);
-    let a = co.active_work().expect("work").assignments.remove(0);
-    assert_eq!(a.status, crate::room::types::AssignmentStatus::Cancelled);
-    assert_eq!(a.result.as_deref(), Some(REFUSAL));
+    assert!(!is_err(&delegate(&co, "g1", "d2", json!([{ "avatar": "coder", "kind": "investigation", "prompt": "p" }]))));
+    let work = co.active_work().expect("work");
+    assert!(work.assignments.iter().filter(|a| a.kind == K::Code).all(|a| a.status != crate::room::types::AssignmentStatus::Cancelled));
+    assert_eq!(co.checklist_refusal(None, &[K::Code]), None);
     let _ = std::fs::remove_dir_all(&ws);
 }
 
@@ -336,7 +257,6 @@ fn a_started_code_assignment_is_dropped_at_the_actor_gate_when_the_slot_was_clea
 fn a_code_only_goal_and_a_question_only_goal_can_finish_without_a_probe() {
     let ws = repo("finish");
     let co = coordinator(casual_with(1, false), Some(ws.clone()));
-    co.set_target(branch("main"), true).expect("set");
     assert!(!is_err(&delegate(&co, "g1", "d1", one("coder", "code"))));
     assert!(is_err(&finish(&co, false)), "work still running");
     complete(&co, K::Code);
@@ -400,7 +320,6 @@ fn the_audit_has_the_generic_checks_and_no_unpublished_noise() {
 fn side_by_side_coders_must_own_disjoint_paths_and_overlaps_are_refused() {
     let ws = repo("owned");
     let co = coordinator(casual_with(2, true), Some(ws.clone()));
-    co.set_target(branch("main"), true).expect("set");
     let owned = |avatar: &str, paths: Value| json!([{ "avatar": avatar, "kind": "code", "prompt": "p", "owned_paths": paths }]);
     // No paths declared.
     let none = delegate(&co, "g1", "d1", one("coder", "code"));
@@ -428,7 +347,6 @@ fn side_by_side_coders_must_own_disjoint_paths_and_overlaps_are_refused() {
 fn a_coder_cannot_write_outside_its_owned_paths_but_may_inside_them() {
     let ws = repo("guard");
     let co = coordinator(casual_with(2, false), Some(ws.clone()));
-    co.set_target(branch("main"), true).expect("set");
     let out = delegate(&co, "g1", "d1", json!([{ "avatar": "coder", "kind": "code", "prompt": "p", "owned_paths": ["src/login.tsx"] }]));
     assert!(!is_err(&out), "{out}");
     let id = co.active_work().expect("work").assignments[0].id.clone();
@@ -445,7 +363,6 @@ fn a_coder_cannot_write_outside_its_owned_paths_but_may_inside_them() {
 
     // With the default of one coder at a time there is no confinement.
     let solo = coordinator(casual_with(1, false), Some(ws.clone()));
-    solo.set_target(branch("main"), true).expect("set");
     assert!(!is_err(&delegate(&solo, "g1", "d1", one("coder", "code"))));
     let sid = solo.active_work().expect("work").assignments[0].id.clone();
     assert_eq!(solo.lane_write_refusal(&sid, "write", &json!({ "path": "anything" })), None);
@@ -488,25 +405,14 @@ fn router(co: &Arc<Coordinator>, avatar: &str, kind: LaneKind, assignment: Optio
 }
 
 #[test]
-fn a_coder_chat_lane_is_read_only_until_the_user_sets_the_target_and_again_after_it_is_cleared() {
+fn a_coder_chat_lane_can_write_with_no_target() {
     let ws = repo("chat");
     let co = coordinator(casual_with(1, false), Some(ws.clone()));
     let (coder, _rx) = router(&co, "coder", LaneKind::Chat, None, false);
     for name in WRITE_TOOLS {
         assert!(coder.advertised().iter().any(|t| t.name == *name), "{name} is not offered, the test proves nothing");
-        assert_eq!(coder.run(&tool(name, json!({}))).result, REFUSAL, "{name}");
+        assert_eq!(coder.run(&tool(name, json!({}))).result, format!("ran {name}"), "{name}");
     }
-    for name in ["read", "grep"] {
-        assert_eq!(coder.run(&tool(name, json!({}))).result, format!("ran {name}"));
-    }
-    // A lane started before the slot was set can write after SetTarget (same router, not rebuilt).
-    co.set_target(branch("main"), true).expect("set");
-    for name in WRITE_TOOLS {
-        assert_eq!(coder.run(&tool(name, json!({}))).result, format!("ran {name}"), "{name} after SetTarget");
-    }
-    // And loses it when the slot is cleared again.
-    co.clear_target().expect("clear");
-    assert_eq!(coder.run(&tool("bash", json!({}))).result, REFUSAL);
     let _ = std::fs::remove_dir_all(&ws);
 }
 
@@ -514,7 +420,6 @@ fn a_coder_chat_lane_is_read_only_until_the_user_sets_the_target_and_again_after
 fn an_investigation_lane_is_read_only_whether_or_not_the_slot_is_set_and_bash_is_refused() {
     let ws = repo("readonly");
     let co = coordinator(casual_with(1, false), Some(ws.clone()));
-    co.set_target(branch("main"), true).expect("set");
     assert!(!is_err(&delegate(&co, "q", "d1", one("coder", "investigation"))));
     let id = co.active_work().expect("work").assignments[0].id.clone();
     let (lane, _rx) = router(&co, "coder", LaneKind::Work, Some(id), false);
@@ -528,35 +433,75 @@ fn an_investigation_lane_is_read_only_whether_or_not_the_slot_is_set_and_bash_is
 }
 
 #[test]
-fn a_code_lane_started_after_set_target_loses_write_when_the_slot_is_cleared() {
+fn a_code_lane_writes_with_no_target_and_keeps_writing_after_a_branch_switch() {
     let ws = repo("lane");
     let co = coordinator(casual_with(1, false), Some(ws.clone()));
-    co.set_target(branch("main"), true).expect("set");
     assert!(!is_err(&delegate(&co, "g1", "d1", one("coder", "code"))));
     let id = co.active_work().expect("work").assignments[0].id.clone();
     let (lane, _rx) = router(&co, "coder", LaneKind::Work, Some(id), false);
     assert_eq!(lane.run(&tool("write", json!({ "path": "a.rs" }))).result, "ran write");
     git(&ws, &["checkout", "-q", "-b", "other"]);
-    co.recheck_target(&[K::Code]);
-    assert_eq!(lane.run(&tool("write", json!({ "path": "a.rs" }))).result, REFUSAL);
+    assert_eq!(lane.run(&tool("write", json!({ "path": "a.rs" }))).result, "ran write");
     let _ = std::fs::remove_dir_all(&ws);
 }
 
 #[test]
-fn only_the_chief_can_ask_for_the_target_and_the_ask_writes_nothing() {
+fn the_chief_and_a_coder_share_notes_through_the_router_and_other_rooms_see_none() {
+    let co = coordinator(casual_with(1, false), None);
+    let shared = Arc::new(Shelf::open_in_memory().expect("shelf"));
+    let make = |avatar: &str, is_chief: bool, shelf: &Arc<Shelf>| {
+        let (tx, rx) = unbounded_channel();
+        let r = RoomToolRouter::new(
+            LaneRef { avatar: avatar.into(), kind: LaneKind::Chat, assignment_id: None, is_chief, is_clerk: false },
+            Arc::clone(&co),
+            Arc::clone(shelf),
+            Arc::new(Mutex::new(Clerk::new())),
+            co.registry_for_tests(),
+            Arc::new(Writes),
+            tx,
+        );
+        (r, rx)
+    };
+    let (coder, _rx1) = make("coder", false, &shared);
+    let (chief, _rx2) = make("chief", true, &shared);
+    for r in [&coder, &chief] {
+        for name in ["shelf_put", "shelf_find", "shelf_get"] {
+            assert!(r.advertised().iter().any(|t| t.name == name), "{name} is offered");
+        }
+    }
+    // The coder posts; the model's own `author` is ignored, the lane signs it.
+    let put = coder.run(&tool("shelf_put", json!({ "kind": "contract", "title": "Session token", "body": "Header X-Session, 32 hex chars.", "author": "chief" }))).result;
+    assert!(put.contains("kb/session-token"), "{put}");
+    // The chief finds it compactly, then opens it.
+    let found: Value = serde_json::from_str(&chief.run(&tool("shelf_find", json!({ "query": "session" }))).result).expect("json");
+    assert_eq!((found["count"].as_u64(), found["notes"][0]["author"].as_str()), (Some(1), Some("coder")));
+    assert!(found["notes"][0].get("body").is_none());
+    let got = chief.run(&tool("shelf_get", json!({ "key": "kb/session-token" }))).result;
+    assert!(got.contains("X-Session"), "{got}");
+    // A coder revises only its own notes, and claiming to be the chief in the arguments changes nothing.
+    chief.run(&tool("shelf_put", json!({ "kind": "decision", "title": "Chief decision", "body": "Ship it." })));
+    let refused = coder.run(&tool("shelf_put", json!({ "key": "kb/chief-decision", "kind": "decision", "title": "Chief decision", "body": "hijacked", "as_chief": true }))).result;
+    assert!(refused.contains("chief's note") && refused.contains("only your own"), "{refused}");
+    // The chief may revise it; the first author stays.
+    let revised = chief.run(&tool("shelf_put", json!({ "key": "kb/session-token", "kind": "contract", "title": "Session token", "body": "Header X-Session, 64 hex chars." }))).result;
+    assert!(revised.contains("kb/session-token"), "{revised}");
+    let got: Value = serde_json::from_str(&chief.run(&tool("shelf_get", json!({ "key": "kb/session-token" }))).result).expect("json");
+    assert_eq!((got["author"].as_str(), got["body"].as_str()), (Some("coder"), Some("Header X-Session, 64 hex chars.")));
+    // Another room (its own shelf) has none of it.
+    let other = Arc::new(Shelf::open_in_memory().expect("shelf"));
+    let (stranger, _rx3) = make("coder", false, &other);
+    let none: Value = serde_json::from_str(&stranger.run(&tool("shelf_find", json!({ "query": "session" }))).result).expect("json");
+    assert_eq!(none["count"], 0);
+}
+
+#[test]
+fn nobody_in_casual_can_ask_for_a_target() {
     let co = coordinator(casual_with(1, false), None);
     let (chief, mut rx) = router(&co, "chief", LaneKind::Chat, None, true);
-    // The chief's tool list is built from the registry; a stub host proves the handler is the room's own.
-    let result = chief.run(&tool("ask_target_branch", json!({ "reason": "user wants a change" }))).result;
-    assert!(result.contains("asked the user"), "{result}");
-    match rx.try_recv().expect("an actor message") {
-        ActorMsg::AskTarget { reason, by_chief } => assert!(by_chief && reason == "user wants a change"),
-        other => panic!("{other:?}"),
-    }
-    assert!(co.checklist_views()[0].value.is_none(), "the ask fills nothing");
-    let (coder, _rx) = router(&co, "coder", LaneKind::Chat, None, false);
-    let refused = coder.run(&tool("ask_target_branch", json!({ "reason": "x" }))).result;
+    let refused = chief.run(&tool("ask_target_branch", json!({ "reason": "user wants a change" }))).result;
     assert!(refused.contains("not available to this lane"), "{refused}");
+    assert!(rx.try_recv().is_err(), "no actor message");
+    assert!(co.checklist_views().is_empty());
 }
 
 // ---- a whole room, run by a scripted model ----
@@ -674,7 +619,7 @@ fn finished(co: &Coordinator) -> bool {
 }
 
 #[tokio::test]
-async fn a_code_only_goal_finishes_once_the_user_has_set_the_target() {
+async fn a_code_only_goal_finishes_with_no_target() {
     let ws = repo("accept");
     let mut room = room(
         vec![
@@ -687,17 +632,13 @@ async fn a_code_only_goal_finishes_once_the_user_has_set_the_target() {
         ],
         Some(ws.clone()),
     );
-    // The user's answer is the Chief's next input ("user set target main"); it delegates from there.
-    room.send(ActorMsg::SetTarget { target: branch("main"), confirm_default_branch: true });
-    room.wait("checklist", |e| matches!(e, RoomEvent::Checklist(s) if s[0].value.is_some())).await;
+    room.send(ActorMsg::User("change a.txt".into()));
     room.wait("dispatch", |e| matches!(e, RoomEvent::Visible { text, .. } if text.contains("do the thing"))).await;
     room.tick_until("the goal never finished", finished).await;
     let work = room.co.store().with_tx(store::latest_work).expect("work").expect("a work");
     assert_eq!(work.assignments.len(), 1);
     assert_eq!(work.assignments[0].status, crate::room::types::AssignmentStatus::Completed);
-    assert!(room.co.checklist_views()[0].locked_by.is_none());
-    // The chief was told the user chose the target.
-    assert!(room.inputs.lock().unwrap().iter().any(|(who, text)| who == "chief" && text.contains("user set target main")));
+    assert!(room.co.checklist_views().is_empty());
     let _ = std::fs::remove_dir_all(&ws);
 }
 
@@ -722,7 +663,7 @@ async fn an_investigation_runs_with_no_target_and_its_goal_finishes() {
     room.send(ActorMsg::User("how does auth work?".into()));
     room.wait("dispatch", |e| matches!(e, RoomEvent::Visible { text, .. } if text.contains("do the thing"))).await;
     room.tick_until("the question goal never finished", finished).await;
-    assert!(room.co.checklist_views()[0].value.is_none(), "no target was ever needed");
+    assert!(room.co.checklist_views().is_empty(), "no target was ever needed");
     // The write the investigation lane tried was refused as read-only; the read went through.
     let mut results = Vec::new();
     while let Ok(event) = room.handle.events.try_recv() {
@@ -736,76 +677,31 @@ async fn an_investigation_runs_with_no_target_and_its_goal_finishes() {
 }
 
 #[tokio::test]
-async fn code_work_without_a_target_is_refused_the_chief_asks_and_the_answer_reaches_it() {
+async fn code_work_goes_ahead_with_no_target_card_and_no_ask() {
     let ws = repo("ask");
-    git(&ws, &["branch", "feat/login"]);
     let mut room = room(
         vec![(
             "chief",
-            vec![
-                say("Trying.", vec![delegate_call("coder", "code", "g1")]),
-                say("Asking.", vec![tool("ask_target_branch", json!({ "reason": "the user wants a code change" }))]),
-                say("Waiting for your answer.", vec![]),
-            ],
+            vec![say("On it.", vec![delegate_call("coder", "code", "g1")]), say("Waiting.", vec![])],
         )],
         Some(ws.clone()),
     );
     room.send(ActorMsg::User("change a.txt".into()));
-    let events = room.wait("ask card", |e| matches!(e, RoomEvent::TargetAsk(_))).await;
-    let ask = events.iter().find_map(|e| if let RoomEvent::TargetAsk(a) = e { Some(a.clone()) } else { None }).expect("ask");
-    assert_eq!(ask.current, "main");
-    assert_eq!(ask.default_branch, "main");
-    assert_eq!(ask.candidates, vec!["feat/login".to_string(), "main".to_string()]);
-    assert_eq!(ask.reason, "the user wants a code change");
-    assert!(events.iter().any(|e| matches!(e, RoomEvent::Chief(t) if t.contains("You're on main"))));
-    assert!(room.co.active_work().is_none(), "the refused delegate left nothing behind");
-    assert!(room.co.checklist_views()[0].value.is_none());
-    // "Not now": the slot stays empty and the chief is told to stay read-only.
-    room.send(ActorMsg::ClearTarget);
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while !room.inputs.lock().unwrap().iter().any(|(_, t)| t.contains("declined to set a target; stay read-only")) {
-        assert!(tokio::time::Instant::now() < deadline, "the chief never heard the decline");
-        tokio::time::sleep(Duration::from_millis(20)).await;
+    let events = room.wait("dispatch", |e| matches!(e, RoomEvent::Visible { text, .. } if text.contains("do the thing"))).await;
+    assert!(!events.iter().any(|e| matches!(e, RoomEvent::TargetAsk(_) | RoomEvent::Checklist(_))));
+    assert!(room.co.active_work().is_some(), "the delegate was accepted at once");
+    // A branch switch reopens nothing, however many ticks pass.
+    git(&ws, &["checkout", "-q", "-b", "other"]);
+    for _ in 0..3 {
+        room.send(ActorMsg::Tick);
     }
-    // A refused answer comes back as a notice and fills nothing.
-    room.send(ActorMsg::SetTarget { target: branch("feat/login"), confirm_default_branch: false });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    while let Ok(event) = room.handle.events.try_recv() {
+        assert!(!matches!(event, RoomEvent::TargetAsk(_) | RoomEvent::Checklist(_)), "{event:?}");
+    }
+    room.send(ActorMsg::AskTarget { reason: "x".into(), by_chief: false });
     let events = room.wait("notice", |e| matches!(e, RoomEvent::Notice(_))).await;
-    assert!(events.iter().any(|e| matches!(e, RoomEvent::Notice(t) if t.contains("checked-out branch, main"))));
-    let _ = std::fs::remove_dir_all(&ws);
-}
-
-#[tokio::test]
-async fn declining_the_target_card_leaves_a_set_target_alone_and_says_nothing() {
-    let ws = repo("keep");
-    let room = room(vec![("chief", vec![say("ok", vec![])])], Some(ws.clone()));
-    room.co.set_target(branch("main"), true).expect("set");
-    room.send(ActorMsg::ClearTarget);
-    // A later user frame is handled after the clear, so once it lands the clear has been processed.
-    room.send(ActorMsg::Tick);
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(room.co.checklist_views()[0].value.is_some(), "Esc / No must not clear a set target");
-    assert!(!room.inputs.lock().unwrap().iter().any(|(_, t)| t.contains("stay read-only")), "no decline note when the slot was set");
-    let _ = std::fs::remove_dir_all(&ws);
-}
-
-#[tokio::test]
-async fn a_branch_switch_reopens_the_ask_on_the_next_tick() {
-    let ws = repo("reopen");
-    git(&ws, &["branch", "fix/typo"]);
-    let mut room = room(vec![("chief", vec![say("ok", vec![delegate_call("coder", "code", "g1")])])], Some(ws.clone()));
-    // Set directly, so the Chief is not woken by the answer before the branch changes.
-    room.co.set_target(branch("main"), true).expect("set");
-    git(&ws, &["checkout", "-q", "fix/typo"]);
-    room.send(ActorMsg::User("change it".into()));
-    // The chief's delegate is refused (the slot is cleared) and the card opens again on a tick.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while room.co.checklist_views()[0].value.is_some() {
-        assert!(tokio::time::Instant::now() < deadline, "the slot was never cleared");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    room.send(ActorMsg::Tick);
-    let events = room.wait("ask again", |e| matches!(e, RoomEvent::TargetAsk(_))).await;
-    assert!(events.iter().any(|e| matches!(e, RoomEvent::TargetAsk(a) if a.reason.contains("You switched to fix/typo") && a.current == "fix/typo")));
+    assert!(events.iter().any(|e| matches!(e, RoomEvent::Notice(t) if t.contains("no target branch"))));
     let _ = std::fs::remove_dir_all(&ws);
 }
 
@@ -831,6 +727,38 @@ async fn the_security_room_has_no_checklist_so_the_frames_never_appear() {
         }
     }
     assert!(!checklist);
+}
+
+#[tokio::test]
+async fn the_notes_panel_lists_the_notes_and_a_delete_answers_with_what_is_left() {
+    let registry = Arc::new(RegistryHandle::embedded_preset("casual").expect("registry"));
+    let shelf = Arc::new(Shelf::open_in_memory().expect("shelf"));
+    let co = Arc::new(Coordinator::new(WorkStore::open_in_memory().expect("store"), Arc::clone(&shelf), Arc::clone(&registry)));
+    let allow: Vec<String> = ["shelf_put".to_string()].to_vec();
+    for title in ["First note", "Second note"] {
+        shelf.call_as(&allow, "shelf_put", &json!({ "kind": "decision", "title": title, "body": "b", "author": "coder" })).expect("put");
+    }
+    let model = Arc::new(Scripted { replies: Default::default(), systems: Default::default(), inputs: Default::default() });
+    let mut handle = spawn_room(co, Arc::clone(&shelf), registry, model, Arc::new(Writes), RoomConfig::default());
+    let mut notes_after = async |msg: ActorMsg| {
+        handle.to_actor.send(msg).expect("send");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            match tokio::time::timeout_at(deadline, handle.events.recv()).await {
+                Ok(Some(RoomEvent::Notes(notes))) => return notes,
+                Ok(Some(_)) => {}
+                _ => panic!("no notes event"),
+            }
+        }
+    };
+    let listed = notes_after(ActorMsg::Notes).await;
+    assert_eq!(listed.iter().map(|n| n.title.as_str()).collect::<Vec<_>>(), ["First note", "Second note"]);
+    let left = notes_after(ActorMsg::DeleteNote { key: "kb/first-note".into() }).await;
+    assert_eq!(left.iter().map(|n| n.key.as_str()).collect::<Vec<_>>(), ["kb/second-note"]);
+    assert_eq!(shelf.notes().expect("notes").len(), 1, "the shelf lost it too");
+    // A key that is not a note is refused and nothing else goes.
+    let still = notes_after(ActorMsg::DeleteNote { key: "results/x".into() }).await;
+    assert_eq!(still.len(), 1);
 }
 
 #[test]
@@ -868,44 +796,3 @@ fn the_target_frames_round_trip_on_the_wire() {
     assert!(!checklist.is_history());
 }
 
-#[test]
-fn a_branch_switch_cancels_waiting_code_but_never_an_assignment_whose_lane_already_started() {
-    let ws = repo("recheck-started");
-    git(&ws, &["branch", "fix/typo"]);
-    let co = coordinator(casual_with(2, true), Some(ws.clone()));
-    co.set_target(branch("main"), true).expect("set");
-    let two = json!([
-        { "avatar": "coder", "kind": "code", "prompt": "p", "owned_paths": ["a/"] },
-        { "avatar": "coder-bob", "kind": "code", "prompt": "p", "owned_paths": ["b/"] }
-    ]);
-    let out = delegate(&co, "g1", "d1", two);
-    assert!(!is_err(&out), "{out}");
-    let ids: Vec<String> = co.active_work().expect("work").assignments.iter().map(|a| a.id.clone()).collect();
-    assert_eq!(ids.len(), 2);
-    git(&ws, &["checkout", "-q", "fix/typo"]);
-    // The first one's lane has started (the store still reads it as queued until the next tick).
-    let started = ids[0].clone();
-    assert!(co.recheck_target_with(&[K::Code], &|id| id == started));
-    let work = co.active_work().expect("work");
-    let st = |id: &str| work.assignments.iter().find(|a| a.id == id).unwrap().status;
-    assert_eq!(st(&ids[0]), crate::room::types::AssignmentStatus::Queued, "a started lane is left alone");
-    assert_eq!(st(&ids[1]), crate::room::types::AssignmentStatus::Cancelled);
-    assert!(co.assignment_pending(&ids[0]) && !co.assignment_pending(&ids[1]));
-    assert!(co.assignment_pending("unknown-id"));
-    let _ = std::fs::remove_dir_all(&ws);
-}
-
-#[test]
-fn clearing_the_target_cancels_waiting_code_so_a_later_target_cannot_revive_it() {
-    let ws = repo("clear-cancels");
-    let co = coordinator(casual_with(1, false), Some(ws.clone()));
-    co.set_target(branch("main"), true).expect("set");
-    assert!(!is_err(&delegate(&co, "g1", "d1", one("coder", "code"))));
-    let id = co.active_work().expect("work").assignments[0].id.clone();
-    co.store().with_tx(crate::room::policy::target::clear).expect("clear");
-    co.cancel_queued_code(&|_| false);
-    assert!(!co.assignment_pending(&id));
-    co.set_target(branch("main"), true).expect("set again");
-    assert!(!co.assignment_pending(&id), "setting the target again does not revive it");
-    let _ = std::fs::remove_dir_all(&ws);
-}

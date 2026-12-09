@@ -561,6 +561,154 @@ fn a_crash_between_the_candidate_commit_and_its_journal_row_settles_from_the_tes
     assert!(ops::resolve(&r.env, &run.op).is_none());
 }
 
+// ---- crash recovery of the test lane and the merge ----
+
+/// One reconcile pass whose effects are handed back instead of run: the caller decides which ones
+/// the process lives to execute.
+fn tick_effects(r: &mut Rig) -> Vec<Effect> {
+    let busy = r.pending_avatars();
+    let observe = |_: &str| Observation { queued: true, ..Observation::default() };
+    r.co.reconcile(&mut r.rec, observe, &move |a: &str| !busy.iter().any(|b| b == a), 1).expect("reconcile").effects
+}
+
+/// Tick until a git op of `kind` is emitted, running every other effect; that op is returned unrun
+/// (the process dies holding it).
+fn run_until_held(r: &mut Rig, kind: GitKind) -> GitOp {
+    for _ in 0..12 {
+        let fx = tick_effects(r);
+        let (held, rest): (Vec<Effect>, Vec<Effect>) = fx.into_iter().partition(|e| matches!(e, Effect::Git(o) if o.kind == kind));
+        r.apply(rest);
+        if let Some(Effect::Git(op)) = held.into_iter().next() {
+            return op;
+        }
+    }
+    panic!("no {kind:?} op was emitted");
+}
+
+fn two_independent() -> Value {
+    json!([
+        { "id": "t1", "title": "first", "spec": "do the first thing", "owned_paths": ["src/one"] },
+        { "id": "t2", "title": "second", "spec": "do the second", "owned_paths": ["src/two"] },
+    ])
+}
+
+fn count(r: &Rig, kind: GitKind) -> usize {
+    r.rows().iter().filter(|row| row.op.kind == kind).count()
+}
+
+#[test]
+fn a_restart_while_the_tester_runs_keeps_the_one_lease_and_starts_no_second_run() {
+    let mut r = rig("crash-tester");
+    r.set_target();
+    start(&mut r, two_independent(), PASSING);
+    r.settle();
+    r.code("t1", &[("src/one/x.txt", "x\n")]);
+    r.code("t2", &[("src/two/y.txt", "y\n")]);
+    r.settle();
+    r.review("t1", "approve", &[]);
+    r.settle();
+    r.review("t2", "approve", &[]);
+    r.settle();
+    // t1 holds the lease with its tester running; t2 waits for it.
+    assert_eq!((r.task("t1").phase.as_str(), r.task("t2").phase.as_str()), (phase::TESTING, phase::REVIEW_PASSED));
+    assert!(pending_of(&r, "t1", K::Test).is_some());
+    let (builds, runs) = (count(&r, GitKind::BuildCandidate), count(&r, GitKind::RunTests));
+    // The room restarts: same files, new process.
+    let mut r2 = r.reopen();
+    let fx = r2.co.recover();
+    assert!(fx.iter().all(|e| !matches!(e, Effect::Git(_))), "every op had settled: {fx:?}");
+    r2.apply(fx);
+    r2.settle();
+    r2.settle();
+    assert_eq!((r2.task("t1").phase.as_str(), r2.task("t2").phase.as_str()), (phase::TESTING, phase::REVIEW_PASSED), "one lease, still t1's");
+    assert_eq!(r2.tasks().iter().filter(|t| t.phase == phase::TESTING).count(), 1);
+    assert_eq!((count(&r2, GitKind::BuildCandidate), count(&r2, GitKind::RunTests)), (builds, runs), "no second build or run");
+    let work = r2.co.active_work().expect("work");
+    assert_eq!(work.assignments.iter().filter(|a| a.kind == K::Test && a.status.is_pending()).count(), 1, "no second tester");
+    assert!(r2.started.iter().all(|a| a.kind != K::Test), "the actor's resume restarts the lane, the stepper does not");
+    // The resumed tester finishes; the lease then passes to t2 exactly once.
+    test_report(&mut r2, "t1", "pass", &[], &[]);
+    r2.settle();
+    assert_eq!(r2.task("t1").phase, phase::INTEGRATED);
+    assert_eq!(r2.task("t2").phase, phase::TESTING);
+    test_report(&mut r2, "t2", "pass", &[], &[]);
+    r2.settle();
+    assert_eq!(r2.task("t2").phase, phase::INTEGRATED);
+    // t1 ran once (its row is the one from before the restart); t2 got its own run, rebuilt on the moved head.
+    assert_eq!(r2.rows().iter().filter(|row| row.op.op_id.starts_with("tests:t1:")).count(), 1, "t1 never ran twice");
+    assert!(count(&r2, GitKind::RunTests) > runs);
+    assert!(r2.rows().iter().all(|row| row.state != "intent"), "no orphan intent");
+}
+
+#[test]
+fn a_restart_between_the_test_run_intent_and_its_result_runs_it_again_once() {
+    let mut r = rig("crash-run");
+    r.set_target();
+    start(&mut r, one_task(), PASSING);
+    r.settle();
+    r.code("t1", &[("src/one/x.txt", "x\n")]);
+    r.settle();
+    r.review("t1", "approve", &[]);
+    let op = run_until_held(&mut r, GitKind::RunTests);
+    assert_eq!(r.task("t1").phase, phase::TESTING);
+    // The process dies holding the run.
+    let mut r2 = r.reopen();
+    let fx = r2.co.recover();
+    assert!(matches!(fx.as_slice(), [Effect::Git(o)] if o.op_id == op.op_id), "{fx:?}");
+    // Until recovery runs, the stepper does not emit a duplicate of the intent.
+    assert!(tick_effects(&mut r2).iter().all(|e| !matches!(e, Effect::Git(o) if o.kind == GitKind::RunTests)));
+    r2.apply(fx);
+    r2.settle();
+    assert_eq!(count(&r2, GitKind::RunTests), 1);
+    assert_eq!(r2.ran.iter().filter(|o| o.kind == GitKind::RunTests).count(), 1, "ran once after the restart");
+    assert_eq!(r2.rows().iter().find(|row| row.op.kind == GitKind::RunTests).map(|row| row.state.as_str()), Some("done"));
+    assert_eq!(r2.task("t1").phase, phase::TESTING, "the tester is next, the lease is still held");
+    assert_eq!(r2.co.active_work().expect("work").assignments.iter().filter(|a| a.kind == K::Test).count(), 1);
+}
+
+#[test]
+fn recovery_finishes_an_interrupted_fast_forward_exactly_once() {
+    for applied_before_crash in [false, true] {
+        let mut r = rig(&format!("crash-ff{applied_before_crash}"));
+        r.set_target();
+        start(&mut r, one_task(), PASSING);
+        r.settle();
+        r.code("t1", &[("src/one/x.txt", "x\n")]);
+        r.settle();
+        r.review("t1", "approve", &[]);
+        r.settle();
+        test_report(&mut r, "t1", "pass", &[], &[]);
+        let before = int_head(&r);
+        let op = run_until_held(&mut r, GitKind::FastForward);
+        let candidate = op.arg("candidate").to_string();
+        assert_eq!(r.task("t1").phase, phase::MERGING);
+        assert_eq!(int_head(&r), before, "the ref has not moved yet");
+        if applied_before_crash {
+            // The ref moved, but the process died before settling the row.
+            ops::execute(&r.env, &op).expect("moved");
+        }
+        let mut r2 = r.reopen();
+        assert_eq!(r2.rows().iter().find(|row| row.op.op_id == op.op_id).map(|row| row.state.as_str()), Some("intent"));
+        let fx = r2.co.recover();
+        if applied_before_crash {
+            assert!(fx.iter().all(|e| !matches!(e, Effect::Git(o) if o.kind == GitKind::FastForward)), "settled from the ref, not run again: {fx:?}");
+        } else {
+            assert!(matches!(fx.as_slice(), [Effect::Git(o)] if o.op_id == op.op_id), "{fx:?}");
+        }
+        r2.apply(fx);
+        r2.settle();
+        assert_eq!(int_head(&r2), candidate, "applied_before_crash={applied_before_crash}");
+        let ffs: Vec<_> = r2.rows().into_iter().filter(|row| row.op.kind == GitKind::FastForward).collect();
+        assert_eq!(ffs.len(), 1, "one fast-forward row, never a second attempt");
+        assert_eq!(ffs[0].state, "done");
+        assert_eq!(r2.ran.iter().filter(|o| o.kind == GitKind::FastForward).count(), usize::from(!applied_before_crash));
+        assert_eq!(r2.task("t1").phase, phase::INTEGRATED);
+        // Recovering again changes nothing.
+        assert!(r2.co.recover().is_empty());
+        assert_eq!(int_head(&r2), candidate);
+    }
+}
+
 // ---- the tester ----
 
 #[test]

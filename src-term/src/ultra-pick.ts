@@ -43,39 +43,31 @@ export function pickKey(cards: UltraCard[], selected: number, key: PickKey): Pic
   }
 }
 
-/** What Enter on `id` means while the room is on `current`. */
-export function switchTarget(cards: UltraCard[], current: string, id: string): { same: true; text: string } | { same: false } {
-  return id === current ? { same: true, text: `Already on ${cardName(cards, current)}.` } : { same: false }
-}
-
-/** The wipe confirm's lines, from the daemon's summary (design 3.4). */
-export function wipeCopy(cards: UltraCard[], current: string, next: string, info: WipeInfo): { title: string; lines: string[]; no: string; yes: string } {
-  const from = cardName(cards, current)
-  const title = `Switch to ${cardName(cards, next)}?`
-  const no = `No, keep ${from}`
-  const yes = "Yes, wipe and switch"
-  if (info.empty) return { title, lines: [`The ${from} room for this chat is empty; nothing is lost.`], no, yes }
-  const lines = [`This ends the ${from} room for this chat and deletes its progress:`]
+/** The `/clear` confirm's lines, from the daemon's summary: what the wipe deletes, and what it leaves. */
+export function clearCopy(current: string, info: WipeInfo): { title: string; lines: string[]; no: string; yes: string } {
+  const lines = ["This ends the room for this chat and deletes:"]
+  lines.push("  • the chat with the team")
+  lines.push("  • the tasks and the chief's plan")
   lines.push(`  • the shelf: ${info.shelf_items} ${info.shelf_items === 1 ? "item" : "items"} (plan, notes, results)`)
-  lines.push(`  • ${info.lanes} lane ${info.lanes === 1 ? "conversation" : "conversations"} and the chief's plan`)
-  if (info.worktrees.length) {
-    lines.push(`  • ${info.worktrees.length} ${info.worktrees.length === 1 ? "worktree" : "worktrees"} with changes not landed:`)
+  if (current === "ultracode") {
+    lines.push("  • its worktrees and the ultra/<id>/* branches")
     for (const w of info.worktrees) lines.push(`      ${w.lane}  ${w.branch}  +${w.adds} −${w.dels}  (${w.files} ${w.files === 1 ? "file" : "files"})`)
   }
   lines.push("This cannot be undone.")
   lines.push("")
-  lines.push("Kept: your coding chat, your branch, and your saved minions and models.")
-  return { title, lines, no, yes }
+  lines.push("Work already landed on the target is not touched. Your coding chat, your branch, and your saved minions and models stay.")
+  lines.push("Afterwards you pick a preset again; the same one is fine.")
+  return { title: "Clear this /ultra room?", lines, no: "No, keep it", yes: "Yes, clear" }
 }
 
-/** The splash line while a wipe runs. */
-export function wipeSplash(cards: UltraCard[], current: string, next: string): string {
-  return `Wiping ${cardName(cards, current)}… opening ${cardName(cards, next)}`
+/** The splash line while a clear runs. */
+export function wipeSplash(cards: UltraCard[], current: string): string {
+  return `Clearing ${cardName(cards, current)}…`
 }
 
 /** The failure line. The user stays on the current preset. */
 export function wipeFailure(cards: UltraCard[], current: string, reason: string): string {
-  return `Could not wipe ${cardName(cards, current)}: ${reason}. Nothing was switched.`
+  return `Could not wipe ${cardName(cards, current)}: ${reason}. Nothing was cleared.`
 }
 
 export const LEGACY_SPLASH = ["Moving your secure room into Ultra · Security…", "Your shelf, findings and lane history come with it."]
@@ -85,3 +77,9 @@ export const LEGACY_STOP = [
   "Lanes that are working will stop; the shelf and history are kept.",
 ]
 export const LEGACY_STOP_KEYS = "Enter = No · y = Yes · Esc = No"
+
+/** `/clear` waiting for the daemon's summary: Esc backs out of it, so a lost link cannot trap the user. Once the confirm or the wipe itself is up, Esc is not this. */
+export const escBacksOut = (stage: "ask" | "confirm" | "wiping" | undefined): boolean => stage === "ask"
+
+/** What the shelf screens hold right after a wipe: a room picked again must not show the old room's notes on its first `/shelf`. */
+export const EMPTY_SHELF = { browse: null, notes: null, item: null } as const

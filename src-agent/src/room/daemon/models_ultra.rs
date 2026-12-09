@@ -188,10 +188,10 @@ impl ModelBook {
     /// A dry run of the panel's edits: what is wrong with them, if anything. Writes nothing.
     pub fn budget_draft(&self, edits: &[BudgetEdit]) -> RoomServer {
         let Some(user) = self.registry.user_source().filter(|_| self.ultra.is_some()) else {
-            return RoomServer::DraftCheck { ok: false, errors: vec![crate::room::ultra::budget::FieldError { field: String::new(), text: "this room has no budget".into() }] };
+            return RoomServer::DraftCheck { ok: false, errors: vec![crate::room::ultra::budget::FieldError { field: String::new(), text: "this room has no budget".into() }], alias: None, id: None };
         };
         let errors = user.store().draft_budget(self.registry.base(), edits);
-        RoomServer::DraftCheck { ok: errors.is_empty(), errors }
+        RoomServer::DraftCheck { ok: errors.is_empty(), errors, alias: None, id: None }
     }
 
     /// `s` in the `/budget` panel: ask what saving `edits` for every project would change. Nothing

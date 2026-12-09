@@ -290,7 +290,7 @@ async fn the_minion_frames_page_check_propose_and_save_only_after_a_yes() {
     assert_eq!(rows.len(), total);
 
     write(&mut w, &RoomClient::MinionDraft { draft: MinionDraft { id: "nope".into(), kind: "red".into(), ..Default::default() } }).await;
-    let RoomServer::DraftCheck { ok, errors } = next_matching(&mut r, &mut reader, |f| matches!(f, RoomServer::DraftCheck { .. })).await else { unreachable!() };
+    let RoomServer::DraftCheck { ok, errors, .. } = next_matching(&mut r, &mut reader, |f| matches!(f, RoomServer::DraftCheck { .. })).await else { unreachable!() };
     assert!(!ok && errors[0].field == "name");
 
     write(&mut w, &RoomClient::ProposeMinion { draft: MinionDraft { id: "nope".into(), kind: "red".into(), ..Default::default() } }).await;
@@ -381,7 +381,7 @@ async fn a_draft_is_checked_and_a_save_needs_its_yes_before_the_room_takes_it_in
     let edit = |v: f64| vec![BudgetEdit::All { field: Field::Hard, value: Some(v) }];
 
     write(&mut w, &RoomClient::BudgetDraft { edits: vec![BudgetEdit::Live { value: Some(17) }] }).await;
-    let RoomServer::DraftCheck { ok, errors } = next_matching(&mut r, &mut reader, |f| matches!(f, RoomServer::DraftCheck { .. })).await else { unreachable!() };
+    let RoomServer::DraftCheck { ok, errors, .. } = next_matching(&mut r, &mut reader, |f| matches!(f, RoomServer::DraftCheck { .. })).await else { unreachable!() };
     assert!(!ok && errors[0].text.starts_with("16 is the most lanes"), "{errors:?}");
     write(&mut w, &RoomClient::BudgetDraft { edits: edit(40.0) }).await;
     assert!(matches!(next_matching(&mut r, &mut reader, |f| matches!(f, RoomServer::DraftCheck { .. })).await, RoomServer::DraftCheck { ok: true, .. }));
@@ -511,12 +511,17 @@ async fn a_live_casual_and_security_room_offer_their_commands_and_answer_minion_
         let (mut r, mut w, mut reader, welcome) = bench.attach_hello().await;
         let RoomServer::Hello { kind, commands, preset: hello_preset, .. } = welcome else { panic!("hello") };
         assert_eq!((kind.as_str(), hello_preset.as_str()), ("ultra", preset));
-        for want in ["model", "minion", "preset", "status", "budget", "leave"] {
+        for want in ["model", "minion", "clear", "status", "budget", "leave"] {
             assert!(commands.iter().any(|c| c == want), "{preset}: {want} in {commands:?}");
         }
-        let extra: &[&str] = if preset == "casual" { &["target", "checklist"] } else { &["shelf", "trajectory", "report"] };
-        for want in extra {
-            assert!(commands.iter().any(|c| c == want), "{preset}: {want} in {commands:?}");
+        if preset == "casual" {
+            for gone in ["target", "checklist"] {
+                assert!(!commands.iter().any(|c| c == gone), "casual has no {gone}: {commands:?}");
+            }
+        } else {
+            for want in ["shelf", "trajectory", "report"] {
+                assert!(commands.iter().any(|c| c == want), "{preset}: {want} in {commands:?}");
+            }
         }
 
         write(&mut w, &RoomClient::ListMinions { offset: 0 }).await;

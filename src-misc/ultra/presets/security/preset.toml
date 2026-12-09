@@ -12,7 +12,7 @@ singles = ["chief", "clerk"]
 # Display order. Today's avatars.toml order.
 lineup = ["chief", "red", "reviewer", "reporter", "clerk", "red-web", "red-api",
           "researcher", "re", "builder", "blue"]
-commands = ["model", "minion", "preset", "status", "budget", "shelf", "trajectory", "report", "leave"]
+commands = ["model", "minion", "clear", "status", "budget", "shelf", "trajectory", "report", "leave"]
 
 [[extend]]
 kind = "red"

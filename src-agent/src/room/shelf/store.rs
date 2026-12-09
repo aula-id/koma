@@ -204,7 +204,7 @@ impl Shelf {
         Ok(Self { conn: Mutex::new(conn), subscribers: Mutex::new(Vec::new()) })
     }
 
-    fn lock(&self) -> MutexGuard<'_, Connection> {
+    pub(super) fn lock(&self) -> MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -272,6 +272,9 @@ impl Shelf {
                 "list" => (list_tool(&conn, args)?, Vec::new()),
                 "get" => (get_tool(&conn, args)?, Vec::new()),
                 "put" => put_free(&mut conn, args)?,
+                "shelf_put" => super::notes::put(&mut conn, args)?,
+                "shelf_find" => (super::notes::find(&conn, args)?, Vec::new()),
+                "shelf_get" => (super::notes::get(&conn, args)?, Vec::new()),
                 _ => match name.strip_prefix("put_") {
                     Some(kind) => put_typed(&mut conn, kind, args, link)?,
                     None => return fail("Unknown tool"),

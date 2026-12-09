@@ -122,26 +122,35 @@ impl ModelBook {
     /// entry already in the store that is broken does not block the one being typed.
     pub fn check_minion_draft(&self, draft: &MinionDraft) -> RoomServer {
         if self.registry.user_source().is_none() {
-            return RoomServer::DraftCheck { ok: false, errors: vec![DraftError { field: "name".into(), text: "This room has no global store.".into() }] };
+            return RoomServer::DraftCheck { ok: false, errors: vec![DraftError { field: "name".into(), text: "This room has no global store.".into() }], alias: None, id: Some(draft.id.trim().to_string()) };
         }
         let minion = minion_of(draft);
-        let mut layer = self.stored_layer();
-        layer.unreadable.clear();
-        match layer.minions.iter().position(|m| m.id == minion.id) {
-            Some(i) => {
-                let created = layer.minions[i].created.clone();
-                layer.minions[i] = UserMinion { created, ..minion.clone() };
+        let run = |minion: &UserMinion| {
+            let mut layer = self.stored_layer();
+            layer.unreadable.clear();
+            match layer.minions.iter().position(|m| m.id == minion.id) {
+                Some(i) => {
+                    let created = layer.minions[i].created.clone();
+                    layer.minions[i] = UserMinion { created, ..minion.clone() };
+                }
+                None => layer.minions.push(minion.clone()),
             }
-            None => layer.minions.push(minion.clone()),
-        }
-        let mut errors: Vec<DraftError> = match check_user_draft(self.registry.base(), &layer) {
-            Ok(_) => Vec::new(),
-            Err(all) => all.iter().filter(|v| v.id == minion.id).map(|v| DraftError { field: field_of(v).into(), text: v.message.clone() }).collect(),
+            check_user_draft(self.registry.base(), &layer)
         };
+        let alias_in = |n: &crate::room::registry::user_layer::Normalized| n.entries.iter().find(|e| e.id == minion.id).map(|e| e.alias.clone());
+        let (mut errors, mut alias): (Vec<DraftError>, Option<String>) = match run(&minion) {
+            Ok(n) => (Vec::new(), alias_in(&n)),
+            Err(all) => (all.iter().filter(|v| v.id == minion.id).map(|v| DraftError { field: field_of(v).into(), text: v.message.clone() }).collect(), None),
+        };
+        if alias.is_none() && errors.iter().all(|e| e.field != "name" && e.field != "kind") {
+            // A broken brief or tool list does not change the alias the name would get.
+            let bare = UserMinion { brief: None, tools: None, shelf: None, ..minion.clone() };
+            alias = run(&bare).ok().and_then(|n| alias_in(&n));
+        }
         if let Err(e) = self.draft_models(draft) {
             errors.push(e);
         }
-        RoomServer::DraftCheck { ok: errors.is_empty(), errors }
+        RoomServer::DraftCheck { ok: errors.is_empty(), errors, alias, id: Some(minion.id) }
     }
 
     /// Ask what saving a minion for every project would do. `Err` is the one-line reason it can't

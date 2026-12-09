@@ -970,7 +970,7 @@ fn the_ultracode_commands_are_the_approved_set_with_tasks_and_without_plan_or_qu
     let ultracode = RegistryHandle::embedded_preset("ultracode").expect("ultracode").current();
     assert_eq!(
         ultracode.preset.commands,
-        ["model", "minion", "preset", "status", "budget", "target", "checklist", "lane", "tasks", "land", "leave"]
+        ["model", "minion", "clear", "status", "budget", "shelf", "target", "checklist", "lane", "tasks", "land", "leave"]
     );
     // `/plan` and `/queue` are gone from every manifest and from the commands a preset may name.
     for id in ["casual", "ultracode", "security"] {
@@ -979,7 +979,44 @@ fn the_ultracode_commands_are_the_approved_set_with_tasks_and_without_plan_or_qu
     }
     assert!(!super::preset::COMMANDS.contains(&"plan") && !super::preset::COMMANDS.contains(&"queue"));
     assert!(super::preset::COMMANDS.contains(&"tasks"));
-    // Casual's commands are unchanged: it has no `/tasks`.
+    // Every preset, security inside /ultra included, offers /clear; /preset is gone.
+    for id in ["casual", "ultracode", "security"] {
+        let reg = RegistryHandle::embedded_preset(id).expect("preset").current();
+        assert!(reg.preset.commands.iter().any(|c| c == "clear"), "{id}: {:?}", reg.preset.commands);
+        assert!(!reg.preset.commands.iter().any(|c| c == "preset"), "{id}: {:?}", reg.preset.commands);
+    }
+    assert!(super::preset::COMMANDS.contains(&"clear") && !super::preset::COMMANDS.contains(&"preset"));
+    // Casual has no target and no checklist, and no `/tasks`.
     let casual = RegistryHandle::embedded_preset("casual").expect("casual").current();
-    assert_eq!(casual.preset.commands, ["model", "minion", "preset", "status", "budget", "target", "checklist", "leave"]);
+    assert_eq!(casual.preset.commands, ["model", "minion", "clear", "status", "budget", "shelf", "leave"]);
+}
+
+#[test]
+fn casual_and_ultracode_lanes_get_the_note_tools_and_their_prompts_say_when_to_use_them() {
+    let notes = ["shelf_put", "shelf_find", "shelf_get"];
+    for (preset, roles) in [("casual", &["chief", "coder"][..]), ("ultracode", &["chief", "coder", "code-reviewer", "code-tester"][..])] {
+        let reg = RegistryHandle::embedded_preset(preset).expect("preset").current();
+        assert!(reg.preset.commands.iter().any(|c| c == "shelf"), "{preset} offers /shelf");
+        for role in roles {
+            let granted = &reg.role(role).unwrap_or_else(|| panic!("{preset}/{role}")).shelf_allow;
+            for tool in notes {
+                assert!(granted.iter().any(|t| t == tool), "{preset}/{role} lacks {tool}: {granted:?}");
+            }
+        }
+        for role in ["chief", "coder"] {
+            let prompt = &reg.role(role).expect("role").prompt;
+            assert!(prompt.contains("shelf_find") && prompt.contains("shelf_put"), "{preset}/{role} prompt names the shelf tools");
+        }
+        let coder = &reg.role("coder").expect("coder").prompt;
+        assert!(coder.contains("Before you write a helper or an endpoint, shelf_find"), "{preset}: {coder}");
+        assert!(coder.contains("After you establish"), "{preset}");
+        assert!(reg.role("chief").expect("chief").prompt.contains("ask that coder to shelve it"), "{preset}");
+        // The clerk never gets them, and nothing is put in a prompt by itself.
+        assert!(!reg.role("clerk").expect("clerk").shelf_allow.iter().any(|t| notes.contains(&t.as_str())), "{preset}");
+    }
+    // The security lab keeps its shelf exactly as it was.
+    let security = RegistryHandle::embedded_preset("security").expect("security").current();
+    for role in security.roles.values() {
+        assert!(!role.shelf_allow.iter().any(|t| notes.contains(&t.as_str())), "security/{}", role.id);
+    }
 }

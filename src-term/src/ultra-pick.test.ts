@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { FALLBACK_CARDS, firstRow, pickKey, switchTarget, wipeCopy, wipeFailure, wipeSplash } from "./ultra-pick.ts"
+import { FALLBACK_CARDS, firstRow, pickKey, clearCopy, wipeFailure, wipeSplash } from "./ultra-pick.ts"
 import { roomMarkLabel } from "./chat.tsx"
 import { parseRoomFrame, type WipeInfo } from "./room-link.ts"
 
@@ -14,25 +14,23 @@ test("the picker starts on the remembered preset, else the default, and skips wh
   expect(pickKey(FALLBACK_CARDS, 0, { name: "escape" }).cancel).toBe(true)
 })
 
-test("picking the current preset says so and picking another goes to the wipe", () => {
-  expect(switchTarget(FALLBACK_CARDS, "casual", "casual")).toEqual({ same: true, text: "Already on Casual." })
-  expect(switchTarget(FALLBACK_CARDS, "casual", "security")).toEqual({ same: false })
-})
-
-test("the wipe confirm copy is the design's, with the worktree block only when work is unmerged", () => {
-  const plain = wipeCopy(FALLBACK_CARDS, "casual", "security", info())
-  expect(plain.title).toBe("Switch to Security?")
-  expect(plain.no).toBe("No, keep Casual")
-  expect(plain.yes).toBe("Yes, wipe and switch")
-  expect(plain.lines).toContain("This cannot be undone.")
-  expect(plain.lines.join("\n")).not.toContain("worktree")
-  const loss = wipeCopy(FALLBACK_CARDS, "casual", "security", info({ worktrees: [{ lane: "coder-alice", branch: "ultra/3f2a/t2", adds: 120, dels: 4, files: 5 }] }))
-  expect(loss.lines.join("\n")).toContain("1 worktree with changes not landed:")
-  expect(loss.lines.join("\n")).toContain("coder-alice  ultra/3f2a/t2  +120 −4  (5 files)")
-  const empty = wipeCopy(FALLBACK_CARDS, "casual", "security", info({ empty: true }))
-  expect(empty.lines).toEqual(["The Casual room for this chat is empty; nothing is lost."])
-  expect(wipeSplash(FALLBACK_CARDS, "casual", "ultracode")).toBe("Wiping Casual… opening Ultracode")
-  expect(wipeFailure(FALLBACK_CARDS, "casual", "a lane is stuck")).toBe("Could not wipe Casual: a lane is stuck. Nothing was switched.")
+test("the clear confirm lists what is deleted and what stays, with worktrees and branches only for ultracode", () => {
+  const casual = clearCopy("casual", info())
+  expect(casual.title).toBe("Clear this /ultra room?")
+  expect([casual.no, casual.yes]).toEqual(["No, keep it", "Yes, clear"])
+  const text = casual.lines.join("\n")
+  expect(text).toContain("the chat with the team")
+  expect(text).toContain("the tasks")
+  expect(text).toContain("the shelf: 14 items")
+  expect(text).toContain("Work already landed on the target is not touched")
+  expect(text).toContain("saved minions and models stay")
+  expect(casual.lines).toContain("This cannot be undone.")
+  expect(text).not.toContain("worktrees")
+  const code = clearCopy("ultracode", info({ worktrees: [{ lane: "coder-alice", branch: "ultra/3f2a/t2", adds: 120, dels: 4, files: 5 }] })).lines.join("\n")
+  expect(code).toContain("its worktrees and the ultra/<id>/* branches")
+  expect(code).toContain("coder-alice  ultra/3f2a/t2  +120 −4  (5 files)")
+  expect(wipeSplash(FALLBACK_CARDS, "casual")).toBe("Clearing Casual…")
+  expect(wipeFailure(FALLBACK_CARDS, "casual", "a lane is stuck")).toBe("Could not wipe Casual: a lane is stuck. Nothing was cleared.")
 })
 
 test("the wipe frames parse and the chat mark names the preset", () => {

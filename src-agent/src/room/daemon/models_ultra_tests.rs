@@ -403,9 +403,9 @@ fn a_budget_save_in_another_window_is_a_conflict_and_a_wrong_revision_is_stale()
 fn a_draft_names_every_wrong_cell_and_a_proposal_of_a_wrong_edit_is_refused() {
     let tmp = Tmp::new("budget-draft");
     let book = book(&tmp, "security");
-    let RoomServer::DraftCheck { ok, errors } = book.budget_draft(&[hard_all(40.0)]) else { unreachable!() };
+    let RoomServer::DraftCheck { ok, errors, .. } = book.budget_draft(&[hard_all(40.0)]) else { unreachable!() };
     assert!(ok && errors.is_empty());
-    let RoomServer::DraftCheck { ok, errors } = book.budget_draft(&[
+    let RoomServer::DraftCheck { ok, errors, .. } = book.budget_draft(&[
         BudgetEdit::Lane { avatar: "chief".into(), field: Field::Hard, value: Some(1.0) },
         BudgetEdit::Live { value: Some(17) },
         BudgetEdit::All { field: Field::Soft, value: Some(9.0) },
