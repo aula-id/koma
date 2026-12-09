@@ -1,5 +1,6 @@
 import type { UltraCard } from "./protocol.ts"
 import type { WipeInfo } from "./room-link.ts"
+import type { OverlayLine, OverlaySpec } from "./room-overlay.ts"
 
 /** The cards the picker shows when the daemon sent none (an older or ungated daemon): the three ids, casual first. */
 export const FALLBACK_CARDS: UltraCard[] = [
@@ -58,6 +59,12 @@ export function clearCopy(current: string, info: WipeInfo): { title: string; lin
   lines.push("Work already landed on the target is not touched. Your coding chat, your branch, and your saved minions and models stay.")
   lines.push("Afterwards you pick a preset again; the same one is fine.")
   return { title: "Clear this /ultra room?", lines, no: "No, keep it", yes: "Yes, clear" }
+}
+
+/** The `/clear` confirm as an overlay spec. */
+export function clearSpec(current: string, info: WipeInfo): OverlaySpec {
+  const copy = clearCopy(current, info)
+  return { title: copy.title, lines: copy.lines.map((text): OverlayLine => ({ text, tone: text === "This cannot be undone." ? "warn" : "dim" })), no: copy.no, yes: copy.yes }
 }
 
 /** The splash line while a clear runs. */

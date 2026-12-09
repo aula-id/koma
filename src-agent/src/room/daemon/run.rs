@@ -251,8 +251,8 @@ fn run_room_daemon(opts: crate::cli::Opts, preset: Option<String>) -> Result<()>
 
 /// The room's config. A preset whose git runs in the daemon (ultracode) is told where: the repo the
 /// workspace sits in (the top level, as the folder may be a subfolder of it), the first 8 characters of
-/// the room id, and the chat's worktrees folder. Outside a git repository `git` stays `None` and the
-/// room still opens; `put_plan` and `/land` then say plainly that ultracode needs a repository.
+/// the room id, and the chat's worktrees folder. Outside a git repository the room still opens, with
+/// the repos found below the folder or none; `put_plan` and `/land` then say plainly that ultracode needs one.
 pub(super) fn room_config(
     preset: Option<&str>,
     oracle_roots: Vec<std::path::PathBuf>,
@@ -260,7 +260,7 @@ pub(super) fn room_config(
     room_id: &str,
     pwd_hash: &str,
 ) -> RoomConfig {
-    let git = preset.filter(|p| daemon_git(p)).and_then(|_| git_env(&workspace, room_id, pwd_hash));
+    let git = preset.filter(|p| daemon_git(p)).and_then(|_| room_git(&workspace, room_id, pwd_hash));
     RoomConfig { oracle_roots, workspace: Some(workspace), git, ..RoomConfig::default() }
 }
 
@@ -271,19 +271,11 @@ fn daemon_git(preset: &str) -> bool {
         && crate::room::registry::load::build_base(preset, &tree).is_ok_and(|reg| reg.preset.host.git == "daemon")
 }
 
-fn git_env(workspace: &std::path::Path, room_id: &str, pwd_hash: &str) -> Option<crate::room::git::GitEnv> {
-    // Outside a repository the room opens without git and says so. Any other failure goes to the start
-    // log too, so "not a git repository" is never the only clue when the folder is one.
-    let top = match crate::gitx::run_ok(workspace, &["rev-parse", "--show-toplevel"]) {
-        Ok(top) if !top.trim().is_empty() => top.trim().to_string(),
-        Ok(_) => return None,
-        Err(e) => {
-            if crate::gitx::is_repo(workspace) {
-                eprintln!("room daemon: could not read the repository at {}: {e}", workspace.display());
-            }
-            return None;
-        }
-    };
+/// Where the room's git runs. Always `Some` for an ultracode room (`None` only when the worktrees folder
+/// cannot be made), even with no repo in it: the room then says so when a plan or a land needs one.
+/// Opened inside a repo the room has the one repo `.` (the top level, as the folder may be a subfolder of
+/// it); otherwise the repos below the folder, up to two levels down.
+fn room_git(workspace: &std::path::Path, room_id: &str, pwd_hash: &str) -> Option<crate::room::git::RoomGit> {
     // The room session's bucket, pinned where the room was first created from the chat's folder, so the
     // worktrees sit beside the chat's.
     let pwd_hash = if pwd_hash.is_empty() { crate::model::store::pwd_hash(workspace) } else { pwd_hash.to_string() };
@@ -294,7 +286,30 @@ fn git_env(workspace: &std::path::Path, room_id: &str, pwd_hash: &str) -> Option
             return None;
         }
     };
-    Some(crate::room::git::GitEnv { repo: std::path::PathBuf::from(top), room8: room_id.chars().take(8).collect(), worktrees_dir })
+    let room8: String = room_id.chars().take(8).collect();
+    // Any failure to read git goes to the start log, so "no repository" is never the only clue when the folder is one.
+    let top = match crate::gitx::run_ok(workspace, &["rev-parse", "--show-toplevel"]) {
+        Ok(top) if !top.trim().is_empty() => Some(top.trim().to_string()),
+        Ok(_) => None,
+        Err(e) => {
+            if crate::gitx::is_repo(workspace) {
+                eprintln!("room daemon: could not read the repository at {}: {e}", workspace.display());
+            }
+            None
+        }
+    };
+    let mut room = crate::room::git::RoomGit::empty(workspace.to_path_buf(), room8, worktrees_dir);
+    if let Some(top) = top {
+        return Some(room.with_repo(crate::room::git::DOT, std::path::PathBuf::from(top)));
+    }
+    let found = crate::room::git::discover::discover_repos(workspace);
+    if found.truncated {
+        eprintln!("room daemon: stopped looking for repositories below {}: too many folders", workspace.display());
+    }
+    for (id, path) in found.repos {
+        room = room.with_repo(&id, path);
+    }
+    Some(room)
 }
 
 /// The settings of the chat session this room was opened from (`KOMA_ROOM_PARENT`), when it exists.

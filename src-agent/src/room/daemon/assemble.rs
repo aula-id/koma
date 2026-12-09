@@ -97,7 +97,7 @@ impl RoomSession {
         let store = WorkStore::open(&db)?;
         let policy = crate::room::policy::resolve(&registry.current().preset.workflow)?;
         let coordinator = Arc::new(
-            Coordinator::new(store, Arc::clone(&shelf), Arc::clone(&registry)).with_policy(policy).with_workspace(config.workspace.clone()).with_git_env(config.git.clone()),
+            Coordinator::new(store, Arc::clone(&shelf), Arc::clone(&registry)).with_policy(policy).with_workspace(config.workspace.clone()).with_room_git(config.git.clone()),
         );
         let room = spawn_room_in(
             coordinator,

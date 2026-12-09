@@ -34,7 +34,39 @@ export type RoomFrame =
   | { type: "task_action"; result: TaskAction }
   | { type: "task_diff"; diff: TaskDiff }
   | { type: "task_why"; why: TaskWhy }
+  | { type: "goal_proposal"; preview: GoalPreview }
+  | { type: "goal_closed"; token: string; outcome: string }
+  | { type: "git_init_proposal"; ask: GitInitAsk }
   | { type: "closed" }
+
+/** One repo of a goal draft, as git looks now (`goal_proposal.rows`). `ok` false: the overlay has no Yes. */
+export type GoalRepoRow = {
+  repo: string; short: string; exists: boolean; from: string; base12: string
+  default_branch: boolean; dirty: boolean; ok: boolean; problem: string
+}
+/** What one repo of the previous goal would lose when a new goal starts. */
+export type CleanupRepo = { repo: string; short: string; worktrees: string[]; branches: string[] }
+/** Everything a new goal deletes from the previous one. */
+export type CleanupPreview = { repos: CleanupRepo[]; tasks: number; queue: number; unmerged: string[]; lanes_with_context: number; shelf_items: number }
+/** The goal overlay's facts. `token` goes back in `set_goal` / `goal_decline`. A `refusal` means no Yes. */
+export type GoalPreview = {
+  token: string; branch: string; reason: string; by_chief: boolean
+  rows: GoalRepoRow[]
+  /** Every repo of the room (id, short), so the overlay can change the scope. */
+  available: { repo: string; short: string }[]
+  cleanup: CleanupPreview | null
+  needs_default_confirm: boolean; refusal: string
+}
+/** The git-init overlay's facts. Only the user's yes runs `git init`. */
+export type GitInitAsk = { token: string; dir: string; path: string; reason: string }
+/** One repo of a land, when there are several (`land_dry_run.repos`). */
+export type RepoLandRow = {
+  repo: string; short: string; ok: boolean; problems: string[]; target_tip: string; integration_head: string
+  new_branch: boolean; default_branch: boolean; tree_clean: boolean; tests_fresh: boolean; ff_possible: boolean
+  tasks: number; commits: number; adds: number; dels: number; files: number; landed: boolean
+}
+/** One repo of the room's swarm, when there are several (`status.swarm.repos`). */
+export type RepoStatus = { repo: string; short: string; branch: string; head: string; queue: number; test_command: string }
 
 /** What a wipe would delete, from `WipeSummary`. `token` goes back in `wipe`. */
 export type WipeInfo = {
@@ -47,7 +79,7 @@ export type LineupMember = { avatar: string; role: string; display: string; alia
 /** What the hello says about the preset: the layout to draw, the commands, the roster. Older daemons send none of it. */
 export type HelloInfo = { preset: string; layout: string; commands: string[]; lineup: LineupMember[]; lineup_total: number }
 /** What a checklist slot holds: a branch, a branch to create, or the workspace itself. */
-export type TargetValue = { kind: string; name?: string; from?: string }
+export type TargetValue = { kind: string; name?: string; from?: string; scope?: string[] }
 export type ChecklistSlot = { slot: string; hard: boolean; value?: TargetValue; set_by?: string; locked_by?: string }
 /** The target card's facts: where the user is and what they may pick. */
 export type TargetAsk = { reason: string; current: string; default_branch: string; candidates: string[]; repo: boolean; detached?: string }
@@ -68,6 +100,8 @@ export type SwarmTask = {
   has_commits?: boolean
   /** Why a blocked or dropped task is so (first line). Empty otherwise. */
   note?: string
+  /** The repo this task lives in. Absent in a room with one repo. */
+  repo?: string
 }
 export type SwarmCounts = { total: number; queued: number; coding: number; review: number; test: number; merge: number; integrated: number; dropped: number; held?: number }
 /** What the swarm layout draws: the phase bar's counts, a window of tasks (at most 64), the merge queue (at most 32). */
@@ -82,6 +116,8 @@ export type SwarmStatus = {
   test_command: string
   /** The user paused everything. */
   goal_held?: boolean
+  /** Every repo of the goal. Only sent when there are several. */
+  repos?: RepoStatus[]
 }
 
 /** What a hold, resume, drop or retry did (`task_action`). `task` is empty for a goal-level action. */
@@ -136,6 +172,8 @@ export type LandDryRun = {
   default_branch: boolean
   landed: boolean
   token: string
+  /** One row per touched repo. Only when there are several. */
+  repos?: RepoLandRow[]
 }
 /** The land prompt, from `LandSummary`. `token` goes back in `land`. */
 export type LandInfo = {
@@ -154,7 +192,12 @@ export function swarmOf(v: unknown): SwarmStatus | undefined {
     id: String(t.id ?? ""), title: String(t.title ?? "").slice(0, 80), phase: String(t.phase ?? ""), owner: String(t.owner ?? ""),
     adds: num(t.adds), dels: num(t.dels), files: num(t.files), round: num(t.round),
     held: t.held === true, spend_usd: num(t.spend_usd), dependents: strings(t.dependents), has_commits: t.has_commits === true, note: String(t.note ?? ""),
+    ...(typeof t.repo === "string" && t.repo ? { repo: t.repo } : {}),
   }))
+  const repos = rows(r.repos).slice(0, 32).map((x) => {
+    const integ = x.integration && typeof x.integration === "object" ? x.integration as Record<string, unknown> : {}
+    return { repo: String(x.repo ?? ""), short: String(x.short ?? ""), branch: String(integ.branch ?? ""), head: String(integ.head ?? ""), queue: num(x.queue), test_command: String(x.test_command ?? "") }
+  })
   return {
     phase: String(r.phase ?? "plan"),
     counts: { total: num(c.total), queued: num(c.queued), coding: num(c.coding), review: num(c.review), test: num(c.test), merge: num(c.merge), integrated: num(c.integrated), dropped: num(c.dropped), held: num(c.held) },
@@ -165,6 +208,7 @@ export function swarmOf(v: unknown): SwarmStatus | undefined {
     integration: { branch: String(i.branch ?? ""), head: String(i.head ?? ""), ahead: num(i.ahead) },
     test_command: String(r.test_command ?? ""),
     goal_held: r.goal_held === true,
+    ...(repos.length ? { repos } : {}),
   }
 }
 
@@ -209,6 +253,39 @@ export function landDryRunOf(d: Record<string, unknown>): LandDryRun {
     tasks: num(d.tasks), commits: num(d.commits), adds: num(d.adds), dels: num(d.dels), files: num(d.files),
     tests_fresh: d.tests_fresh === true, tests_note: String(d.tests_note ?? ""), tree_clean: d.tree_clean !== false,
     unfinished: strings(d.unfinished), default_branch: d.default_branch === true, landed: d.landed === true, token: String(d.token ?? ""),
+    ...(Array.isArray(d.repos) && d.repos.length ? { repos: (d.repos as Record<string, unknown>[]).slice(0, 32).map(repoLandRowOf) } : {}),
+  }
+}
+
+/** One `repos` row of a `land_dry_run` with every field defaulted. */
+export function repoLandRowOf(r: Record<string, unknown>): RepoLandRow {
+  return {
+    repo: String(r.repo ?? ""), short: String(r.short ?? ""), ok: r.ok === true, problems: strings(r.problems),
+    target_tip: String(r.target_tip ?? ""), integration_head: String(r.integration_head ?? ""),
+    new_branch: r.new_branch === true, default_branch: r.default_branch === true, tree_clean: r.tree_clean !== false,
+    tests_fresh: r.tests_fresh === true, ff_possible: r.ff_possible !== false,
+    tasks: num(r.tasks), commits: num(r.commits), adds: num(r.adds), dels: num(r.dels), files: num(r.files), landed: r.landed === true,
+  }
+}
+
+/** A `goal_proposal` frame's body with every field defaulted and every list cut. */
+export function goalPreviewOf(g: Record<string, unknown>): GoalPreview {
+  const rows = (Array.isArray(g.rows) ? g.rows as Record<string, unknown>[] : []).slice(0, 64).map((r) => ({
+    repo: String(r.repo ?? ""), short: String(r.short ?? ""), exists: r.exists === true, from: String(r.from ?? ""), base12: String(r.base12 ?? ""),
+    default_branch: r.default_branch === true, dirty: r.dirty === true, ok: r.ok === true, problem: String(r.problem ?? ""),
+  }))
+  const available = (Array.isArray(g.available) ? g.available as unknown[] : []).slice(0, 64).map((a) => {
+    const pair = Array.isArray(a) ? a : []
+    return { repo: String(pair[0] ?? ""), short: String(pair[1] ?? pair[0] ?? "") }
+  })
+  const c = g.cleanup && typeof g.cleanup === "object" ? g.cleanup as Record<string, unknown> : null
+  const cleanup = c ? {
+    repos: (Array.isArray(c.repos) ? c.repos as Record<string, unknown>[] : []).slice(0, 64).map((r) => ({ repo: String(r.repo ?? ""), short: String(r.short ?? ""), worktrees: strings(r.worktrees).slice(0, 64), branches: strings(r.branches).slice(0, 64) })),
+    tasks: num(c.tasks), queue: num(c.queue), unmerged: strings(c.unmerged).slice(0, 64), lanes_with_context: num(c.lanes_with_context), shelf_items: num(c.shelf_items),
+  } : null
+  return {
+    token: String(g.token ?? ""), branch: String(g.branch ?? ""), reason: String(g.reason ?? ""), by_chief: g.by_chief === true,
+    rows, available, cleanup, needs_default_confirm: g.needs_default_confirm === true, refusal: String(g.refusal ?? ""),
   }
 }
 
@@ -329,7 +406,7 @@ function slotOf(r: Record<string, unknown>): ChecklistSlot {
   return {
     slot: String(r.slot ?? ""),
     hard: Boolean(r.hard),
-    value: value ? { kind: String(value.kind ?? ""), name: typeof value.name === "string" ? value.name : undefined, from: typeof value.from === "string" ? value.from : undefined } : undefined,
+    value: value ? { kind: String(value.kind ?? ""), name: typeof value.name === "string" ? value.name : undefined, from: typeof value.from === "string" ? value.from : undefined, ...(Array.isArray(value.scope) && value.scope.length ? { scope: strings(value.scope) } : {}) } : undefined,
     set_by: typeof r.set_by === "string" ? r.set_by : undefined,
     locked_by: typeof r.locked_by === "string" ? r.locked_by : undefined,
   }
@@ -598,6 +675,12 @@ export function parseRoomFrame(value: unknown): RoomFrame | null {
       },
     }
   }
+  const goal = body("goal_proposal")
+  if (goal) return { type: "goal_proposal", preview: goalPreviewOf(goal) }
+  const goalClosed = body("goal_closed")
+  if (goalClosed) return { type: "goal_closed", token: String(goalClosed.token ?? ""), outcome: String(goalClosed.outcome ?? "") }
+  const gitInit = body("git_init_proposal")
+  if (gitInit) return { type: "git_init_proposal", ask: { token: String(gitInit.token ?? ""), dir: String(gitInit.dir ?? ""), path: String(gitInit.path ?? ""), reason: String(gitInit.reason ?? "") } }
   const dry = body("land_dry_run")
   if (dry) return { type: "land_dry_run", dry: landDryRunOf(dry) }
   const action = body("task_action")
@@ -714,6 +797,26 @@ export class RoomLink {
 
   getChecklist(): void {
     this.send("get_checklist")
+  }
+
+  /** The goal overlay's edits: a fresh preview of this branch and scope (repo ids). Answered by a `goal_proposal` frame. */
+  goalDraft(branch: string, scope: string[]): void {
+    this.send({ goal_draft: { branch, scope } })
+  }
+
+  /** The user's yes to the goal overlay. Only a user frame fills the slot. */
+  setGoal(token: string, confirmDefaultBranch = false): void {
+    this.send({ set_goal: { token, confirm_default_branch: confirmDefaultBranch } })
+  }
+
+  /** No, Esc or Enter on the goal overlay. */
+  goalDecline(token: string): void {
+    this.send({ goal_decline: { token } })
+  }
+
+  /** The answer to the git-init overlay. */
+  gitInit(token: string, yes: boolean): void {
+    this.send({ git_init: { token, yes } })
   }
 
   /** `/target`: ask the daemon to open the target card. */

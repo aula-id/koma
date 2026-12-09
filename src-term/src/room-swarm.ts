@@ -1,9 +1,10 @@
-import type { LaneInfo, LandDryRun, SwarmStatus, SwarmTask, TargetAsk, TargetValue } from "./room-link.ts"
+import type { LaneInfo, LandDryRun, RepoLandRow, SwarmStatus, SwarmTask } from "./room-link.ts"
 import type { Tone } from "./room-status.ts"
+import type { OverlayLine, OverlaySpec } from "./room-overlay.ts"
 
 /**
  * The ultracode (swarm) layout's words, as plain data: what a task's phase reads as, the goal box's
- * rows, the land report and the target ask. Everything here is a pure function of the wire frames.
+ * rows, and the land report. Everything here is a pure function of the wire frames.
  * The agents and changes boxes are in room-agents.ts.
  */
 
@@ -123,55 +124,57 @@ export function landCard(dry: LandDryRun): { title: string; lines: string[]; ver
   }
 }
 
-// ---- the target ask (§3.10, ultracode) ----
-
-export type TargetRow = { kind: "branch" | "new"; name: string; note: string }
-
-/** The picker's rows: current branch, default branch, the others, then the new-branch row. */
-export function targetRows(ask: TargetAsk): TargetRow[] {
-  const rows: TargetRow[] = []
-  const seen = new Set<string>()
-  const add = (name: string, note: string) => { if (name && !seen.has(name)) { seen.add(name); rows.push({ kind: "branch", name, note }) } }
-  add(ask.current, "current branch")
-  add(ask.default_branch, "default branch")
-  for (const name of ask.candidates) add(name, "")
-  if (ask.current) rows.push({ kind: "new", name: "", note: `new branch from ${ask.current}` })
-  return rows
+/** One touched repo of a land, in the user's words: `✓ player   3 tasks · +120 −4 · tests ✓ · ff ✓` or `✗ app   why not`. */
+export function repoLandLine(row: RepoLandRow, width: number): string {
+  const name = row.short.padEnd(width)
+  if (row.landed) return `✓ ${name}   landed already`
+  if (!row.ok) return `✗ ${name}   ${row.problems[0] || "cannot land"}`
+  return `✓ ${name}   ${plural(row.tasks, "task")} · +${row.adds} −${row.dels} · tests ${row.tests_fresh ? "✓" : "✗"} · ff ${row.ff_possible ? "✓" : "✗"}`
 }
 
-/** Why a typed new-branch name cannot be used, or "". */
-export function newBranchProblem(name: string, ask: TargetAsk): string {
-  const n = name.trim()
-  if (!n) return "Type a name for the new branch."
-  if (/\s|\.\.|[~^:?*[\\]|\/$|^\/|\.lock$|^-/.test(n)) return `${n} is not a valid branch name.`
-  if ([ask.current, ask.default_branch, ...ask.candidates].includes(n)) return `${n} already exists.`
-  return ""
-}
+/** True when every repo of a land is ready (a land with one repo has no rows and reads the dry run itself). */
+export const landReposReady = (dry: LandDryRun): boolean => (dry.repos ?? []).every((r) => r.ok || r.landed)
 
-export type TargetConfirm = { title: string; lines: string[]; target: TargetValue; confirmDefault: boolean; yes: string }
-
-/** The No-default confirm after a row is picked. For the default branch it adds the warning above the buttons. */
-export function targetConfirm(row: TargetRow, ask: TargetAsk, name: string): TargetConfirm {
-  if (row.kind === "new") {
-    const n = name.trim()
-    return {
-      title: `Create ${n} from ${ask.current} when you land?`,
-      lines: [`Code work starts from ${ask.current} and lands on the new branch ${n}, which is created only at land time.`, "Setting it writes nothing to git."],
-      target: { kind: "new", name: n, from: ask.current },
-      confirmDefault: false,
-      yes: `Yes, use ${n}`,
-    }
+/** The land card as an overlay: the report, the verdict, then No and Yes (or only Back when it would refuse). */
+export function landSpec(dry: LandDryRun): OverlaySpec {
+  const repos = dry.repos ?? []
+  // Several repos: one row each, and no Yes while any row is red (nothing lands until every repo is ready).
+  if (repos.length > 0) return landSpecRepos(dry, repos)
+  const card = landCard(dry)
+  return {
+    title: card.title,
+    lines: [
+      ...card.lines.map((text): OverlayLine => ({ text, tone: text.startsWith("⚠") ? "warn" : "fg" })),
+      { text: "" },
+      { text: card.verdict, tone: dry.would_land ? "success" : "error" },
+    ],
+    no: card.canLand ? card.no : "Back",
+    yes: card.canLand ? card.yes : null,
+    keys: card.canLand ? card.keys : undefined,
   }
-  const lines = [`Code work starts from ${row.name} and lands there after you confirm the land.`]
-  const isDefault = Boolean(ask.default_branch) && row.name === ask.default_branch
-  if (isDefault) lines.push(`⚠ ${row.name} is your default branch. Landing will fast-forward ${row.name} itself`, "  (still only after a separate land confirm; nothing is pushed).")
-  return { title: `Set the target branch to ${row.name}?`, lines, target: { kind: "branch", name: row.name }, confirmDefault: isDefault, yes: `Yes, use ${row.name}` }
 }
 
-/** The intro of the ask card. */
-export function askIntro(integration: string): string[] {
-  const branch = integration || "its own ultra/…/integration branch"
-  return [`Ultracode works on ${branch}. When you say so, koma fast-forwards the target branch to it. Nothing lands without a separate confirm.`]
+function landSpecRepos(dry: LandDryRun, repos: RepoLandRow[]): OverlaySpec {
+  const ready = landReposReady(dry)
+  const can = ready && dry.would_land && Boolean(dry.token)
+  const width = Math.min(16, Math.max(4, ...repos.map((r) => r.short.length)))
+  const lines: OverlayLine[] = [
+    { text: `${dry.target}${dry.new_branch ? " (new)" : ""}  ←  each repo's ${dry.integration_branch ? "ultra branch" : "work"}` },
+    ...repos.map((r): OverlayLine => ({ text: repoLandLine(r, width), tone: r.ok || r.landed ? "fg" : "error" })),
+  ]
+  if (dry.unfinished.length) lines.push({ text: `Unfinished  ${dry.unfinished.join(", ")} will not be part of this land` })
+  for (const r of repos) if (r.default_branch && r.ok) lines.push({ text: `⚠ This fast-forwards ${dry.target}, the default branch of ${r.short}. Nothing is pushed.`, tone: "warn" })
+  lines.push({ text: "" })
+  lines.push(can
+    ? { text: "Would land in every repo above.", tone: "success" }
+    : { text: ready ? `Would refuse: ${dry.refusal || "nothing to land"}` : "Nothing lands until every repo is ready.", tone: "error" })
+  return {
+    title: `Land Ultracode's work onto ${dry.target}?`,
+    lines,
+    no: can ? "No, keep it on the ultra branches" : "Back",
+    yes: can ? "Yes, land it" : null,
+    keys: can ? "Enter = No · y = Yes · Esc = No" : undefined,
+  }
 }
 
 /** The avatar a `/lane <name>` means: by id, alias or display name, or the id without its `coder-` style prefix. */

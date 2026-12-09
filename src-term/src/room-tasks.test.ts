@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import type { LaneInfo, SpendInfo, SwarmStatus, SwarmTask, TaskDiff, TaskWhy } from "./room-link.ts"
-import { diffLines, dropConfirm, dropGoalConfirm, goalLine, listItems, pageOf, READ_ROWS, retryable, retryConfirm, taskLine, taskMenu, whyLines } from "./room-tasks.ts"
+import { repoColumn, diffLines, dropConfirm, dropGoalConfirm, goalLine, listItems, pageOf, READ_ROWS, retryable, retryConfirm, taskLine, taskMenu, whyLines } from "./room-tasks.ts"
 
 const task = (id: string, phase: string, owner = "", over: Partial<SwarmTask> = {}): SwarmTask => ({ id, title: `title ${id}`, phase, owner, adds: 0, dels: 0, files: 0, round: 0, held: false, spend_usd: 0, dependents: [], has_commits: false, note: "", ...over })
 const swarm = (tasks: SwarmTask[], over: Partial<SwarmStatus> = {}): SwarmStatus => ({
@@ -150,4 +150,20 @@ test("a page is a clamped window of a read", () => {
   expect(pageOf(rows, 99, 4)).toEqual({ start: 6, rows: [6, 7, 8, 9] })
   expect(pageOf(rows, -5, 4).start).toBe(0)
   expect(pageOf([1, 2], 3, 5)).toEqual({ start: 0, rows: [1, 2] })
+})
+
+test("repo_column_only_with_several_repos", () => {
+  const t = task("t2", "coding", "coder-alice", { title: "token refresh", repo: "rpx/kantara-player" })
+  const one = swarm([t])
+  const two = swarm([t], { repos: [{ repo: "app", short: "app", branch: "", head: "", queue: 0, test_command: "" }, { repo: "rpx/kantara-player", short: "kantara-player", branch: "", head: "", queue: 0, test_command: "" }] })
+  expect(repoColumn(t, one)).toBeUndefined()
+  expect(repoColumn(t, undefined)).toBeUndefined()
+  const col = repoColumn(t, two)
+  expect(col).toBe("…tara-player")
+  const plain = taskLine(t, 100).text
+  const withRepo = taskLine(t, 100, col).text
+  expect(plain).not.toContain("tara-player")
+  expect(withRepo).toContain("t2  …tara-player token refresh")
+  // Single repo: the row is byte for byte today's.
+  expect(taskLine(task("t2", "coding", "coder-alice", { title: "token refresh" }), 100).text).toBe(taskLine(task("t2", "coding", "coder-alice", { title: "token refresh", repo: "." }), 100).text)
 })

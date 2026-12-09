@@ -45,12 +45,13 @@ async fn an_ultracode_room_opened_from_a_subfolder_records_the_repo_top_level_an
 }
 
 #[tokio::test]
-async fn an_ultracode_room_in_a_plain_folder_opens_and_says_it_needs_a_git_repository() {
+async fn a_plain_folder_opens_with_zero_repos_and_says_no_repos() {
     let tmp = Tmp::new("run-nogit");
     let plain = tmp.path().join("plain");
     std::fs::create_dir_all(&plain).unwrap();
     let (session, dir, config) = open(&tmp, "ultracode", plain, "abcdef0123456789").await;
-    assert!(config.git.is_none());
+    // The room still has its git place, with no repo in it.
+    assert!(config.git.as_ref().is_some_and(|room| room.repos.is_empty()));
     let conn = rusqlite::Connection::open(crate::room::room_db_path(&dir)).unwrap();
     assert!(crate::room::ultra::env_of(&conn).is_none());
     let coordinator = crate::room::work::Coordinator::new(
@@ -59,8 +60,34 @@ async fn an_ultracode_room_in_a_plain_folder_opens_and_says_it_needs_a_git_repos
         Arc::clone(&session.registry),
     );
     let said = coordinator.land_prompt().unwrap_err();
-    assert!(said.contains("not a git repository") && said.contains("Open koma inside"), "{said}");
+    assert!(said.contains("No git repository was found") && said.contains("open koma inside"), "{said}");
     assert!(!said.contains("bind") && !said.contains("reconnect"), "{said}");
+}
+
+#[tokio::test]
+async fn a_non_git_root_with_two_repos_records_both() {
+    let tmp = Tmp::new("run-multi");
+    let root = tmp.path().join("projects");
+    for rel in ["app", "rpx/player"] {
+        std::fs::create_dir_all(root.join(rel)).unwrap();
+        crate::room::ultra::tests::init_repo_at(&root.join(rel));
+    }
+    // A folder that is not a repo, and one nested inside a repo, are not repos of the room.
+    std::fs::create_dir_all(root.join("notes")).unwrap();
+    std::fs::create_dir_all(root.join("app/inner/.git")).unwrap();
+    let (session, dir, config) = open(&tmp, "ultracode", root.clone(), "abcdef0123456789").await;
+    let room = config.git.expect("room git");
+    assert_eq!(room.repos.keys().map(String::as_str).collect::<Vec<_>>(), ["app", "rpx/player"]);
+    assert_eq!(room.root, root);
+    assert_eq!(room.env("app").unwrap().slug, crate::room::git::repo_slug("app"));
+    let conn = rusqlite::Connection::open(crate::room::room_db_path(&dir)).unwrap();
+    let recorded = crate::room::ultra::room_of(&conn).expect("recorded");
+    assert_eq!(recorded.repos.keys().collect::<Vec<_>>(), room.repos.keys().collect::<Vec<_>>());
+    assert_eq!(recorded.env("rpx/player").unwrap().repo, root.join("rpx/player"));
+    assert_eq!(recorded.root, root);
+    let rows = crate::room::ultra::store::repo_rows(&conn).unwrap();
+    assert!(rows.iter().all(|r| !r.missing));
+    drop(session);
 }
 
 #[tokio::test]
@@ -74,7 +101,7 @@ async fn a_repo_with_nothing_integrated_says_nothing_is_integrated_not_a_repo_er
         Arc::clone(&session.registry),
     )
     .with_policy(crate::room::policy::resolve(&session.registry.current().preset.workflow).unwrap())
-    .with_git_env(config.git);
+    .with_room_git(config.git);
     let said = coordinator.land_prompt().unwrap_err();
     assert!(said.starts_with("Nothing is integrated yet"), "{said}");
 }
@@ -84,7 +111,7 @@ async fn a_reopen_keeps_the_first_recorded_repo_and_one_without_git_still_finds_
     let tmp = Tmp::new("run-keep");
     let first = repo("run-keep-a");
     let (session, dir, config) = open(&tmp, "ultracode", first.clone(), "abcdef0123456789").await;
-    let recorded = config.git.clone().expect("env");
+    let recorded = config.git.as_ref().and_then(|room| room.env(".")).cloned().expect("env");
     drop(session);
     let coordinator = |env: Option<crate::room::git::GitEnv>| {
         let registry = Arc::new(crate::room::registry::RegistryHandle::embedded_preset("ultracode").unwrap());

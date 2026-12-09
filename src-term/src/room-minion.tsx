@@ -3,7 +3,8 @@ import { useKeyboard, useTerminalDimensions } from "@opentui/react"
 import type { Theme } from "./theme.ts"
 import { Panel } from "./modes/bits.tsx"
 import { paletteWindow } from "./palette.ts"
-import { SavePrompt } from "./room-save.tsx"
+import { SaveOverlay } from "./room-save.tsx"
+import { ConfirmOverlay, PanelOverlay } from "./room-overlay.tsx"
 import { ModelChooser } from "./room-model.tsx"
 import { sizeLabel } from "./room-brief.ts"
 import type { DraftResult, MinionBrief, MinionDraft, MinionsPage, ModelChoice, Proposal } from "./room-link.ts"
@@ -214,11 +215,8 @@ export function MinionPanel({ theme, preset = "", page, loaded, check, saved = 0
       case "chat":
       case "work":
         return // the chooser owns its keys
-      case "discard": {
-        if (key.name === "y" && !key.ctrl && !key.meta) return close()
-        if (key.name === "escape" || key.name === "n" || key.name === "return" || key.name === "enter") setForm({ ...f, mode: "list" })
-        return
-      }
+      case "discard":
+        return // the overlay owns its keys
       default: {
         if (key.name === "escape") return isDirty(f) ? setForm({ ...f, mode: "discard" }) : close()
         if (key.name === "up" || key.name === "down") return setForm({ ...f, field: moveField(f.editing, f.field, key.name === "up" ? -1 : 1) })
@@ -227,7 +225,7 @@ export function MinionPanel({ theme, preset = "", page, loaded, check, saved = 0
     }
   })
 
-  if (proposal) return <SavePrompt theme={theme} proposal={proposal} onAnswer={onDecide} />
+  if (proposal) return <PanelOverlay theme={theme}><SaveOverlay theme={theme} proposal={proposal} onAnswer={onDecide} /></PanelOverlay>
 
   const head = (
     <box flexDirection="row" justifyContent="space-between" flexShrink={0}>
@@ -276,15 +274,14 @@ export function MinionPanel({ theme, preset = "", page, loaded, check, saved = 0
     }
 
     if (form.mode === "discard") {
-      return shell(
-        <box flexDirection="column" flexShrink={0} gap={1}>
-          <text fg={theme.warn} wrapMode="word">{discardTitle(form, kinds)}</text>
-          <box flexDirection="row" gap={4}>
-            <text fg={theme.selFg} bg={theme.selBg} onMouseDown={() => setForm({ ...form, mode: "list" })}>{"▸ [ No, keep editing ]"}</text>
-            <text fg={theme.fg} onMouseDown={() => close()}>{"  [ Yes, discard ]"}</text>
-          </box>
-        </box>,
-        formHint("discard", form.field, false),
+      return (
+        <PanelOverlay theme={theme}>
+          <ConfirmOverlay
+            theme={theme}
+            spec={{ title: title, lines: [{ text: discardTitle(form, kinds), tone: "warn" }], no: "No, keep editing", yes: "Yes, discard" }}
+            onAnswer={(yes) => { if (yes) close(); else setForm({ ...form, mode: "list" }) }}
+          />
+        </PanelOverlay>
       )
     }
 

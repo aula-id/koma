@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
-import type { LaneInfo, LandDryRun, SwarmStatus, SwarmTask, TargetAsk } from "./room-link.ts"
-import { findLane, goalRows, landCard, newBranchProblem, phaseRows, targetConfirm, targetRows, taskMark, taskWord } from "./room-swarm.ts"
+import type { LaneInfo, LandDryRun, RepoLandRow, SwarmStatus, SwarmTask } from "./room-link.ts"
+import { findLane, goalRows, landCard, landSpec, phaseRows, taskMark, taskWord } from "./room-swarm.ts"
 
 const lane = (avatar: string, over: Partial<LaneInfo> = {}): LaneInfo => ({
   avatar, display: avatar, alias: avatar.slice(-2).toUpperCase(), role: "coder", lane: "work", phase: "idle", task: "", started_ms: 0, last_event_ms: 0, steps: 0, last_tool: "", error: "", ...over,
@@ -91,42 +91,31 @@ test("a dry run that would refuse says why and has no Yes", () => {
   expect(card.lines).toContain("Tree     has uncommitted changes")
 })
 
-const ask: TargetAsk = { reason: "", current: "feat/login", default_branch: "main", candidates: ["feat/login", "main", "release/2.4"], repo: true }
-
-test("the ultracode target rows: current, default, the rest, then the new-branch row", () => {
-  expect(targetRows(ask)).toEqual([
-    { kind: "branch", name: "feat/login", note: "current branch" },
-    { kind: "branch", name: "main", note: "default branch" },
-    { kind: "branch", name: "release/2.4", note: "" },
-    { kind: "new", name: "", note: "new branch from feat/login" },
-  ])
-})
-
-test("the target confirm names what Yes does, and the default branch adds the warning and the confirm", () => {
-  const rows = targetRows(ask)
-  const cur = targetConfirm(rows[0]!, ask, "")
-  expect(cur.title).toBe("Set the target branch to feat/login?")
-  expect(cur.lines).toEqual(["Code work starts from feat/login and lands there after you confirm the land."])
-  expect(cur.target).toEqual({ kind: "branch", name: "feat/login" })
-  expect(cur.confirmDefault).toBe(false)
-  const main = targetConfirm(rows[1]!, ask, "")
-  expect(main.confirmDefault).toBe(true)
-  expect(main.lines.slice(1)).toEqual(["⚠ main is your default branch. Landing will fast-forward main itself", "  (still only after a separate land confirm; nothing is pushed)."])
-  const fresh = targetConfirm(rows[3]!, ask, " feat/new ")
-  expect(fresh.target).toEqual({ kind: "new", name: "feat/new", from: "feat/login" })
-  expect(fresh.confirmDefault).toBe(false)
-})
-
-test("a new branch name must be a usable name that does not exist", () => {
-  expect(newBranchProblem("", ask)).toBe("Type a name for the new branch.")
-  expect(newBranchProblem("has space", ask)).toBe("has space is not a valid branch name.")
-  expect(newBranchProblem("a..b", ask)).not.toBe("")
-  expect(newBranchProblem("main", ask)).toBe("main already exists.")
-  expect(newBranchProblem("feat/ok", ask)).toBe("")
-})
-
 test("/lane finds a lane by id, alias, display name or the short name after its prefix", () => {
   const rows = [lane("coder-bob", { alias: "BO", display: "Bob" }), lane("coder-alice", { alias: "AL", display: "Alice" })]
   for (const word of ["coder-bob", "bo", "BOB", "bob", "@bob"]) expect(findLane(rows, word)).toBe("coder-bob")
   expect(findLane(rows, "nobody")).toBe("")
+})
+
+const repoRow = (short: string, over: Partial<RepoLandRow> = {}): RepoLandRow => ({
+  repo: short, short, ok: true, problems: [], target_tip: "", integration_head: "a81c0e2d4f3b", new_branch: true, default_branch: false, tree_clean: true,
+  tests_fresh: true, ff_possible: true, tasks: 3, commits: 4, adds: 120, dels: 4, files: 6, landed: false, ...over,
+})
+
+test("land_overlay_lists_each_repo_and_has_no_yes_while_any_is_red", () => {
+  const green = landSpec(dry({ repos: [repoRow("player"), repoRow("gateway", { tasks: 1, adds: 9, dels: 0 })] }))
+  const text = green.lines.map((l) => l.text)
+  expect(text).toContain("✓ gateway   1 task · +9 −0 · tests ✓ · ff ✓")
+  expect(text).toContain("✓ player    3 tasks · +120 −4 · tests ✓ · ff ✓")
+  expect(green.yes).not.toBeNull()
+  const red = landSpec(dry({ would_land: false, token: "", refusal: "app: working tree has uncommitted changes", repos: [repoRow("player"), repoRow("app", { ok: false, problems: ["working tree has uncommitted changes"] })] }))
+  const lines = red.lines.map((l) => l.text)
+  expect(lines).toContain("✗ app      working tree has uncommitted changes")
+  expect(lines).toContain("Nothing lands until every repo is ready.")
+  expect(red.yes).toBeNull()
+  expect(red.no).toBe("Back")
+  // The default-branch warning rides with the one Yes.
+  expect(landSpec(dry({ repos: [repoRow("player", { default_branch: true })] })).lines.some((l) => l.tone === "warn" && l.text.startsWith("⚠"))).toBe(true)
+  // One repo (no rows): today's overlay, unchanged.
+  expect(landSpec(dry()).lines.map((l) => l.text)).toEqual(landSpec(dry({ repos: undefined })).lines.map((l) => l.text))
 })

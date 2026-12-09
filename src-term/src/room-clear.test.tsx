@@ -3,7 +3,7 @@ import { testRender } from "@opentui/react/test-utils"
 import { act, useState } from "react"
 import { RoomView } from "./room.tsx"
 import { ClearConfirm } from "./ultra-pick.tsx"
-import { EMPTY_SHELF, escBacksOut } from "./ultra-pick.ts"
+import { EMPTY_SHELF, clearSpec, escBacksOut } from "./ultra-pick.ts"
 import { themeFor } from "./theme.ts"
 import type { HelloInfo, WipeInfo } from "./room-link.ts"
 
@@ -21,12 +21,12 @@ const presets: Record<string, HelloInfo> = {
   security: { preset: "security", layout: "security", commands: ["model", "minion", "clear", "status", "budget", "shelf", "trajectory", "report", "leave"], lineup: [], lineup_total: 0 },
 }
 
-/** The room the way RoomScreen wires it: /clear opens the confirm in place of the room. */
+/** The room the way RoomScreen wires it: /clear opens the confirm as an overlay above the composer. */
 function Harness({ hello, calls, onClear }: { hello: HelloInfo; calls: string[]; onClear?: () => void }) {
   const [draft, setDraft] = useState("")
   const [asking, setAsking] = useState(false)
-  if (asking) return <ClearConfirm theme={theme} current={hello.preset} info={info} onAnswer={(yes) => { calls.push(yes ? "yes" : "no"); setAsking(false) }} />
-  return <RoomView theme={theme} lines={[]} panes={panes} counts={counts} phase="connected" draft={draft} onDraft={setDraft}
+  const overlay = asking ? { spec: clearSpec(hello.preset, info), onAnswer: (yes: boolean) => { calls.push(yes ? "yes" : "no"); setAsking(false) } } : null
+  return <RoomView overlay={overlay} theme={theme} lines={[]} panes={panes} counts={counts} phase="connected" draft={draft} onDraft={setDraft}
     onSend={(t) => calls.push(`send:${t ?? draft}`)} hello={hello} ultra onClear={onClear ?? (() => { calls.push("clear"); setAsking(true) })} />
 }
 type View = Awaited<ReturnType<typeof testRender>>
@@ -57,6 +57,8 @@ for (const name of Object.keys(presets)) {
     expect(text).toContain("[ No, keep it ]")
     expect(text).toContain("[ Yes, clear ]")
     expect(text).toContain("Enter = No · y = Yes · Esc = No")
+    // The room stays in view: the composer is still on screen under the overlay.
+    expect(text).toContain("Koma |")
   })
 
   test(`${name}: /preset is no longer a command`, async () => {

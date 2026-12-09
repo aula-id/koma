@@ -232,6 +232,10 @@ pub trait PresetPolicy: Send + Sync {
     fn counts_as_code(&self, kind: AssignmentKind) -> bool {
         self.writes_code(kind)
     }
+    /// What to add to the chief's prompt for the state the room is in now. Rendered at every chief run.
+    fn chief_addon(&self, _conn: &Connection, _registry: &Registry) -> Option<String> {
+        None
+    }
     /// Whether a chat lane may never write (ultracode: nothing touches the user's branch).
     fn chat_lanes_read_only(&self) -> bool {
         false

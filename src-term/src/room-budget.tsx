@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { useKeyboard, useTerminalDimensions } from "@opentui/react"
 import type { Theme } from "./theme.ts"
 import type { BudgetEdit, BudgetView, FieldError, Proposal } from "./room-link.ts"
-import { SavePrompt } from "./room-save.tsx"
+import { SaveOverlay } from "./room-save.tsx"
+import { PanelOverlay } from "./room-overlay.tsx"
 import { paletteWindow } from "./palette.ts"
 import { clip } from "./room-status.ts"
 import {
@@ -112,7 +113,7 @@ export function BudgetPanel({ theme, view, check, proposal, onDraft, onSave, onD
     }
   })
 
-  if (proposal) return <SavePrompt theme={theme} proposal={proposal} onAnswer={onDecide} />
+  if (proposal) return <PanelOverlay theme={theme}><SaveOverlay theme={theme} proposal={proposal} onAnswer={onDecide} /></PanelOverlay>
 
   const title = ` ultra · budget `
   if (!view) {

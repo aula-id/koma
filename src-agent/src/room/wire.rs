@@ -72,8 +72,20 @@ pub enum RoomClient {
     /// `room.checklist` of the SDK: like `GetChecklist`, but a room with no checklist (security) answers
     /// with an empty one instead of staying silent, so the adapter never waits for nothing.
     SdkChecklist,
-    /// `/target`: open the target card.
+    /// `/target`: open the goal overlay, filled from the current goal (or from every repo when there is one).
     AskTarget,
+    /// The goal overlay's edits: a fresh preview of this branch and scope. Answered by [`RoomServer::GoalProposal`].
+    GoalDraft { branch: String, scope: Vec<String> },
+    /// The user's yes to the goal overlay that carried `token`. A user frame only: nothing the chief says sets the goal.
+    SetGoal {
+        token: String,
+        #[serde(default)]
+        confirm_default_branch: bool,
+    },
+    /// No, Esc or Enter on the goal overlay.
+    GoalDecline { token: String },
+    /// The answer to a git-init overlay.
+    GitInit { token: String, yes: bool },
     /// `/land`: ask for the land prompt. Answered by [`RoomServer::LandSummary`], or a notice saying why not.
     LandPreview,
     /// `/tasks` land: what `/land` would do, without doing it. Answered by [`RoomServer::LandDryRun`], whose
@@ -420,6 +432,12 @@ pub enum RoomServer {
     TaskDiff(crate::room::ultra::user::TaskDiffView),
     /// A task's timeline: reviews, test runs, conflicts, why it is blocked or dropped.
     TaskWhy(crate::room::ultra::user::TaskWhyView),
+    /// Opens or refreshes the goal overlay: the branch, the repos and what git says about each.
+    GoalProposal(crate::room::ultra::goal::GoalPreview),
+    /// The goal overlay is over: `set`, `declined`, `expired` or `refused`.
+    GoalClosed { token: String, outcome: String },
+    /// Opens the git-init overlay. Only the user's yes runs `git init`.
+    GitInitProposal { token: String, dir: String, path: String, reason: String },
     /// Opens the target-branch card.
     TargetAsk {
         reason: String,
@@ -640,6 +658,9 @@ impl RoomServer {
             RoomEvent::Item(i) => RoomServer::Item { key: i.key, revision: i.revision, updated: i.updated, content: i.content },
             RoomEvent::Notice(text) => RoomServer::Notice { text },
             RoomEvent::Checklist(slots) => RoomServer::Checklist { slots },
+            RoomEvent::GoalProposal(p) => RoomServer::GoalProposal(*p),
+            RoomEvent::GoalProposalClosed { token, outcome } => RoomServer::GoalClosed { token, outcome },
+            RoomEvent::GitInitProposal { token, dir, path, reason } => RoomServer::GitInitProposal { token, dir, path, reason },
             RoomEvent::TargetAsk(a) => RoomServer::TargetAsk {
                 reason: a.reason,
                 current: a.current,

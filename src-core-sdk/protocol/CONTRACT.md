@@ -1599,6 +1599,15 @@ retired.
 * Errors: `target_refused` (the room's own refusal text is the message),
   `out_of_range`, `stream_error` (`unknown`).
 * Idempotency: setting the same target again changes nothing.
+* Multi-repo rooms: this method keeps working for a room whose scope is one repo
+  and that has no earlier goal. A room opened in a folder with several repos, or
+  one that already has a goal, answers `target_refused` with a short notice
+  ("This room has N repos (or a previous goal to clean up): confirm the goal in
+  the terminal."). The scope, the new-goal cleanup, the git-init and the all-or-nothing
+  land confirms are terminal-only frames (`goal proposal`, `land overlay`,
+  `confirm overlay`); they are not part of this contract and no SDK method fills
+  them. An SDK host that drives such a room sees only the slot value in
+  `room.checklist`.
 
 ## Team setup
 

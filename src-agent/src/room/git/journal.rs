@@ -50,8 +50,8 @@ pub fn insert_intent(conn: &Connection, op: &GitOp) -> R<bool> {
     let now = now_ms();
     let n = conn
         .execute(
-            "INSERT OR IGNORE INTO ultra_git_ops(op_id, kind, args, state, result, created, updated) VALUES (?1, ?2, ?3, 'intent', NULL, ?4, ?4)",
-            params![op.op_id, op.kind.as_str(), args, now],
+            "INSERT OR IGNORE INTO ultra_git_ops(op_id, kind, args, state, result, created, updated, repo) VALUES (?1, ?2, ?3, 'intent', NULL, ?4, ?4, ?5)",
+            params![op.op_id, op.kind.as_str(), args, now, op.repo()],
         )
         .map_err(err)?;
     Ok(n == 1)
@@ -111,6 +111,11 @@ pub fn count(conn: &Connection, prefix: &str, state: &str) -> usize {
 /// How many `intent` rows exist (finish rule (b), and the "no orphan" tests).
 pub fn open_intents(conn: &Connection) -> usize {
     conn.query_row("SELECT COUNT(*) FROM ultra_git_ops WHERE state = 'intent'", [], |r| r.get::<_, i64>(0)).unwrap_or(0) as usize
+}
+
+/// Rows with this id prefix that belong to `repo`, any state.
+pub fn with_prefix_in(conn: &Connection, prefix: &str, repo: &str) -> R<Vec<Row>> {
+    Ok(with_prefix(conn, prefix)?.into_iter().filter(|r| r.op.repo() == repo).collect())
 }
 
 /// Every row, for tests and the status view.

@@ -24,6 +24,7 @@
 
 mod admission;
 mod budget;
+mod goal;
 mod message;
 mod retire;
 mod router;
@@ -49,7 +50,7 @@ pub use admission::{AdmissionLimits, AdmissionQueue, BudgetLimits, Queued, Runni
 pub use budget::{Banner, BudgetAll, BudgetApply, BudgetConcurrency, BudgetLane, BudgetView};
 pub use message::{ActorMsg, EventInfo, LaneInfo, LanePart, PhaseSpend, RoomEvent, SpendInfo, StatusSnapshot};
 #[allow(unused_imports)]
-pub use router::{BuiltinHost, LaneRef, NoBuiltins, RoomToolRouter};
+pub use router::{BuiltinHost, GitGate, LaneRef, NoBuiltins, RoomToolRouter};
 
 use crate::room::clerk::{AuditConfig, AuditInput, Clerk, Tick as ClerkTick};
 use crate::room::lane::{
@@ -74,7 +75,7 @@ pub struct RoomConfig {
     /// The folder the lanes work in. The room daemon reads its git branch (read-only).
     pub workspace: Option<std::path::PathBuf>,
     /// Where an ultracode room's git runs (repo, room id, worktrees folder). `None` for the other presets.
-    pub git: Option<crate::room::git::GitEnv>,
+    pub git: Option<crate::room::git::RoomGit>,
     /// `budget.toml` as read at start, so the first admission already honours it.
     pub budget: Option<BudgetApply>,
     /// The chief's `propose_minion`/`propose_model`. Empty in a room with no proposals.
@@ -205,7 +206,8 @@ pub fn spawn_room_in(
     lanes_dir: Option<std::path::PathBuf>,
 ) -> RoomHandle {
     builtins.bind_registry(Arc::clone(&registry));
-    if coordinator.git_env().is_some() {
+    coordinator.set_lanes_dir(lanes_dir.clone());
+    if coordinator.room_git().is_some() {
         // Each lane's tools are rooted where the engine says: a coder in its worktree, a reviewer in
         // the author's. Asked on every call, so a lane that moves to a new task follows it.
         let roots = Arc::clone(&coordinator);
@@ -213,6 +215,11 @@ pub fn spawn_room_in(
             LaneKind::Chat => crate::room::ultra::LaneRoot::Primary,
             LaneKind::Work => roots.lane_root(avatar),
         }));
+    }
+    if coordinator.room_git().is_some() {
+        // The chief's chat lane may run git in bash while no goal is in flight (git init stays refused).
+        let gate = Arc::clone(&coordinator);
+        builtins.bind_git_gate(Arc::new(move |avatar, kind| avatar == "chief" && kind == LaneKind::Chat && gate.chief_git_allowed()));
     }
     let (to_actor, rx) = unbounded_channel();
     let (out, events) = unbounded_channel();
@@ -246,6 +253,9 @@ pub fn spawn_room_in(
         goal_ask: None,
         chief_busy: false,
         land_offer: None,
+        goal_tokens: Default::default(),
+        open_goal: None,
+        new_goal: None,
         chief_user_turn: false,
         resuming: false,
         turn_images: Vec::new(),
@@ -309,6 +319,13 @@ struct RoomActor {
     chief_busy: bool,
     /// The land prompt in force: its token, whether it warned about the default branch, and when it was made.
     land_offer: Option<(String, bool, std::time::Instant)>,
+    /// Single-use tokens of the goal and git-init overlays the user has been shown.
+    goal_tokens: crate::room::ultra::goal::TokenBook,
+    /// The goal proposal shown and not yet answered; a reconnecting terminal is shown it again.
+    open_goal: Option<goal::OpenGoal>,
+    /// A new goal is replacing the previous one: every lane stops, the old goal's git and tables are
+    /// cleaned, then the new goal fills the slot (`goal.rs`).
+    new_goal: Option<goal::NewGoalRun>,
     /// The Chief's current turn began from something the user said, so its steps belong to the user.
     chief_user_turn: bool,
     /// Lanes are being started again after the room was entered anew.
@@ -345,6 +362,7 @@ impl RoomActor {
         // The journal is settled before anything else moves: an op that already happened is marked
         // done, one that did not is run again, then lanes resume.
         self.recover_swarm();
+        self.resume_new_goal();
         self.refresh_holds();
         self.resume_work();
         while let Some(msg) = rx.recv().await {
@@ -404,13 +422,18 @@ impl RoomActor {
                 ActorMsg::Resync => {
                     self.emit_checklist();
                     self.emit_status();
+                    self.resend_goal_overlay();
                 }
-                ActorMsg::GetChecklist => self.emit_checklist(),
+                ActorMsg::GetChecklist => {
+                    self.emit_checklist();
+                    self.resend_goal_overlay();
+                }
                 // The SDK's ask is always answered, even with no slots (security has none).
                 ActorMsg::GetChecklistAlways => self.emit(RoomEvent::Checklist(self.coordinator.checklist_views())),
                 ActorMsg::GitDone { op_id, result } => {
                     let effects = self.coordinator.git_done(&op_id, &result);
                     self.apply_effects(effects);
+                    self.advance_new_goal();
                     self.emit_status();
                 }
                 ActorMsg::SetTarget { target, confirm_default_branch } => self.on_set_target(target, confirm_default_branch),
@@ -430,6 +453,13 @@ impl RoomActor {
                 ActorMsg::TaskWhy { task } => self.emit(RoomEvent::TaskWhy(self.coordinator.task_why(&task))),
                 ActorMsg::LandConfirm { token } => self.on_land_confirm(&token),
                 ActorMsg::AskTarget { reason, by_chief } => self.on_ask_target(reason, by_chief),
+                ActorMsg::GoalDraft { branch, scope } => self.on_goal_draft(branch, scope),
+                ActorMsg::ProposeGoal { draft } => self.on_propose_goal(draft),
+                ActorMsg::SetGoal { token, confirm_default_branch } => self.on_set_goal(token, confirm_default_branch),
+                ActorMsg::GoalDecline { token } => self.on_goal_decline(token),
+                ActorMsg::ClearGoalByChief { reason } => self.on_clear_goal_by_chief(reason),
+                ActorMsg::ProposeGitInit { dir, reason } => self.on_propose_git_init(dir, reason),
+                ActorMsg::GitInit { token, yes } => self.on_git_init(token, yes),
                 ActorMsg::Proposal { note, replaced } => {
                     self.on_drop_goal_ask();
                     for id in replaced {
@@ -520,6 +550,7 @@ impl RoomActor {
     fn on_set_target(&mut self, target: crate::room::policy::target::Target, confirm_default_branch: bool) {
         match self.coordinator.set_target(target, confirm_default_branch) {
             Ok(set) => {
+                self.invalidate_goal_overlay();
                 self.emit_checklist();
                 let said = match (set.kind.as_str(), set.name) {
                     ("workspace", _) => "user set target workspace (edit in place)".to_string(),
@@ -550,6 +581,11 @@ impl RoomActor {
     }
 
     fn on_ask_target(&mut self, reason: String, by_chief: bool) {
+        // An ultracode room asks for a goal (scope and branch) in one overlay.
+        if self.coordinator.room_git().is_some() {
+            self.on_ask_goal();
+            return;
+        }
         if self.coordinator.checklist_views().is_empty() {
             self.emit(RoomEvent::Notice("This room has no target branch.".to_string()));
             return;
@@ -770,8 +806,17 @@ impl RoomActor {
     }
 
     fn stop_slot(&mut self, slot: &Slot) {
+        if !self.halt_slot(slot) {
+            return;
+        }
+        let which = if slot.kind == LaneKind::Chat { "chat" } else { "work" };
+        self.emit(RoomEvent::Visible { author: slot.avatar.clone(), text: format!("stopped by you ({which})"), audience: Audience::User });
+    }
+
+    /// Stop one lane and settle what the actor holds about it. `false` when there was no such lane.
+    fn halt_slot(&mut self, slot: &Slot) -> bool {
         let now = now_ms();
-        let Some(lane) = self.lanes.get_mut(slot) else { return };
+        let Some(lane) = self.lanes.get_mut(slot) else { return false };
         lane.abort.abort();
         let _ = lane.inject.send(LaneInput::Stop);
         let is_chief = lane.is_chief;
@@ -793,8 +838,7 @@ impl RoomActor {
                 }
             }
         }
-        let which = if slot.kind == LaneKind::Chat { "chat" } else { "work" };
-        self.emit(RoomEvent::Visible { author: slot.avatar.clone(), text: format!("stopped by you ({which})"), audience: Audience::User });
+        true
     }
 
     // ---- lane events ----
@@ -927,7 +971,7 @@ impl RoomActor {
 
     /// Settle the write-ahead journal after a crash. A policy with no daemon git has nothing to do.
     fn recover_swarm(&mut self) {
-        if self.coordinator.git_env().is_none() {
+        if self.coordinator.room_git().is_none() {
             return;
         }
         let effects = self.coordinator.recover();
@@ -939,14 +983,14 @@ impl RoomActor {
     /// Run one journaled git op on a blocking task, off the transaction and the actor's thread, and
     /// post the result back as `GitDone`.
     fn run_git(&mut self, op: crate::room::git::GitOp) {
-        let Some(env) = self.coordinator.git_env().cloned() else {
+        let Some(room) = self.coordinator.room_now() else {
             let effects = self.coordinator.git_done(&op.op_id, &Err("this room has no repository".to_string()));
             self.apply_effects(effects);
             return;
         };
         let back = self.to_actor.clone();
         tokio::task::spawn_blocking(move || {
-            let result = crate::room::git::ops::execute(&env, &op);
+            let result = crate::room::git::ops::execute_room(&room, &op);
             let _ = back.send(ActorMsg::GitDone { op_id: op.op_id, result });
         });
     }
@@ -982,7 +1026,9 @@ impl RoomActor {
                 Effect::Git(op) => {
                     // Gate 5, defence in depth: a git op that arrives with a hard slot empty is dropped,
                     // its journal row marked failed. The stepper and the plan never emit one then.
-                    if let Some(text) = self.coordinator.checklist_refusal(None, &[crate::room::types::AssignmentKind::Code]) {
+                    // The next goal's cleanup is exempt: it runs while the slot is being replaced.
+                    let cleanup = op.kind == crate::room::git::GitKind::CleanupGoal;
+                    if let Some(text) = self.coordinator.checklist_refusal(None, &[crate::room::types::AssignmentKind::Code]).filter(|_| !cleanup) {
                         self.coordinator.fail_git_op(&op.op_id, &text);
                         self.inbox.push(InboxItem::ClerkFlag { avatar: "chief".to_string(), severity: "warn".to_string(), note: format!("A git operation was dropped. {text}") });
                         continue;
@@ -1074,6 +1120,9 @@ impl RoomActor {
 
     /// Start every waiting lane a free slot allows, review and test before code.
     fn admit(&mut self) {
+        if self.new_goal.is_some() {
+            return;
+        }
         loop {
             if self.admission.is_empty() {
                 return;
@@ -1152,7 +1201,7 @@ impl RoomActor {
     }
 
     fn maybe_start_chief(&mut self) {
-        if self.chief_busy || !self.inbox.has_pending() {
+        if self.new_goal.is_some() || self.chief_busy || !self.inbox.has_pending() {
             return;
         }
         let registry = self.registry.current();
@@ -1160,7 +1209,9 @@ impl RoomActor {
         self.chief_user_turn = items.iter().any(|item| matches!(item, InboxItem::User(_)));
         let task = self.build_chief_turn(items);
         let skills = self.skills_note_for(&registry, "chief", LaneKind::Chat);
-        let prompt = registry.system_prompt("chief", LaneKind::Chat, &[&skills]);
+        // The add-on follows the goal's state, so it swaps at the first chief turn after the state changes.
+        let addon = self.coordinator.chief_addon();
+        let prompt = registry.system_prompt("chief", LaneKind::Chat, &[&addon, &skills]);
         let model = registry.lane_model("chief", LaneKind::Chat);
         let config = LaneConfig { avatar: "chief".into(), kind: LaneKind::Chat, system: prompt, task, task_images: std::mem::take(&mut self.chief_images), model, max_steps: self.config.chat_max_steps, transcript: self.transcript_for("chief", LaneKind::Chat), objective: self.coordinator.active_brief().map(|(_, goal, _)| goal).unwrap_or_default() };
         self.chief_busy = true;
@@ -1196,6 +1247,13 @@ impl RoomActor {
     // ---- the periodic tick ----
 
     fn on_tick(&mut self) {
+        self.sweep_goal_overlay();
+        if self.new_goal.is_some() {
+            // The old goal is being cleaned up: nothing else moves until the new one is set.
+            self.advance_new_goal();
+            self.emit_status();
+            return;
+        }
         self.start_proof_checks();
         self.keep_books();
         self.retire_removed();

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { parseRoomFrame } from "./room-link.ts"
+import { parseRoomFrame, swarmOf } from "./room-link.ts"
 
 test("room frames keep the chief, the lanes, the shelf and the map", () => {
   expect(parseRoomFrame("hello")).toEqual({ type: "hello", kind: "" })
@@ -244,4 +244,69 @@ test("the swarm of a status frame carries the hold, the spend and what a drop wo
   expect(swarm!.tasks[1]).toMatchObject({ held: false, spend_usd: 0, dependents: [], has_commits: false, note: "" })
   expect(frame && frame.type === "status" && frame.lanes[0]).toMatchObject({ phase: "held", held: true })
   expect(parseRoomFrame({ status: { swarm: { phase: "plan" } } })).toMatchObject({ swarm: { goal_held: false, counts: { held: 0 } } })
+})
+
+test("goal_proposal, goal_closed and git_init_proposal parse with every field defaulted", () => {
+  const goal = parseRoomFrame({ goal_proposal: {
+    token: "t1", branch: "feat/x", reason: "r", by_chief: true,
+    rows: [{ repo: "player", short: "player", exists: false, from: "main", base12: "3f2a91c0d4e5", default_branch: false, dirty: true, ok: true, problem: "" }, { repo: "app" }],
+    available: [["player", "player"], ["app", "app"]],
+    cleanup: { repos: [{ repo: "player", short: "player", worktrees: ["w"], branches: ["b"] }], tasks: 2, queue: 1, unmerged: ["t1"], lanes_with_context: 3, shelf_items: 4 },
+    needs_default_confirm: true, refusal: "",
+  } })
+  expect(goal).toMatchObject({ type: "goal_proposal", preview: { token: "t1", branch: "feat/x", by_chief: true, needs_default_confirm: true } })
+  if (goal?.type !== "goal_proposal") throw new Error("not a goal proposal")
+  expect(goal.preview.rows[0]).toMatchObject({ repo: "player", dirty: true, ok: true })
+  expect(goal.preview.rows[1]).toMatchObject({ repo: "app", ok: false, exists: false, problem: "" })
+  expect(goal.preview.available).toEqual([{ repo: "player", short: "player" }, { repo: "app", short: "app" }])
+  expect(goal.preview.cleanup).toEqual({ repos: [{ repo: "player", short: "player", worktrees: ["w"], branches: ["b"] }], tasks: 2, queue: 1, unmerged: ["t1"], lanes_with_context: 3, shelf_items: 4 })
+  expect(parseRoomFrame({ goal_proposal: { token: "t2" } })).toMatchObject({ type: "goal_proposal", preview: { token: "t2", rows: [], available: [], cleanup: null, refusal: "" } })
+  expect(parseRoomFrame({ goal_closed: { token: "t1", outcome: "set" } })).toEqual({ type: "goal_closed", token: "t1", outcome: "set" })
+  expect(parseRoomFrame({ git_init_proposal: { token: "g", dir: ".", path: "/w", reason: "why" } })).toEqual({ type: "git_init_proposal", ask: { token: "g", dir: ".", path: "/w", reason: "why" } })
+})
+
+test("the swarm and the land dry run carry the repo fields only when the daemon sends them", () => {
+  const status = (swarm: object) => parseRoomFrame({ status: { digest: "", timeline: "", shelf: "", trajectory: "", open: 0, verified: 0, returned: 0, reports: 0, lanes: [], events: [], now_ms: 0, swarm } })
+  const base = { phase: "fan-out", counts: {}, tasks: [{ id: "t1", title: "x", phase: "coding", repo: "player" }], task_count: 1, merge_queue: [], queue_total: 0, integration: { branch: "b", head: "h", ahead: 0 } }
+  const one = status(base)
+  if (one?.type !== "status") throw new Error("not a status")
+  expect(one.swarm?.repos).toBeUndefined()
+  const many = status({ ...base, repos: [{ repo: "player", short: "player", integration: { branch: "ultra/ab/integration", head: "abc", ahead: 1 }, queue: 2, test_command: "bun test" }] })
+  if (many?.type !== "status") throw new Error("not a status")
+  expect(many.swarm?.repos).toEqual([{ repo: "player", short: "player", branch: "ultra/ab/integration", head: "abc", queue: 2, test_command: "bun test" }])
+  expect(many.swarm?.tasks[0]!.repo).toBe("player")
+  const dry = parseRoomFrame({ land_dry_run: { would_land: true, repos: [{ repo: "player", short: "player", ok: true, problems: [], tasks: 2 }] } })
+  if (dry?.type !== "land_dry_run") throw new Error("not a dry run")
+  expect(dry.dry.repos?.[0]).toMatchObject({ repo: "player", ok: true, tasks: 2, tree_clean: true, ff_possible: true })
+  const none = parseRoomFrame({ land_dry_run: { would_land: true } })
+  if (none?.type !== "land_dry_run") throw new Error("not a dry run")
+  expect(none.dry.repos).toBeUndefined()
+})
+
+test("the goal frames go out as the daemon names them", async () => {
+  const { RoomLink } = await import("./room-link.ts")
+  const sent: unknown[] = []
+  const link = new RoomLink(() => {}, () => {})
+  ;(link as unknown as { send: (v: unknown) => void }).send = (v) => sent.push(v)
+  link.goalDraft("feat/x", ["a", "b"])
+  link.setGoal("t1", true)
+  link.goalDecline("t1")
+  link.gitInit("g1", false)
+  expect(sent).toEqual([
+    { goal_draft: { branch: "feat/x", scope: ["a", "b"] } },
+    { set_goal: { token: "t1", confirm_default_branch: true } },
+    { goal_decline: { token: "t1" } },
+    { git_init: { token: "g1", yes: false } },
+  ])
+})
+
+test("swarmOf reads the repos and the task repo the daemon sends", () => {
+  const s = swarmOf({
+    phase: "fan-out", counts: {}, tasks: [{ id: "t1", title: "a", phase: "coding", repo: "/w/api" }, { id: "t2", title: "b", phase: "queued" }], task_count: 2,
+    merge_queue: [], queue_total: 0, integration: { branch: "", head: "", ahead: 0 },
+    repos: [{ repo: "/w/api", short: "api", integration: { branch: "ultra/x", head: "abc", ahead: 1 }, queue: 2, test_command: "make" }],
+  })!
+  expect(s.repos).toEqual([{ repo: "/w/api", short: "api", branch: "ultra/x", head: "abc", queue: 2, test_command: "make" }])
+  expect(s.tasks[0]!.repo).toBe("/w/api")
+  expect(s.tasks[1]!.repo).toBeUndefined()
 })

@@ -12,7 +12,7 @@ use crate::room::ultra::user::{Closed, Outcome};
 impl RoomActor {
     /// The swarm task `avatar`'s lane is working on, if it is a task lane (code, review or test).
     pub(super) fn swarm_task_of(&mut self, avatar: &str, kind: LaneKind) -> Option<String> {
-        if kind != LaneKind::Work || self.coordinator.git_env().is_none() {
+        if kind != LaneKind::Work || self.coordinator.room_git().is_none() {
             return None;
         }
         let id = self.lanes.get(&Slot::new(avatar, kind))?.assignment_id.clone()?;

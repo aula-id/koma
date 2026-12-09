@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 
 use super::stepper::{must_fix_of, new_assignment, rework, start, StepCtx};
 use super::store::{self, phase, Task};
-use super::{code_key, env_of, latest_code, test_key, test_record_key, tests_of, Cfg, R, META_INT_HEAD};
+use super::{code_key, latest_code, room_of, task_env, test_key, test_record_key, tests_of, Cfg, R};
 use crate::room::git::testrun;
 use crate::room::git::{journal, GitEnv, GitKind, GitOp};
 use crate::room::types::{AssignmentKind, AssignmentStatus, Outcome};
@@ -43,8 +43,9 @@ fn visible(c: &StepCtx<'_>, nonce: String, text: String) -> Effect {
     Effect::Visible { author: "chief".to_string(), text, nonce, work_id: c.work.id.clone(), audience: Audience::Team }
 }
 
-pub fn int_head(conn: &Connection) -> Option<String> {
-    store::meta_get(conn, META_INT_HEAD).filter(|h| !h.is_empty())
+/// The head of repo `repo`'s integration branch, as the room last recorded it.
+pub fn int_head(conn: &Connection, repo: &str) -> Option<String> {
+    store::repo_get(conn, repo, store::RepoCol::IntHead)
 }
 
 /// The newest journal row whose id is `<prefix><number>[...]`, with its number.
@@ -102,14 +103,20 @@ pub fn step(c: &StepCtx<'_>, cfg: &Cfg, used: &mut HashSet<String>) -> R<Vec<Eff
 /// The next approved task takes the test lease, FIFO, when nobody holds it.
 fn grant(c: &StepCtx<'_>, holds: &super::user::Holds) -> R<Vec<Effect>> {
     let tasks = store::tasks_of(c.conn, &c.work.id)?;
-    if tasks.iter().any(|t| t.phase == phase::TESTING) {
-        return Ok(Vec::new());
+    let repos: std::collections::BTreeSet<&str> = tasks.iter().map(|t| t.repo.as_str()).collect();
+    let mut fx = Vec::new();
+    // One lease per repo: the repos share no worktree, ref or lock.
+    for repo in repos {
+        if tasks.iter().any(|t| t.repo == repo && t.phase == phase::TESTING) {
+            continue;
+        }
+        let Some(next) = tasks.iter().filter(|t| t.repo == repo && t.phase == phase::REVIEW_PASSED && !holds.has(&t.id)).min_by_key(|t| (t.updated, t.seq)) else { continue };
+        let Some(onto) = int_head(c.conn, repo) else { continue };
+        let env = task_env(c.conn, next).ok_or("no repository")?;
+        store::set_phase(c.conn, &next.id, phase::TESTING)?;
+        fx.extend(emit_candidate(c, &env, next, &onto)?);
     }
-    let Some(next) = tasks.iter().filter(|t| t.phase == phase::REVIEW_PASSED && !holds.has(&t.id)).min_by_key(|t| (t.updated, t.seq)) else { return Ok(Vec::new()) };
-    let Some(onto) = int_head(c.conn) else { return Ok(Vec::new()) };
-    let env = env_of(c.conn).ok_or("no repository")?;
-    store::set_phase(c.conn, &next.id, phase::TESTING)?;
-    emit_candidate(c, &env, next, &onto)
+    Ok(fx)
 }
 
 fn emit_candidate(c: &StepCtx<'_>, env: &GitEnv, t: &Task, onto: &str) -> R<Vec<Effect>> {
@@ -118,17 +125,18 @@ fn emit_candidate(c: &StepCtx<'_>, env: &GitEnv, t: &Task, onto: &str) -> R<Vec<
         op_id: format!("cand:{}:{k}", t.id),
         kind: GitKind::BuildCandidate,
         args: json!({ "task": t.id, "branch": t.branch, "onto": onto, "name": env.test_worktree_name() }),
-    };
+    }
+    .in_repo(&t.repo);
     journal::insert_intent(c.conn, &op)?;
     Ok(vec![Effect::Git(op)])
 }
 
 /// The leased task's pipeline: candidate, test run, tester, tester's additions, pass.
 fn testing(c: &StepCtx<'_>, t: &Task, cfg: &Cfg, used: &mut HashSet<String>) -> R<Vec<Effect>> {
-    let env = env_of(c.conn).ok_or("no repository")?;
+    let env = task_env(c.conn, t).ok_or("no repository")?;
     let cand_prefix = format!("cand:{}:", t.id);
     let Some((k, cand)) = latest_row(c.conn, &cand_prefix)? else {
-        let Some(onto) = int_head(c.conn) else { return Ok(Vec::new()) };
+        let Some(onto) = int_head(c.conn, &t.repo) else { return Ok(Vec::new()) };
         return emit_candidate(c, &env, t, &onto);
     };
     match cand.state.as_str() {
@@ -138,7 +146,7 @@ fn testing(c: &StepCtx<'_>, t: &Task, cfg: &Cfg, used: &mut HashSet<String>) -> 
                 let why = format!("the candidate for task {} could not be built {} times: {}", t.id, INFRA_TRIES, cand.result.unwrap_or_default());
                 return block(c, t, "chief", why);
             }
-            let Some(onto) = int_head(c.conn) else { return Ok(Vec::new()) };
+            let Some(onto) = int_head(c.conn, &t.repo) else { return Ok(Vec::new()) };
             return emit_candidate(c, &env, t, &onto);
         }
         _ => {}
@@ -161,9 +169,10 @@ fn testing(c: &StepCtx<'_>, t: &Task, cfg: &Cfg, used: &mut HashSet<String>) -> 
                     kind: GitKind::RunTests,
                     args: json!({
                         "task": t.id, "candidate": candidate, "name": env.test_worktree_name(),
-                        "command": store::meta_get(c.conn, super::META_TEST_COMMAND).unwrap_or_default(), "timeout_s": cfg.timeout_s,
+                        "command": store::repo_get(c.conn, &t.repo, store::RepoCol::TestCommand).unwrap_or_default(), "timeout_s": cfg.timeout_s,
                     }),
-                };
+                }
+                .in_repo(&t.repo);
                 journal::insert_intent(c.conn, &op)?;
                 return Ok(vec![Effect::Git(op)]);
             }
@@ -173,7 +182,7 @@ fn testing(c: &StepCtx<'_>, t: &Task, cfg: &Cfg, used: &mut HashSet<String>) -> 
                     return block(c, t, "chief", format!("the test run for task {} could not be started {} times: {}", t.id, INFRA_TRIES, row.result.unwrap_or_default()));
                 }
                 // The next build gives the run a fresh id.
-                return emit_candidate(c, &env, t, &int_head(c.conn).unwrap_or(onto));
+                return emit_candidate(c, &env, t, &int_head(c.conn, &t.repo).unwrap_or(onto));
             }
             Some(row) => {
                 let ran = result_of(&row);
@@ -196,7 +205,7 @@ fn testing(c: &StepCtx<'_>, t: &Task, cfg: &Cfg, used: &mut HashSet<String>) -> 
             Stage::Wait(fx) => return Ok(fx),
             Stage::Rework(must_fix) => return rework(c, t, cfg, must_fix),
             Stage::Rebuild => {
-                let Some(head) = int_head(c.conn) else { return Ok(Vec::new()) };
+                let Some(head) = int_head(c.conn, &t.repo) else { return Ok(Vec::new()) };
                 return emit_candidate(c, &env, t, &head);
             }
             Stage::Pass => {}
@@ -270,7 +279,8 @@ fn tester(c: &StepCtx<'_>, t: &Task, cfg: &Cfg, used: &mut HashSet<String>, k: u
                     "task": t.id, "avatar": t.owner, "worktree": author_worktree(c, env, t), "title": "tests added by the code tester",
                     "base": t.head_commit, "by": "code-tester", "from_worktree": env.test_worktree_name(), "build": k,
                 }),
-            };
+            }
+            .in_repo(&t.repo);
             journal::insert_intent(c.conn, &op)?;
             let _ = cfg;
             Ok(Stage::Wait(vec![Effect::Git(op)]))
@@ -314,16 +324,18 @@ fn pass(c: &StepCtx<'_>, t: &Task, candidate: &str, onto: &str) -> R<Vec<Effect>
 /// tested on the current head; otherwise send it back for a fresh candidate.
 fn merge_queue(c: &StepCtx<'_>, holds: &super::user::Holds) -> R<Vec<Effect>> {
     let tasks = store::tasks_of(c.conn, &c.work.id)?;
-    if tasks.iter().any(|t| t.phase == phase::MERGING) {
-        return Ok(Vec::new());
-    }
-    let Some(cur) = int_head(c.conn) else { return Ok(Vec::new()) };
     let mut fx = Vec::new();
+    let mut merging: HashSet<String> = tasks.iter().filter(|t| t.phase == phase::MERGING).map(|t| t.repo.clone()).collect();
+    // One serial queue per repo: a repo with a task being merged waits; the others go on.
     for row in store::queue(c.conn)? {
         let Some(t) = tasks.iter().find(|t| t.id == row.task_id).filter(|t| t.phase == phase::MERGE_READY) else {
             store::queue_remove(c.conn, &row.task_id)?;
             continue;
         };
+        if merging.contains(&t.repo) {
+            continue;
+        }
+        let Some(cur) = int_head(c.conn, &t.repo) else { continue };
         if holds.has(&t.id) {
             continue;
         }
@@ -333,11 +345,13 @@ fn merge_queue(c: &StepCtx<'_>, holds: &super::user::Holds) -> R<Vec<Effect>> {
                 op_id: format!("ff:{}:{attempt}", t.id),
                 kind: GitKind::FastForward,
                 args: json!({ "task": t.id, "candidate": row.candidate, "old": cur }),
-            };
+            }
+            .in_repo(&t.repo);
             journal::insert_intent(c.conn, &op)?;
             store::set_phase(c.conn, &t.id, phase::MERGING)?;
             fx.push(Effect::Git(op));
-            break;
+            merging.insert(t.repo.clone());
+            continue;
         }
         // Tested on a head that has since moved: only a commit tested as merged integrates.
         store::queue_remove(c.conn, &t.id)?;
@@ -388,7 +402,7 @@ fn author_free(c: &StepCtx<'_>, t: &Task) -> R<bool> {
 /// A task in `conflict`: merge the integration head into the author's branch (markers left), hand it
 /// to the author, and commit the resolution once the author is done.
 fn conflict(c: &StepCtx<'_>, t: &Task) -> R<Vec<Effect>> {
-    let env = env_of(c.conn).ok_or("no repository")?;
+    let env = task_env(c.conn, t).ok_or("no repository")?;
     let cr = t.conflict_round;
     let start_prefix = format!("cstart:{}:{cr}:", t.id);
     let owner = t.owner.clone().unwrap_or_default();
@@ -397,7 +411,7 @@ fn conflict(c: &StepCtx<'_>, t: &Task) -> R<Vec<Effect>> {
             if !author_free(c, t)? {
                 return Ok(Vec::new());
             }
-            let Some(integration) = int_head(c.conn) else { return Ok(Vec::new()) };
+            let Some(integration) = int_head(c.conn, &t.repo) else { return Ok(Vec::new()) };
             emit_start_conflict(c, &env, t, &integration, 1)
         }
         Some((_, row)) if row.state == journal::INTENT => Ok(Vec::new()),
@@ -438,9 +452,10 @@ fn commit_conflict_op(c: &StepCtx<'_>, env: &GitEnv, t: &Task, op_id: &str, star
         kind: GitKind::CommitConflict,
         args: json!({
             "task": t.id, "worktree": author_worktree(c, env, t), "files": started.get("files").cloned().unwrap_or(json!([])),
-            "integration": integration, "prev_head": t.head_commit, "owned_paths": t.owned_paths,
+            "integration": integration, "prev_head": t.head_commit, "owned_paths": t.local_paths(),
         }),
-    };
+    }
+    .in_repo(&t.repo);
     journal::insert_intent(c.conn, &op)?;
     Ok(op)
 }
@@ -453,7 +468,8 @@ fn emit_start_conflict(c: &StepCtx<'_>, env: &GitEnv, t: &Task, integration: &st
             "task": t.id, "avatar": t.owner, "worktree": author_worktree(c, env, t), "integration": integration,
             "branch": t.branch,
         }),
-    };
+    }
+    .in_repo(&t.repo);
     journal::insert_intent(c.conn, &op)?;
     Ok(vec![Effect::Git(op)])
 }
@@ -491,16 +507,17 @@ pub fn conflict_started(conn: &Connection, registry: &crate::room::registry::Reg
     } else {
         // Nothing conflicted after all (the head moved to something that merges cleanly): commit the merge.
         let op_id = format!("cresolve:{}:{}:0", t.id, t.conflict_round);
-        let Some(env) = env_of(conn) else { return Ok(Vec::new()) };
+        let Some(env) = task_env(conn, &t) else { return Ok(Vec::new()) };
         let integration = journal::with_prefix(conn, &format!("cstart:{}:{}:", t.id, t.conflict_round))?.last().map(|r| r.op.arg("integration").to_string()).unwrap_or_default();
         let op = GitOp {
             op_id,
             kind: GitKind::CommitConflict,
             args: json!({
                 "task": t.id, "worktree": env.lane_worktree_name(&registry.alias_of(&owner)), "files": [],
-                "integration": integration, "prev_head": t.head_commit, "owned_paths": t.owned_paths,
+                "integration": integration, "prev_head": t.head_commit, "owned_paths": t.local_paths(),
             }),
-        };
+        }
+        .in_repo(&t.repo);
         journal::insert_intent(conn, &op)?;
         return Ok(vec![Effect::Git(op)]);
     };
@@ -523,11 +540,11 @@ pub fn conflict_committed(conn: &Connection, task_id: &str, v: &Value) -> R<Vec<
     store::clear_votes(conn, task_id, t.review_round)?;
     let head12: String = head.chars().take(12).collect();
     let diff = v.get("diff").and_then(Value::as_str).unwrap_or("");
-    let note = crate::room::git::ops::diff_note(diff, &t.owned_paths);
+    let note = crate::room::git::ops::diff_note(diff, &t.local_paths());
     store::meta_set(conn, &format!("{}{}", super::OUTBOX, super::diff_key(task_id, &head12)), &note)?;
     let outside: Vec<&str> = v.get("outside").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
     if !outside.is_empty() {
-        let finding = format!("edits outside owned_paths ({}): {}. Revert them.", t.owned_paths.join(", "), outside.join(", "));
+        let finding = format!("edits outside owned_paths ({}): {}. Revert them.", t.local_paths().join(", "), outside.join(", "));
         store::put_vote(conn, task_id, t.review_round, "daemon", "reject", &format!("auto:{finding}"))?;
     }
     Ok(Vec::new())
@@ -561,13 +578,23 @@ pub fn run_note(task: &str, v: &Value) -> (String, String) {
 
 // ---- the finish rule's checks (design §8.6) ----
 
-/// (c): the daemon's latest test run on the current integration head exited 0 (or there was no test
-/// command to run). Only a candidate tested as merged integrates, so the head of the integration branch
-/// is always one a run covered; this checks that run's result.
+/// (c): in every repo with integrated work, the daemon's latest test run on the current integration head
+/// exited 0 (or there was no test command to run). Only a candidate tested as merged integrates, so the
+/// head of the integration branch is always one a run covered; this checks that run's result.
 pub fn final_test_refusal(conn: &Connection) -> R<()> {
-    let Some(head) = int_head(conn) else { return Ok(()) };
+    let tasks = store::all_tasks(conn)?;
+    let repos: std::collections::BTreeSet<&str> = tasks.iter().filter(|t| t.phase == phase::INTEGRATED).map(|t| t.repo.as_str()).collect();
+    for repo in repos {
+        final_test_refusal_of(conn, repo)?;
+    }
+    Ok(())
+}
+
+/// [`final_test_refusal`] for one repo.
+pub fn final_test_refusal_of(conn: &Connection, repo: &str) -> R<()> {
+    let Some(head) = int_head(conn, repo) else { return Ok(()) };
     let mut latest: Option<Value> = None;
-    for row in journal::with_prefix(conn, "tests:")?.into_iter().filter(|r| r.state == journal::DONE) {
+    for row in journal::with_prefix_in(conn, "tests:", repo)?.into_iter().filter(|r| r.state == journal::DONE) {
         let v = result_of(&row);
         if v.get("candidate").and_then(Value::as_str) == Some(head.as_str()) {
             latest = Some(v);
@@ -577,7 +604,7 @@ pub fn final_test_refusal(conn: &Connection) -> R<()> {
         Some(v) if v.get("exit_code").and_then(Value::as_i64) == Some(0) && !v.get("timed_out").and_then(Value::as_bool).unwrap_or(false) => Ok(()),
         Some(_) => Err("The last test run on the integration branch did not pass.".to_string()),
         // With no test command at all nothing was run, and the gate said so.
-        None if store::meta_get(conn, super::META_TEST_COMMAND).is_none() => Ok(()),
+        None if store::repo_get(conn, repo, store::RepoCol::TestCommand).is_none() => Ok(()),
         None => Err("No passing test run covers the integration branch's current head.".to_string()),
     }
 }
@@ -585,28 +612,30 @@ pub fn final_test_refusal(conn: &Connection) -> R<()> {
 /// (d): every lane worktree is clean. The worktree of a dropped task is not asked about: nobody can
 /// clean it but the daemon, and its work is dropped on purpose.
 pub fn dirty_lane_refusal(conn: &Connection, registry: &crate::room::registry::Registry) -> R<()> {
-    let Some(env) = env_of(conn) else { return Ok(()) };
-    if !crate::gitx::is_repo(&env.repo) {
-        return Ok(());
-    }
+    let Some(room) = room_of(conn) else { return Ok(()) };
     let tasks = store::all_tasks(conn)?;
-    for avatar in &registry.order {
-        let name = env.lane_worktree_name(&registry.alias_of(avatar));
-        let Ok(path) = env.worktree_path(&name) else { continue };
-        if !path.is_dir() || !crate::gitx::is_worktree(&env.repo, &path) {
+    for (id, env) in &room.repos {
+        if !crate::gitx::is_repo(&env.repo) {
             continue;
         }
-        let on_dropped = crate::gitx::worktree_list(&env.repo)
-            .into_iter()
-            .find(|w| w.path.canonicalize().unwrap_or_else(|_| w.path.clone()) == path.canonicalize().unwrap_or_else(|_| path.clone()))
-            .and_then(|w| w.branch)
-            .and_then(|b| b.strip_prefix(&format!("refs/heads/{}", env.branch_prefix())).map(str::to_string))
-            .is_some_and(|task| tasks.iter().any(|t| t.id == task && t.phase == phase::DROPPED));
-        if on_dropped {
-            continue;
-        }
-        if crate::gitx::status_porcelain(&path).is_ok_and(|s| !s.is_empty()) {
-            return Err(format!("The worktree {name} still has uncommitted changes: the room commits every lane's work, so something is unfinished."));
+        for avatar in &registry.order {
+            let name = env.lane_worktree_name(&registry.alias_of(avatar));
+            let Ok(path) = env.worktree_path(&name) else { continue };
+            if !path.is_dir() || !crate::gitx::is_worktree(&env.repo, &path) {
+                continue;
+            }
+            let on_dropped = crate::gitx::worktree_list(&env.repo)
+                .into_iter()
+                .find(|w| w.path.canonicalize().unwrap_or_else(|_| w.path.clone()) == path.canonicalize().unwrap_or_else(|_| path.clone()))
+                .and_then(|w| w.branch)
+                .and_then(|b| b.strip_prefix(&format!("refs/heads/{}", env.branch_prefix())).map(str::to_string))
+                .is_some_and(|task| tasks.iter().any(|t| t.id == task && t.repo == *id && t.phase == phase::DROPPED));
+            if on_dropped {
+                continue;
+            }
+            if crate::gitx::status_porcelain(&path).is_ok_and(|s| !s.is_empty()) {
+                return Err(format!("The worktree {name} still has uncommitted changes: the room commits every lane's work, so something is unfinished."));
+            }
         }
     }
     Ok(())

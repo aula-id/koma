@@ -130,7 +130,9 @@ pub struct Coordinator {
     /// The folder the lanes work in. The room daemon reads its git state (never writes it).
     workspace: Option<std::path::PathBuf>,
     /// Where the swarm's git runs (ultracode). `None` for a policy with no daemon git.
-    git_env: Option<crate::room::git::GitEnv>,
+    room_git: Option<crate::room::git::RoomGit>,
+    /// Where the lanes keep their conversations, so the next goal's overlay can count them.
+    lanes_dir: Mutex<Option<std::path::PathBuf>>,
 }
 
 impl Coordinator {
@@ -145,15 +147,22 @@ impl Coordinator {
             lane_settled: Box::new(|_| true),
             policy: Arc::new(policy::security::SecurityPolicy),
             workspace: None,
-            git_env: None,
+            room_git: None,
+            lanes_dir: Mutex::new(None),
         }
     }
 
-    /// Tell a policy that runs git where it works: the repo, the room id and the worktrees folder.
-    /// Recorded in the database so the stepper needs only the connection. Other policies ignore it.
-    /// The first place a room recorded is kept: rewriting it would orphan this room's worktrees and
-    /// branches from the wipe, and a later open that cannot read git still finds where the work is.
-    pub fn with_git_env(mut self, env: Option<crate::room::git::GitEnv>) -> Self {
+    /// Tell the coordinator where the lanes' conversations live (the actor does, when it starts).
+    pub fn set_lanes_dir(&self, dir: Option<std::path::PathBuf>) {
+        *self.lanes_dir.lock().unwrap_or_else(|e| e.into_inner()) = dir;
+    }
+
+    /// Tell a policy that runs git where it works: the folder, the repos in it, the room id and the worktrees
+    /// folder. Recorded in the database so the stepper needs only the connection. Other policies ignore it.
+    /// The first root, room id and worktrees folder a room recorded are kept: rewriting them would orphan this
+    /// room's worktrees and branches from the wipe, and a later open that cannot read git still finds where the
+    /// work is. Repos are merged: new ones appear, one no longer found is marked missing, none is forgotten.
+    pub fn with_room_git(mut self, room: Option<crate::room::git::RoomGit>) -> Self {
         if !matches!(self.policy.host(), crate::room::policy::GitMode::Daemon) {
             return self;
         }
@@ -161,19 +170,30 @@ impl Coordinator {
             .store
             .with_tx(|conn| {
                 self.policy.migrate(conn)?;
-                Ok(crate::room::ultra::env_of(conn))
+                if let Some(room) = &room {
+                    crate::room::ultra::write_room(conn, room)?;
+                }
+                Ok(crate::room::ultra::room_of(conn))
             })
             .ok()
             .flatten();
-        if let (None, Some(env)) = (&recorded, &env) {
-            let _ = self.store.with_tx(|conn| crate::room::ultra::write_env(conn, env));
-        }
-        self.git_env = recorded.or(env);
+        self.room_git = recorded.or(room);
         self
     }
 
+    /// [`with_room_git`](Self::with_room_git) for a room with the one repo `.`.
+    pub fn with_git_env(self, env: Option<crate::room::git::GitEnv>) -> Self {
+        self.with_room_git(env.map(crate::room::git::RoomGit::single))
+    }
+
+    /// Where the swarm's git runs: `Some` for a room that has a swarm, even with no repo in it.
+    pub fn room_git(&self) -> Option<&crate::room::git::RoomGit> {
+        self.room_git.as_ref()
+    }
+
+    /// The room's first repo: the one repo of a room opened inside a repo.
     pub fn git_env(&self) -> Option<&crate::room::git::GitEnv> {
-        self.git_env.as_ref()
+        self.room_git.as_ref()?.first()
     }
 
     /// The folder the lanes work in, for the branch check and the candidate list.
@@ -292,6 +312,18 @@ impl Coordinator {
         if !matches!(target.kind.as_str(), "branch" | "new" | "workspace") {
             return Err(format!("Unknown target kind '{}': use branch, new or workspace.", target.kind));
         }
+        // The older frame speaks of one repo. With several repos, or a previous goal to clean up, the user
+        // confirms the goal in the terminal.
+        if let Some(room) = self.room_now() {
+            let one = room.repos.len() == 1 && room.repos.contains_key(crate::room::git::DOT);
+            let settled = self.store.with_tx(|c| Ok(crate::room::ultra::goal::state(c) == crate::room::ultra::goal::GoalState::Settled)).unwrap_or(false);
+            if !one || settled {
+                return Err(format!(
+                    "This room has {} repos (or a previous goal to clean up): confirm the goal in the terminal.",
+                    room.repos.len()
+                ));
+            }
+        }
         let name = target.name.clone().unwrap_or_default();
         if target.kind != "workspace" && name.trim().is_empty() {
             return Err("A branch target needs a name.".to_string());
@@ -332,6 +364,8 @@ impl Coordinator {
                 return Err(format!("TargetLocked: The target is locked to {holding} for this goal. Finish the goal or /clear to start over."));
             }
             policy::target::set(conn, &target, base_sha.as_deref(), now)?;
+            // A new goal starts not settled: an old land or drop does not carry over.
+            crate::room::ultra::goal::begin(conn)?;
             Ok(())
         })?;
         Ok(target)
@@ -367,6 +401,207 @@ impl Coordinator {
             ask.candidates = crate::gitx::list_heads(ws).into_iter().take(64).collect();
         }
         ask
+    }
+
+    /// The room's repos as the database knows them now (the repos a `git init` added show up here).
+    pub fn room_now(&self) -> Option<crate::room::git::RoomGit> {
+        self.room_git.as_ref()?;
+        self.store.with_tx(|c| Ok(crate::room::ultra::room_of(c))).ok().flatten().or_else(|| self.room_git.clone())
+    }
+
+    /// What the goal overlay shows for `draft`, from git as it is now. A fresh token is the caller's to add.
+    pub fn goal_preview(&self, draft: &crate::room::ultra::goal::GoalDraft) -> crate::room::ultra::goal::GoalPreview {
+        let Some(room) = self.room_now() else {
+            return crate::room::ultra::goal::GoalPreview { branch: draft.branch.clone(), refusal: crate::room::ultra::NO_REPOS.to_string(), ..Default::default() };
+        };
+        let lanes_dir = self.lanes_dir.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let foot = crate::room::ultra::goal::Foot { lanes_dir: lanes_dir.as_deref(), shelf: Some(self.shelf.as_ref()) };
+        self.store.with_tx(|c| Ok(crate::room::ultra::goal::preview(c, &room, draft, foot))).unwrap_or_default()
+    }
+
+    // ---- a new goal over a previous one (M16 §9) ----
+
+    /// The user's yes when the previous goal has a footprint: check the draft against git again and, in one
+    /// transaction, keep it as `pending_new_goal` and hold the team. Nothing is deleted yet.
+    pub fn new_goal_begin(&self, draft: &crate::room::ultra::goal::GoalDraft, confirm_default_branch: bool) -> Result<(), String> {
+        if !self.policy.checklist().iter().any(|s| s.id == policy::target::SLOT && s.hard) {
+            return Err("This room has no target branch.".to_string());
+        }
+        let room = self.room_now().ok_or_else(|| crate::room::ultra::NO_REPOS.to_string())?;
+        self.store.with_tx(|conn| {
+            let goal = crate::room::ultra::goal::checked(conn, &room, draft, confirm_default_branch)?;
+            crate::room::ultra::goal::begin_new_goal(conn, &crate::room::ultra::goal::PendingNewGoal::of(draft, &goal))
+        })
+    }
+
+    /// The new goal waiting for its cleanup, if the room is part-way through one.
+    pub fn pending_new_goal(&self) -> Option<crate::room::ultra::goal::PendingNewGoal> {
+        self.store.with_tx(|c| Ok(crate::room::ultra::goal::pending_new_goal(c))).ok().flatten()
+    }
+
+    /// Journal one cleanup op per repo of the room (idempotent) and return the ones not yet run. A failed
+    /// op is journaled again, so a retry runs it once more.
+    pub fn new_goal_cleanup_effects(&self, retry_failed: bool) -> Vec<Effect> {
+        let Some(room) = self.room_now() else { return Vec::new() };
+        self.store
+            .with_tx(|conn| {
+                let seq = crate::room::ultra::goal::goal_seq(conn);
+                let mut fx = Vec::new();
+                for (id, env) in &room.repos {
+                    let op = crate::room::git::GitOp {
+                        op_id: crate::room::ultra::goal::cleanup_op_id(seq, id),
+                        kind: crate::room::git::GitKind::CleanupGoal,
+                        args: json!({}),
+                    }
+                    .in_repo(id);
+                    // A repo with nothing of this goal in it needs no git step (its journal row, if any, stays).
+                    let (worktrees, branches) = crate::room::ultra::goal::repo_footprint(env);
+                    if worktrees.is_empty() && branches.is_empty() && crate::room::git::journal::state_of(conn, &op.op_id).is_none() {
+                        continue;
+                    }
+                    if retry_failed && crate::room::git::journal::state_of(conn, &op.op_id).as_deref() == Some(crate::room::git::journal::FAILED) {
+                        conn.execute("DELETE FROM ultra_git_ops WHERE op_id = ?1", [&op.op_id]).map_err(|e| e.to_string())?;
+                    }
+                    if crate::room::git::journal::insert_intent(conn, &op)? {
+                        fx.push(Effect::Git(op));
+                    }
+                }
+                Ok(fx)
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn new_goal_progress(&self) -> crate::room::ultra::goal::CleanupProgress {
+        self.store.with_tx(crate::room::ultra::goal::cleanup_progress).unwrap_or(crate::room::ultra::goal::CleanupProgress::Waiting)
+    }
+
+    /// Every repo is clean: empty the old goal's tables and fill the slot with the new goal, in one
+    /// transaction.
+    pub fn new_goal_reset(&self) -> Result<policy::target::GoalTarget, String> {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+        self.store.with_tx(|conn| {
+            let pending = crate::room::ultra::goal::pending_new_goal(conn).ok_or_else(|| "There is no new goal waiting.".to_string())?;
+            let goal = pending.target();
+            crate::room::ultra::goal::reset_tables(conn, &goal, now)?;
+            Ok(goal)
+        })
+    }
+
+    /// Keep the proposal the user has not answered, so `/target` reopens it prefilled.
+    pub fn save_goal_draft(&self, draft: &crate::room::ultra::goal::GoalDraft) {
+        let _ = self.store.with_tx(|c| crate::room::ultra::goal::save_draft(c, draft));
+    }
+
+    pub fn forget_goal_draft(&self) {
+        let _ = self.store.with_tx(crate::room::ultra::goal::forget_draft);
+    }
+
+    /// The cleanup of the previous goal failed for good: give the new goal up. It stops being pending and
+    /// the team is no longer held; the user confirms again to try once more.
+    pub fn new_goal_abandon(&self) {
+        let _ = self.store.with_tx(|c| {
+            crate::room::ultra::store::meta_del(c, crate::room::ultra::goal::META_PENDING_NEW_GOAL)?;
+            crate::room::ultra::store::meta_del(c, "hold:goal")
+        });
+    }
+
+    /// The draft `/target` opens: the proposal not yet answered, else the goal now in the slot, else the one
+    /// repo (on its checked-out branch).
+    pub fn goal_draft_now(&self) -> crate::room::ultra::goal::GoalDraft {
+        if let Some(saved) = self.store.with_tx(|c| Ok(crate::room::ultra::goal::saved_draft(c))).ok().flatten() {
+            return saved;
+        }
+        let room = self.room_now();
+        let current = self.store.with_tx(|c| Ok(policy::target::goal_of(c))).ok().flatten();
+        if let Some(goal) = current {
+            return crate::room::ultra::goal::GoalDraft { branch: goal.branch, scope: goal.scope, ..Default::default() };
+        }
+        let Some(room) = room else { return Default::default() };
+        let mut draft = crate::room::ultra::goal::GoalDraft::default();
+        if room.repos.len() == 1 {
+            if let Some((id, env)) = room.repos.iter().next() {
+                draft.scope = vec![id.clone()];
+                if let Some(crate::gitx::Head::Branch(name)) = crate::gitx::current_branch(&env.repo) {
+                    draft.branch = name;
+                }
+            }
+        }
+        draft
+    }
+
+    /// The user's yes to a goal overlay. The draft is checked against git again here, so the slot holds
+    /// what the daemon saw now. `Err` is the refusal, in the user's words, with nothing written.
+    pub fn set_goal(&self, draft: &crate::room::ultra::goal::GoalDraft, confirm_default_branch: bool) -> Result<policy::target::GoalTarget, String> {
+        if !self.policy.checklist().iter().any(|s| s.id == policy::target::SLOT && s.hard) {
+            return Err("This room has no target branch.".to_string());
+        }
+        let room = self.room_now().ok_or_else(|| crate::room::ultra::NO_REPOS.to_string())?;
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+        self.store.with_tx(|conn| {
+            let goal = crate::room::ultra::goal::checked(conn, &room, draft, confirm_default_branch)?;
+            policy::target::set_goal(conn, &goal, now)?;
+            crate::room::ultra::goal::begin(conn)?;
+            Ok(goal)
+        })
+    }
+
+    /// The chief empties the slot. Allowed whenever no goal work is in flight; nothing is cleaned.
+    pub fn clear_goal_by_chief(&self) -> Result<(), String> {
+        if self.policy.checklist().is_empty() {
+            return Err("This room has no target branch.".to_string());
+        }
+        self.store.with_tx(|conn| {
+            if crate::room::ultra::goal::state(conn) == crate::room::ultra::goal::GoalState::InFlight {
+                let branch = policy::target::goal_of(conn).map(|g| g.branch).unwrap_or_default();
+                return Err(crate::room::ultra::goal::goal_locked(&branch));
+            }
+            policy::target::clear(conn)
+        })
+    }
+
+    /// The refusal text while a goal has work in flight, else `None`.
+    pub fn goal_locked(&self) -> Option<String> {
+        self.store
+            .with_tx(|c| {
+                Ok((crate::room::ultra::goal::state(c) == crate::room::ultra::goal::GoalState::InFlight)
+                    .then(|| crate::room::ultra::goal::goal_locked(&policy::target::goal_of(c).map(|g| g.branch).unwrap_or_default())))
+            })
+            .ok()
+            .flatten()
+    }
+
+    /// Whether the chief's chat lane may run git in bash now: an ultracode room with no goal in flight.
+    pub fn chief_git_allowed(&self) -> bool {
+        self.room_git.is_some() && self.store.with_tx(|c| Ok(crate::room::ultra::goal::state(c) != crate::room::ultra::goal::GoalState::InFlight)).unwrap_or(false)
+    }
+
+    /// The add-on to the chief's prompt for the goal's state. Empty for a policy with none.
+    pub fn chief_addon(&self) -> String {
+        let registry = self.registry.current();
+        self.store.with_tx(|c| Ok(self.policy.chief_addon(c, &registry))).ok().flatten().unwrap_or_default()
+    }
+
+    /// Look for repos again below the root (after a `git init`) and record the new ones. Nothing changes
+    /// for a room opened inside a repo.
+    pub fn rediscover(&self) -> Result<usize, String> {
+        let Some(cur) = self.room_now() else { return Err(crate::room::ultra::NO_REPOS.to_string()) };
+        if cur.repos.contains_key(crate::room::git::DOT) {
+            return Ok(cur.repos.len());
+        }
+        let mut room = crate::room::git::RoomGit::empty(cur.root.clone(), cur.room8.clone(), cur.worktrees_dir.clone());
+        match crate::gitx::run_ok(&cur.root, &["rev-parse", "--show-toplevel"]).map(|t| t.trim().to_string()).ok().filter(|t| !t.is_empty()) {
+            // The root itself became a repo: the room is now opened inside one.
+            Some(top) => room = room.with_repo(crate::room::git::DOT, std::path::PathBuf::from(top)),
+            None => {
+                for (id, path) in crate::room::git::discover::discover_repos(&cur.root).repos {
+                    room = room.with_repo(&id, path);
+                }
+            }
+        }
+        self.store.with_tx(|conn| {
+            crate::room::ultra::write_room(conn, &room)?;
+            Ok(crate::room::ultra::room_of(conn).map_or(0, |r| r.repos.len()))
+        })
     }
 
     /// A refusal for a work lane's write, edit, delete or bash call, from what its
@@ -440,7 +675,7 @@ impl Coordinator {
     pub fn git_done(&self, op_id: &str, result: &Result<Value, String>) -> Vec<Effect> {
         let registry = self.registry.current();
         let effects = self.store.with_tx(|conn| self.policy.git_done(conn, &self.shelf, &registry, op_id, result)).unwrap_or_default();
-        if self.git_env.is_some() {
+        if self.room_git.is_some() {
             crate::room::ultra::flush_outbox(&self.store, &self.shelf);
         }
         effects
@@ -450,19 +685,20 @@ impl Coordinator {
     /// the user's words, with nothing written. `confirm_default_branch` is the separate yes for the
     /// repository's default branch.
     pub fn land(&self, confirm_default_branch: bool) -> Result<Vec<Effect>, String> {
-        let env = self.git_env.clone().ok_or_else(|| crate::room::ultra::NOT_A_REPO.to_string())?;
+        // The repos as the database knows them now: a `git init` after the room opened added one.
+        let env = self.room_now().and_then(|r| r.first().cloned()).ok_or_else(|| crate::room::ultra::NO_REPOS.to_string())?;
         self.store.with_tx(|conn| crate::room::ultra::land::start(conn, &env, confirm_default_branch))
     }
 
     /// What the land prompt shows, or `None` when this room has nothing to land.
     pub fn land_summary(&self) -> Option<crate::room::ultra::land::Summary> {
-        self.git_env.as_ref()?;
+        self.room_git.as_ref()?;
         self.store.with_tx(crate::room::ultra::land::summary).ok().flatten()
     }
 
     /// The swarm picture for the status frame. `None` in a room with no daemon git.
     pub fn swarm_status(&self) -> Option<Box<crate::room::ultra::swarm::SwarmStatus>> {
-        self.git_env.as_ref()?;
+        self.room_git.as_ref()?;
         self.store.with_tx(crate::room::ultra::swarm::build).ok().flatten().map(Box::new)
     }
 
@@ -470,7 +706,7 @@ impl Coordinator {
 
     fn user_act(&self, action: &str, f: impl FnOnce(&Connection) -> R<crate::room::ultra::user::Outcome>) -> crate::room::ultra::user::Outcome {
         use crate::room::ultra::user::{Outcome, TaskActionResult};
-        if self.git_env.is_none() {
+        if self.room_git.is_none() {
             return Outcome { result: TaskActionResult::refused(action, "", "This room has no swarm."), ..Default::default() };
         }
         self.store.with_tx(f).unwrap_or_else(|e| Outcome { result: TaskActionResult::refused(action, "", e), ..Default::default() })
@@ -502,7 +738,7 @@ impl Coordinator {
 
     /// What the user holds now.
     pub fn holds(&self) -> crate::room::ultra::user::Holds {
-        if self.git_env.is_none() {
+        if self.room_git.is_none() {
             return Default::default();
         }
         self.store.with_tx(crate::room::ultra::user::Holds::load).unwrap_or_default()
@@ -511,7 +747,7 @@ impl Coordinator {
     /// A task's frozen diff (`round` counts from 0; default the latest).
     pub fn task_diff(&self, id: &str, round: Option<usize>) -> crate::room::ultra::user::TaskDiffView {
         let fail = |error: String| crate::room::ultra::user::TaskDiffView { task: id.to_string(), error, ..Default::default() };
-        if self.git_env.is_none() {
+        if self.room_git.is_none() {
             return fail("This room has no swarm.".to_string());
         }
         self.store.with_tx(|c| crate::room::ultra::user::task_diff(c, &self.shelf, id, round)).unwrap_or_else(fail)
@@ -520,7 +756,7 @@ impl Coordinator {
     /// Why a task is where it is.
     pub fn task_why(&self, id: &str) -> crate::room::ultra::user::TaskWhyView {
         let fail = |error: String| crate::room::ultra::user::TaskWhyView { task: id.to_string(), error, ..Default::default() };
-        if self.git_env.is_none() {
+        if self.room_git.is_none() {
             return fail("This room has no swarm.".to_string());
         }
         self.store.with_tx(|c| crate::room::ultra::user::task_why(c, &self.shelf, id)).unwrap_or_else(fail)
@@ -528,16 +764,16 @@ impl Coordinator {
 
     /// What `/land` would do, from the same check the real land runs.
     pub fn land_dry_run(&self) -> Result<crate::room::ultra::land::DryRun, String> {
-        if self.git_env.is_none() {
-            return Err(crate::room::ultra::NOT_A_REPO.to_string());
+        if self.room_git.is_none() {
+            return Err(crate::room::ultra::NO_REPOS.to_string());
         }
         self.store.with_tx(crate::room::ultra::land::dry_run)
     }
 
     /// The land prompt, or the refusal in the user's words.
     pub fn land_prompt(&self) -> Result<crate::room::ultra::land::Summary, String> {
-        if self.git_env.is_none() {
-            return Err(crate::room::ultra::NOT_A_REPO.to_string());
+        if self.room_git.is_none() {
+            return Err(crate::room::ultra::NO_REPOS.to_string());
         }
         self.store.with_tx(|conn| {
             if let Some(why) = crate::room::ultra::land::refusal(conn)? {
@@ -555,7 +791,7 @@ impl Coordinator {
 
     /// Where an avatar's tools are rooted now. Read on every tool call.
     pub fn lane_root(&self, avatar: &str) -> crate::room::ultra::LaneRoot {
-        if self.git_env.is_none() {
+        if self.room_git.is_none() {
             return crate::room::ultra::LaneRoot::Primary;
         }
         let registry = self.registry.current();

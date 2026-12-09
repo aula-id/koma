@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use super::{lock, merge, testrun, GitEnv, GitKind, GitOp};
+use super::{lock, merge, testrun, GitEnv, GitKind, GitOp, RoomGit};
 use crate::gitx;
 use crate::room::policy::paths;
 
@@ -82,6 +82,13 @@ pub fn execute(env: &GitEnv, op: &GitOp) -> R<Value> {
         GitKind::StartConflict => locked(env, || merge::start_conflict(env, op)),
         GitKind::CommitConflict => locked(env, || merge::commit_conflict(env, op)),
         GitKind::Land => locked(env, || merge::land(env, op)),
+        // Room-wide: it needs every repo, so `execute_room` runs it. Alone, one repo cannot land the rest.
+        GitKind::LandAll => Err("a room-wide land needs the whole room".to_string()),
+        // The test runs in the room's worktrees die first; then this repo is emptied under its lock.
+        GitKind::CleanupGoal => {
+            testrun::kill_running(&env.worktrees_dir);
+            crate::room::lifecycle::destroy_repo(env).map(|removed| json!({ "removed": removed }))
+        }
     }
 }
 
@@ -262,6 +269,23 @@ pub fn ensure_worktree(env: &GitEnv, name: &str, branch: &str) -> R<()> {
     })
 }
 
+/// Perform `op` in the repo it names. An unknown or missing repo fails the op.
+pub fn execute_room(room: &RoomGit, op: &GitOp) -> R<Value> {
+    if op.kind == GitKind::LandAll {
+        return land_all(room, op);
+    }
+    let env = room.env(op.repo()).ok_or_else(|| format!("repo {} is not available", op.repo()))?;
+    execute(env, op)
+}
+
+/// [`resolve`] in the repo `op` names; `None` when that repo is unknown (the op runs again and fails).
+pub fn resolve_room(room: &RoomGit, op: &GitOp) -> Option<Value> {
+    if op.kind == GitKind::LandAll {
+        return resolve_land_all(room, op);
+    }
+    resolve(room.env(op.repo())?, op)
+}
+
 /// After a crash: did this `intent` op already take effect? `Some(result)` settles it as done;
 /// `None` means it did not and must run again.
 pub fn resolve(env: &GitEnv, op: &GitOp) -> Option<Value> {
@@ -302,6 +326,16 @@ pub fn resolve(env: &GitEnv, op: &GitOp) -> Option<Value> {
         GitKind::StartConflict => merge::resolve_start_conflict(env, op),
         GitKind::CommitConflict => merge::resolve_commit_conflict(env, op),
         GitKind::Land => merge::resolve_land(env, op),
+        GitKind::LandAll => None,
+        GitKind::CleanupGoal => {
+            if !gitx::is_repo(&env.repo) {
+                return Some(json!({ "removed": 0 }));
+            }
+            let prefix = env.worktree_prefix();
+            let worktree = gitx::worktree_list(&env.repo).iter().any(|w| w.path.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&prefix)));
+            let branch = !gitx::refs_under(&env.repo, &format!("refs/heads/{}", env.branch_prefix())).is_empty();
+            (!worktree && !branch).then(|| json!({ "removed": 0 }))
+        }
     }
 }
 
@@ -331,4 +365,89 @@ pub fn diff_note(diff: &str, owned: &[String]) -> String {
         out.push('\n');
     }
     out
+}
+
+/// One repo of a room-wide land: what `args.repos` lists.
+struct LandItem<'a> {
+    repo: &'a str,
+    kind: &'a str,
+    from_commit: &'a str,
+}
+
+fn text<'a>(v: &'a Value, k: &str) -> &'a str {
+    v.get(k).and_then(Value::as_str).unwrap_or("")
+}
+
+fn land_items(op: &GitOp) -> Vec<LandItem<'_>> {
+    let mut items: Vec<LandItem<'_>> = op
+        .args
+        .get("repos")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().map(|v| LandItem { repo: text(v, "repo"), kind: text(v, "kind"), from_commit: text(v, "from_commit") }).collect())
+        .unwrap_or_default();
+    // The fixed order every taker of the locks uses, so two lands cannot wait on each other.
+    items.sort_by(|a, b| a.repo.cmp(b.repo));
+    items
+}
+
+/// The op `merge::land` runs for one repo of a room-wide land.
+fn land_one_op(op: &GitOp, item: &LandItem<'_>) -> GitOp {
+    GitOp {
+        op_id: op.op_id.clone(),
+        kind: GitKind::Land,
+        args: json!({
+            "kind": item.kind, "name": op.arg("branch"), "from_commit": item.from_commit,
+            "confirm_default": op.args.get("confirm_default").and_then(Value::as_bool).unwrap_or(false),
+        }),
+    }
+}
+
+/// `LandAll`: every listed repo's target moves, or none does. Takes every repo's lock in repo order,
+/// asks every repo's blocker under the locks (any refusal moves nothing), then fast-forwards each in
+/// turn. A repo already at its integration head is skipped, so running the op again after a crash
+/// lands exactly the rest. A failure after the checks (I/O, a hook) is reported on that repo's row and
+/// does not undo the repos that already moved.
+fn land_all(room: &RoomGit, op: &GitOp) -> R<Value> {
+    let items = land_items(op);
+    let branch = op.arg("branch");
+    let confirm = op.args.get("confirm_default").and_then(Value::as_bool).unwrap_or(false);
+    let mut envs = Vec::new();
+    for item in &items {
+        envs.push(room.env(item.repo).ok_or_else(|| format!("repo {} is not available", item.repo))?);
+    }
+    let locks: Vec<lock::RepoLock> = envs.iter().map(|env| lock::for_dir(&env.repo).ok_or_else(|| "this folder is not a git repository".to_string())).collect::<R<_>>()?;
+    let mut held = Vec::new();
+    for lk in &locks {
+        held.push(lk.acquire(lock::ROOM_WAIT).map_err(|e| e.to_string())?);
+    }
+    for (item, env) in items.iter().zip(&envs) {
+        if let Some(why) = merge::land_blocker(env, item.kind, branch, confirm) {
+            return Err(format!("{}: {why}", room.short(item.repo)));
+        }
+    }
+    let mut rows = Vec::new();
+    for (item, env) in items.iter().zip(&envs) {
+        match merge::land(env, &land_one_op(op, item)) {
+            Ok(v) => rows.push(json!({
+                "repo": item.repo, "ok": true, "target": branch,
+                "head": v.get("head").cloned().unwrap_or(Value::Null),
+                "created": v.get("created").and_then(Value::as_bool).unwrap_or(false),
+            })),
+            Err(e) => rows.push(json!({ "repo": item.repo, "ok": false, "target": branch, "error": e })),
+        }
+    }
+    drop(held);
+    Ok(json!({ "repos": rows }))
+}
+
+/// After a crash: the room-wide land took effect when every listed repo's target is at its integration head.
+fn resolve_land_all(room: &RoomGit, op: &GitOp) -> Option<Value> {
+    let branch = op.arg("branch");
+    let mut rows = Vec::new();
+    for item in land_items(op) {
+        let env = room.env(item.repo)?;
+        let v = merge::resolve_land(env, &land_one_op(op, &item))?;
+        rows.push(json!({ "repo": item.repo, "ok": true, "target": branch, "head": v.get("head").cloned().unwrap_or(Value::Null), "created": false }));
+    }
+    Some(json!({ "repos": rows }))
 }

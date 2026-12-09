@@ -82,7 +82,7 @@ fn fixture(tag: &str, preset: &str) -> Fixture {
     let room_dir = root.join("bucket").join(&room);
     let conn = open_db(&room_dir);
     let repo_dir = repo(&format!("{tag}-repo"));
-    let env = GitEnv { repo: repo_dir.clone(), room8: room[..8].to_string(), worktrees_dir: root.join("wt") };
+    let env = GitEnv { repo: repo_dir.clone(), room8: room[..8].to_string(), worktrees_dir: root.join("wt"), slug: String::new() };
     crate::room::ultra::write_env(&conn, &env).unwrap();
     drop(conn);
     let run = root.join("run");

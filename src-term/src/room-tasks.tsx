@@ -1,10 +1,13 @@
 import { useMemo, useState, type ReactNode } from "react"
-import { useKeyboard, useTerminalDimensions } from "@opentui/react"
+import { useTerminalDimensions } from "@opentui/react"
+import { useKeyboard } from "./room-inert.ts"
 import type { Theme } from "./theme.ts"
 import type { LaneInfo, LandDryRun, SpendInfo, SwarmStatus, SwarmTask, TaskAction, TaskDiff, TaskWhy } from "./room-link.ts"
 import { clip, type Tone } from "./room-status.ts"
-import { Buttons, LandCard, useConfirmKeys } from "./room-swarm.tsx"
-import { diffLines, dropConfirm, dropGoalConfirm, goalLine, listItems, pageOf, retryConfirm, taskLine, taskMenu, whyLines, type Confirm, type ListItem, type ReadRow, type TaskPick } from "./room-tasks.ts"
+import { LandOverlay } from "./room-swarm.tsx"
+import { ConfirmOverlay, PanelOverlay } from "./room-overlay.tsx"
+import type { OverlayLine, OverlaySpec } from "./room-overlay.ts"
+import { diffLines, dropConfirm, dropGoalConfirm, goalLine, listItems, pageOf, repoColumn, retryConfirm, taskLine, taskMenu, whyLines, type Confirm, type ListItem, type ReadRow, type TaskPick } from "./room-tasks.ts"
 
 /**
  * `/tasks` (ultracode): a full-screen dashboard like `/status`. The list, then a task's menu, then
@@ -86,7 +89,7 @@ function ListStage({ swarm, spend, target, result, theme, cursor, onPick, onBack
         const i = first + n
         const mark = i === at ? "▸ " : "  "
         if (item.kind === "task") {
-          const row = taskLine(item.task, inner - 2)
+          const row = taskLine(item.task, inner - 2, repoColumn(item.task, swarm))
           return <text key={item.task.id} fg={i === at ? theme.accent : inkOf(theme, row.tone === "dim" ? "fg" : row.tone)} wrapMode="none">{`${mark}${row.text}`}</text>
         }
         return (
@@ -103,10 +106,10 @@ function ListStage({ swarm, spend, target, result, theme, cursor, onPick, onBack
   )
 }
 
-function MenuStage({ task, lanes, theme, onPick, onBack }: { task: SwarmTask; lanes: LaneInfo[]; theme: Theme; onPick: (pick: TaskPick) => void; onBack: () => void }) {
+function MenuStage({ task, repo, lanes, theme, onPick, onBack }: { task: SwarmTask; repo?: string; lanes: LaneInfo[]; theme: Theme; onPick: (pick: TaskPick) => void; onBack: () => void }) {
   const rows = useMemo(() => taskMenu(task, lanes), [task, lanes])
   const [at] = useCursor(rows.length, (i) => rows[i] && onPick(rows[i]!.action), onBack)
-  const row = taskLine(task, 90)
+  const row = taskLine(task, 90, repo)
   return (
     <Frame title={`${task.id} ${clip(task.title, 40)}`} theme={theme} hint="↑↓ choose · Enter pick · Esc back">
       <text fg={inkOf(theme, row.tone)} wrapMode="none">{row.text}</text>
@@ -175,19 +178,10 @@ function NoteStage({ task, theme, onSubmit, onBack }: { task: SwarmTask; theme: 
   )
 }
 
-/** The koma default-No confirm: Enter = No, y = Yes, Esc = No. It states the cost and the dependents. */
+/** The koma default-No confirm: Enter = No, y = Yes, Esc = No. It states the cost and the dependents. It sits at the bottom of the page. */
 function ConfirmStage({ confirm, theme, onAnswer }: { confirm: Confirm; theme: Theme; onAnswer: (yes: boolean) => void }) {
-  const yes = useConfirmKeys(() => onAnswer(false), () => onAnswer(true))
-  return (
-    <box flexDirection="column" flexGrow={1} backgroundColor={theme.bg} paddingTop={1}>
-      <box flexDirection="column" border borderStyle="rounded" borderColor={theme.warn} title={` ${confirm.title} `} titleColor={theme.accent} paddingLeft={1} paddingRight={1} flexShrink={0}>
-        {confirm.lines.map((line, i) => <text key={i} fg={theme.fg} wrapMode="word">{line}</text>)}
-        <text> </text>
-        <Buttons no={confirm.no} yes={confirm.yes} on={yes} theme={theme} onNo={() => onAnswer(false)} onYes={() => onAnswer(true)} />
-        <text fg={theme.dim} wrapMode="none">Enter = No · y = Yes · Esc = No</text>
-      </box>
-    </box>
-  )
+  const spec = useMemo<OverlaySpec>(() => ({ title: confirm.title, lines: confirm.lines.map((text): OverlayLine => ({ text })), no: confirm.no, yes: confirm.yes }), [confirm])
+  return <PanelOverlay theme={theme}><ConfirmOverlay theme={theme} spec={spec} onAnswer={onAnswer} tone="warn" /></PanelOverlay>
 }
 
 /** The dashboard. `lanes` tells which owners failed (a retry is offered for them), `target` names the land row. */
@@ -204,7 +198,7 @@ export function TasksView({ theme, swarm, spend, lanes, target, data, io, onBack
 
   if (stage.k === "land") {
     if (!data.dry) return <Frame title="land" theme={theme} hint="Esc back"><EscOnly onBack={() => { io.onLandAnswer(false); list() }} /><text fg={theme.dim} wrapMode="none">Checking what would land…</text></Frame>
-    return <LandCard dry={data.dry} theme={theme} onAnswer={(yes) => { io.onLandAnswer(yes); list() }} />
+    return <PanelOverlay theme={theme}><LandOverlay dry={data.dry} theme={theme} onAnswer={(yes) => { io.onLandAnswer(yes); list() }} /></PanelOverlay>
   }
   if (stage.k === "list") {
     return (
@@ -227,7 +221,7 @@ export function TasksView({ theme, swarm, spend, lanes, target, data, io, onBack
   if (stage.k === "menu" && t) {
     return (
       <MenuStage
-        task={t} lanes={lanes} theme={theme} onBack={list}
+        task={t} repo={repoColumn(t, swarm)} lanes={lanes} theme={theme} onBack={list}
         onPick={(pick) => {
           if (pick === "diff") { io.onDiff(t.id); setStage({ k: "diff", id: t.id }) }
           else if (pick === "why") { io.onWhy(t.id); setStage({ k: "why", id: t.id }) }

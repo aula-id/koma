@@ -92,6 +92,20 @@ pub enum ActorMsg {
     /// Open the target card: the user typed `/target`, or the Chief called
     /// `ask_target_branch` (`by_chief`, with its reason).
     AskTarget { reason: String, by_chief: bool },
+    /// The goal overlay's edits (`/target` or a change of scope or branch): answer with a fresh preview.
+    GoalDraft { branch: String, scope: Vec<String> },
+    /// The chief's `propose_goal` passed its checks: open the overlay, prefilled.
+    ProposeGoal { draft: crate::room::ultra::goal::GoalDraft },
+    /// The user's yes to the goal overlay that carried `token`.
+    SetGoal { token: String, confirm_default_branch: bool },
+    /// The user said no to it.
+    GoalDecline { token: String },
+    /// The chief's `clear_goal`: empty the slot when no work is in flight.
+    ClearGoalByChief { reason: String },
+    /// The chief's `propose_git_init` passed its checks.
+    ProposeGitInit { dir: String, reason: String },
+    /// The user's answer to a git-init overlay.
+    GitInit { token: String, yes: bool },
     /// Send the checklist now.
     GetChecklist,
     /// Always answered with a `Checklist` event, empty when the preset has no checklist.
@@ -134,6 +148,12 @@ pub enum RoomEvent {
     Checklist(Vec<crate::room::policy::target::SlotView>),
     /// Open the target-branch card.
     TargetAsk(crate::room::policy::target::Ask),
+    /// Open or refresh the goal overlay.
+    GoalProposal(Box<crate::room::ultra::goal::GoalPreview>),
+    /// The goal overlay is over: `set`, `declined`, `expired` or `refused`.
+    GoalProposalClosed { token: String, outcome: String },
+    /// Open the git-init overlay.
+    GitInitProposal { token: String, dir: String, path: String, reason: String },
     /// The land prompt: what lands where, and the token its yes must echo.
     LandSummary { summary: crate::room::ultra::land::Summary, token: String },
     /// What `/land` would do. `token` is set when it would land.

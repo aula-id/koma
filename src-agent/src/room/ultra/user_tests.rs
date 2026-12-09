@@ -565,7 +565,7 @@ fn the_dry_run_and_the_real_land_share_one_check_and_cannot_disagree() {
 fn a_target_that_moved_is_a_refusal_in_both_and_the_user_sees_no_would_land() {
     let mut r = rig("dryrun-moved");
     git(&r.repo, &["branch", "work"]);
-    r.co.set_target(Target { kind: "branch".into(), name: Some("work".into()), from: None }, true).expect("target");
+    r.co.set_target(Target { kind: "branch".into(), name: Some("work".into()), from: None, ..Default::default() }, true).expect("target");
     start(&mut r, one_task(), PASSING);
     drive(&mut r, &|_, _| vec![("src/one/x.txt".into(), "x\n".into())], "", &[]);
     git(&r.repo, &["checkout", "-q", "work"]);
@@ -677,7 +677,7 @@ mod actor {
             Arc::new(RegistryHandle::from_registry(r.registry.clone())),
             Arc::new(Quiet),
             Arc::new(NoBuiltins),
-            RoomConfig { git: Some(r.env.clone()), workspace: Some(r.repo.clone()), ..RoomConfig::default() },
+            RoomConfig { git: Some(crate::room::git::RoomGit::single(r.env.clone())), workspace: Some(r.repo.clone()), ..RoomConfig::default() },
         );
         room.to_actor.send(ActorMsg::Effects(effects)).expect("send");
         room

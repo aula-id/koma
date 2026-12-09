@@ -30,6 +30,7 @@
 pub mod apply;
 pub mod entry;
 pub mod gate;
+pub mod goal;
 pub mod land;
 pub mod budget;
 pub mod layer;
@@ -48,7 +49,7 @@ use std::path::PathBuf;
 
 use rusqlite::Connection;
 
-use crate::room::git::GitEnv;
+use crate::room::git::{GitEnv, RoomGit};
 use crate::room::registry::Registry;
 use crate::room::work::model::{Assignment, Work};
 
@@ -56,6 +57,8 @@ use crate::room::work::model::{Assignment, Work};
 pub(crate) mod fixtures;
 #[cfg(test)]
 mod budget_tests;
+#[cfg(test)]
+mod store_migrate_tests;
 #[cfg(test)]
 mod preset_tests;
 
@@ -71,36 +74,90 @@ pub fn no_default_refusal() -> String {
 pub type R<T> = Result<T, String>;
 
 // ---- meta keys ----
-pub const META_REPO: &str = "repo";
 pub const META_ROOM8: &str = "room8";
 pub const META_WORKTREES: &str = "worktrees_dir";
-pub const META_BASE_BRANCH: &str = "base_branch";
-pub const META_BASE_COMMIT: &str = "base_commit";
-pub const META_INTEGRATION: &str = "integration_branch";
-pub const META_TEST_COMMAND: &str = "test_command";
-/// The integration branch's head, kept in step with every fast-forward, so the stepper never reads git.
-pub const META_INT_HEAD: &str = "int_head";
-/// Set once the work was landed on the target: its sha.
-pub const META_LANDED: &str = "landed";
+/// The workspace folder the room was opened in.
+pub const META_ROOT: &str = "root";
+/// Counts the goals of the room, from 1.
+pub const META_GOAL_SEQ: &str = "goal_seq";
 
-/// Said by `put_plan` and `/land` when the room has no git environment: the folder is not a git repository.
-pub const NOT_A_REPO: &str =
-    "Ultracode needs a git repository, and this folder is not a git repository. Open koma inside one to use it.";
+/// Said by `put_plan` and `/land` when the room has no git repository to work in.
+pub const NO_REPOS: &str =
+    "No git repository was found in this folder or the two levels below it. Ask the chief to set one up (it can propose `git init`), or open koma inside a repository.";
 
-/// Record where the room works. Idempotent; written when the room opens.
-pub fn write_env(conn: &Connection, env: &GitEnv) -> R<()> {
-    store::meta_set(conn, META_REPO, &env.repo.to_string_lossy())?;
-    store::meta_set(conn, META_ROOM8, &env.room8)?;
-    store::meta_set(conn, META_WORKTREES, &env.worktrees_dir.to_string_lossy())
+/// Record where the room works. Idempotent; written when the room opens. The first recorded
+/// root, room id and worktrees folder win (rewriting them would orphan this room's worktrees and
+/// branches from the wipe). Repos are merged: each is recorded, and a recorded repo that is not in
+/// `room` is marked missing. Rows are never deleted, because the wipe needs their paths.
+pub fn write_room(conn: &Connection, room: &RoomGit) -> R<()> {
+    for (key, value) in [(META_ROOT, room.root.to_string_lossy()), (META_ROOM8, room.room8.as_str().into()), (META_WORKTREES, room.worktrees_dir.to_string_lossy())] {
+        if store::meta_get(conn, key).is_none() {
+            store::meta_set(conn, key, &value)?;
+        }
+    }
+    if store::meta_get(conn, META_GOAL_SEQ).is_none() {
+        store::meta_set(conn, META_GOAL_SEQ, "1")?;
+    }
+    for row in store::repo_rows(conn)? {
+        if !room.repos.contains_key(&row.repo) {
+            store::upsert_repo(conn, &row.repo, &row.path, true)?;
+        }
+    }
+    for (id, env) in &room.repos {
+        store::upsert_repo(conn, id, &env.repo.to_string_lossy(), false)?;
+    }
+    Ok(())
 }
 
-/// Where the room works, read from the connection.
+/// Where the room works, read from the connection: `None` until [`write_room`] recorded it. A room
+/// recorded before the per-repo table (or read before its first migration) is its one repo `.`. A repo no
+/// longer found (marked missing) is not in it, so it is neither in a scope nor offered; the wipe reads
+/// [`room_of_all`].
+pub fn room_of(conn: &Connection) -> Option<RoomGit> {
+    room_with(conn, false)
+}
+
+/// [`room_of`] with the missing repos too: the wipe must still reach their worktrees and branches.
+pub fn room_of_all(conn: &Connection) -> Option<RoomGit> {
+    room_with(conn, true)
+}
+
+fn room_with(conn: &Connection, missing: bool) -> Option<RoomGit> {
+    let legacy = store::meta_get(conn, "repo");
+    let root = PathBuf::from(store::meta_get(conn, META_ROOT).or_else(|| legacy.clone())?);
+    let room8 = store::meta_get(conn, META_ROOM8)?;
+    let worktrees_dir = PathBuf::from(store::meta_get(conn, META_WORKTREES)?);
+    let mut room = RoomGit::empty(root, room8, worktrees_dir);
+    let rows = store::repo_rows(conn).unwrap_or_default();
+    if rows.is_empty() {
+        if let Some(path) = legacy {
+            room = room.with_repo(crate::room::git::DOT, PathBuf::from(path));
+        }
+    }
+    for row in rows.into_iter().filter(|r| missing || !r.missing) {
+        room = room.with_repo(&row.repo, PathBuf::from(row.path));
+    }
+    Some(room)
+}
+
+/// The view of one repo of the room.
+pub fn env_for(conn: &Connection, repo: &str) -> Option<GitEnv> {
+    room_of(conn)?.repos.remove(repo)
+}
+
+/// The view of the repo a task lives in.
+pub fn task_env(conn: &Connection, task: &store::Task) -> Option<GitEnv> {
+    env_for(conn, &task.repo)
+}
+
+/// Record a room with the one repo `.` (kept for callers that know only one repo).
+pub fn write_env(conn: &Connection, env: &GitEnv) -> R<()> {
+    write_room(conn, &RoomGit::single(env.clone()))
+}
+
+/// The room's first repo: the one repo of a room opened inside a repo. `None` with no repo.
 pub fn env_of(conn: &Connection) -> Option<GitEnv> {
-    Some(GitEnv {
-        repo: PathBuf::from(store::meta_get(conn, META_REPO)?),
-        room8: store::meta_get(conn, META_ROOM8)?,
-        worktrees_dir: PathBuf::from(store::meta_get(conn, META_WORKTREES)?),
-    })
+    room_of(conn)?.first().cloned()
 }
 
 /// How the plan, review and fan-out are tuned, from the manifest.
@@ -222,29 +279,36 @@ pub enum LaneRoot {
 /// The root of `avatar`'s tools now. Read from the connection on every call.
 pub fn lane_root(conn: &Connection, registry: &Registry, avatar: &str) -> LaneRoot {
     use crate::room::types::AssignmentKind as K;
-    let Some(env) = env_of(conn) else { return LaneRoot::Primary };
+    let Some(room) = room_of(conn) else { return LaneRoot::Primary };
     let Ok(Some(work)) = crate::room::work::store::active_work(conn) else { return LaneRoot::Primary };
     let Some(a) = work.assignments.iter().rev().find(|a| a.avatar == avatar && a.status.is_pending()) else { return LaneRoot::Primary };
-    let wt = |owner: &str| -> LaneRoot {
+    // The lane's worktree in the repo of the task it works on.
+    let wt = |owner: &str, repo: &str| -> LaneRoot {
+        let Some(env) = room.env(repo) else { return LaneRoot::Denied };
         match env.worktree_path(&env.lane_worktree_name(&registry.alias_of(owner))) {
             Ok(p) if p.is_dir() => LaneRoot::Worktree(p),
             _ => LaneRoot::Denied,
         }
     };
     match (a.kind, task_of_key(&a.dispatch_key)) {
-        (K::Code, Some(("code", _))) => wt(avatar),
+        (K::Code, Some(("code", task))) => wt(avatar, &repo_of_task(conn, task)),
         (K::Review, Some(("review", task))) => match store::task(conn, task) {
-            Ok(Some(t)) => t.owner.as_deref().map_or(LaneRoot::Denied, wt),
+            Ok(Some(t)) => t.owner.as_deref().map_or(LaneRoot::Denied, |o| wt(o, &t.repo)),
             _ => LaneRoot::Denied,
         },
-        // The tester works in the room's test worktree, where the candidate is checked out.
-        (K::Test, Some(("test", _))) => match env.worktree_path(&env.test_worktree_name()) {
-            Ok(p) if p.is_dir() => LaneRoot::Worktree(p),
+        // The tester works in the test worktree of the task's repo, where the candidate is checked out.
+        (K::Test, Some(("test", task))) => match room.env(&repo_of_task(conn, task)).map(|env| env.worktree_path(&env.test_worktree_name())) {
+            Some(Ok(p)) if p.is_dir() => LaneRoot::Worktree(p),
             _ => LaneRoot::Denied,
         },
         (K::Code | K::Review | K::Test, _) => LaneRoot::Denied,
         _ => LaneRoot::Primary,
     }
+}
+
+/// The repo of task `id` (`.` when the task is unknown).
+fn repo_of_task(conn: &Connection, id: &str) -> String {
+    store::task(conn, id).ok().flatten().map_or_else(|| crate::room::git::DOT.to_string(), |t| t.repo)
 }
 
 /// Where a lane's tools are rooted, asked per call: the avatar and the kind of lane.

@@ -4,7 +4,7 @@ import { act } from "react"
 import { RoomView } from "./room.tsx"
 import { say, type Line } from "./room-turns.ts"
 import { themeFor } from "./theme.ts"
-import type { HelloInfo, LaneInfo, TargetAsk } from "./room-link.ts"
+import type { GoalPreview, HelloInfo, LaneInfo } from "./room-link.ts"
 
 const theme = themeFor("dark")
 const counts = { open: 0, verified: 0, returned: 0, reports: 0 }
@@ -25,7 +25,7 @@ const lane = (avatar: string, phase: string, task = "", extra: Partial<LaneInfo>
   started_ms: 0, last_event_ms: 0, steps: 1, last_tool: "", error: "", ...extra,
 })
 
-const ask: TargetAsk = { reason: "", current: "feat/login", default_branch: "main", candidates: ["feat/login", "main"], repo: true }
+const goal = { preview: { token: "t", branch: "feat/login", reason: "", by_chief: false, rows: [], available: [], cleanup: null, needs_default_confirm: false, refusal: "" } as GoalPreview, onDraft: () => {}, onAnswer: () => {} }
 
 type View = Awaited<ReturnType<typeof testRender>>
 async function mount(over: Partial<Parameters<typeof RoomView>[0]> = {}, size = { width: 110, height: 28 }) {
@@ -191,11 +191,11 @@ test("/checklist and /target are not casual commands: typing them asks the daemo
   expect(calls).toEqual([])
 })
 
-test("even a stray target ask from the daemon draws no card in the casual chat", async () => {
-  const view = await mount({ hello: casual, ask })
+test("even a stray goal overlay from the daemon draws no card in the casual chat", async () => {
+  const view = await mount({ hello: casual, goal })
   const text = await shot(view)
   await end(view)
-  expect(text).not.toContain("Code changes go on")
+  expect(text).not.toContain("Start this goal?")
   expect(text).toContain("Koma | ultra · casual")
 })
 
@@ -215,12 +215,12 @@ test("the security layout is unchanged whether the hello names it or not", async
   }
 })
 
-test("a target card from a daemon in the security layout is not drawn", async () => {
-  const view = await mount({ hello: security, ask })
+test("a goal overlay from a daemon in the security layout is not drawn", async () => {
+  const view = await mount({ hello: security, goal })
   const text = await shot(view)
   await end(view)
   expect(text).toContain("Koma | secure room")
-  expect(text).not.toContain("Code changes go on")
+  expect(text).not.toContain("Start this goal?")
 })
 
 // The activity line under the composer: a spinner and "running" while any lane runs, nothing when idle.

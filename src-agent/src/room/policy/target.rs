@@ -4,6 +4,8 @@
 //! slot; no model tool does. The slot is read at the moment of action, never
 //! cached. Stored in `ultra_checklist` (see `checklist.rs`).
 
+use std::collections::BTreeMap;
+
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
@@ -12,15 +14,66 @@ use super::R;
 pub const SLOT: &str = "target_branch";
 
 /// What the user chose. `workspace` is the value outside a git repo.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Target {
-    /// `branch`, `new` or `workspace`.
+    /// `branch`, `new` or `workspace` (older rooms), or `goal` (what the goal overlay writes).
     pub kind: String,
+    /// The one branch name used in every repo of the scope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// For `new`: the commit the branch starts from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
+    /// The repos the goal covers. Empty in an older room: it is the one repo `.`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scope: Vec<String>,
+    /// What each repo of the scope looked like when the user said yes.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub repos: BTreeMap<String, RepoBase>,
+}
+
+/// One repo of a goal, as the daemon checked it when the user said yes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoBase {
+    /// The branch already existed in this repo.
+    pub exists: bool,
+    /// Existing: the branch itself. New: the branch the repo had checked out.
+    pub from: String,
+    /// The tip of `from` at that moment.
+    pub base_sha: String,
+    pub default_branch: bool,
+}
+
+/// The goal the slot holds, in one shape for every reader.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GoalTarget {
+    pub branch: String,
+    pub scope: Vec<String>,
+    pub repos: BTreeMap<String, RepoBase>,
+}
+
+/// The goal in the slot. A value an older room wrote (`branch` or `new`) reads as a scope of the one
+/// repo `.`; `workspace` and an empty slot are no goal.
+pub fn goal_of(conn: &Connection) -> Option<GoalTarget> {
+    let t = value(conn)?;
+    let branch = t.name.clone().filter(|n| !n.is_empty())?;
+    if !t.scope.is_empty() {
+        return Some(GoalTarget { branch, scope: t.scope, repos: t.repos });
+    }
+    let base = |exists: bool, from: String| RepoBase { exists, from, base_sha: base_sha(conn).unwrap_or_default(), default_branch: false };
+    let repo = match t.kind.as_str() {
+        "branch" => base(true, branch.clone()),
+        "new" => base(false, t.from.clone().unwrap_or_default()),
+        _ => return None,
+    };
+    Some(GoalTarget { branch, scope: vec![".".to_string()], repos: BTreeMap::from([(".".to_string(), repo)]) })
+}
+
+/// Fill the slot with a goal the daemon checked. The caller has checked the user's frame and the lock.
+pub fn set_goal(conn: &Connection, goal: &GoalTarget, now_ms: i64) -> R<()> {
+    let target = Target { kind: "goal".into(), name: Some(goal.branch.clone()), from: None, scope: goal.scope.clone(), repos: goal.repos.clone() };
+    let first = goal.scope.first().and_then(|id| goal.repos.get(id)).map(|b| b.base_sha.clone()).filter(|s| !s.is_empty());
+    set(conn, &target, first.as_deref(), now_ms)
 }
 
 /// One slot as the checklist shows it.

@@ -5,7 +5,8 @@ import { Choice } from "./chat.tsx"
 import { Panel } from "./modes/bits.tsx"
 import { paletteWindow } from "./palette.ts"
 import { disabledNote, filterModels, minions, usable } from "./room-model.ts"
-import { SavePrompt } from "./room-save.tsx"
+import { SaveOverlay } from "./room-save.tsx"
+import { PanelOverlay } from "./room-overlay.tsx"
 import type { LaneRow, ModelChoice, Proposal } from "./room-link.ts"
 
 type Step = "minion" | "lane" | "model"
@@ -116,7 +117,7 @@ export function ModelPicker({ theme, choices, lanes, notice, onSet, onBack, ultr
   const place = rows.length > visible ? ` · ${start + 1}-${start + shown.length} of ${rows.length}` : ""
   const status = step === "model" ? `now: ${current}${place}` : (notice || done || place.slice(3)) || undefined
 
-  if (ultra && proposal) return <SavePrompt theme={theme} proposal={proposal} onAnswer={onDecide} />
+  if (ultra && proposal) return <PanelOverlay theme={theme}><SaveOverlay theme={theme} proposal={proposal} onAnswer={onDecide} /></PanelOverlay>
   const note = step === "model" ? disabledNote(choices) : ""
 
   return (

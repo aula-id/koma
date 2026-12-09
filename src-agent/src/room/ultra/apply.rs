@@ -8,7 +8,7 @@ use rusqlite::Connection;
 use serde_json::Value;
 
 use super::stepper::{code_prompt, new_assignment, start};
-use super::{env_of, gate};
+use super::{env_for, gate, task_env};
 use super::store::{self, phase};
 use super::{code_key, latest_code, R};
 use crate::room::git::{journal, ops, GitKind};
@@ -81,10 +81,11 @@ pub fn git_done(conn: &Connection, shelf: &Shelf, registry: &Registry, op_id: &s
         (GitKind::CommitLane, Ok(v)) => committed(conn, shelf, &task_id, v),
         (GitKind::CommitLane, Err(e)) => commit_failed(conn, registry, &task_id, e, "commit"),
         (GitKind::CreateBranch, Ok(v)) => {
-            if row.op.arg("name") == env_of(conn).map(|e| e.integration_branch()).unwrap_or_default() {
+            let repo = row.op.repo();
+            if row.op.arg("name") == env_for(conn, repo).map(|e| e.integration_branch()).unwrap_or_default() {
                 let head = v.get("head").and_then(Value::as_str).unwrap_or_default();
                 if !head.is_empty() {
-                    store::meta_set(conn, super::META_INT_HEAD, head)?;
+                    store::repo_set(conn, repo, store::RepoCol::IntHead, head)?;
                 }
             }
             Ok(Vec::new())
@@ -101,7 +102,10 @@ pub fn git_done(conn: &Connection, shelf: &Shelf, registry: &Registry, op_id: &s
         (GitKind::StartConflict, Ok(v)) => gate::conflict_started(conn, registry, &task_id, v),
         (GitKind::CommitConflict, Ok(v)) => gate::conflict_committed(conn, &task_id, v),
         (GitKind::CommitConflict, Err(e)) => commit_failed(conn, registry, &task_id, e, "cresolve"),
-        (GitKind::Land, result) => super::land::land_done(conn, result),
+        (GitKind::Land, result) => super::land::land_done(conn, row.op.repo(), result),
+        (GitKind::LandAll, result) => super::land::land_all_done(conn, result),
+        // The next goal's cleanup: the actor reads the journal and runs the reset when every repo is done.
+        (GitKind::CleanupGoal, _) => Ok(Vec::new()),
         _ => Ok(Vec::new()),
     }
 }
@@ -127,14 +131,14 @@ fn committed(conn: &Connection, _shelf: &Shelf, task_id: &str, v: &Value) -> R<V
     let head12: String = head.chars().take(12).collect();
     // The reviewer reads the frozen diff from the shelf. A failed note is not fatal: the reviewer has the worktree.
     let diff = v.get("diff").and_then(Value::as_str).unwrap_or("");
-    let note = ops::diff_note(diff, &t.owned_paths);
+    let note = ops::diff_note(diff, &t.local_paths());
     // The shelf is another connection on this file, so the note waits in the outbox until the
     // transaction has committed (`flush_outbox`).
     store::meta_set(conn, &format!("{}{}", super::OUTBOX, super::diff_key(task_id, &head12)), &note)?;
     // Edits outside the owned paths are an automatic reject, decided by the daemon.
     let outside: Vec<&str> = v.get("outside").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
     if !outside.is_empty() {
-        let finding = format!("edits outside owned_paths ({}): {}. Revert them; ask the Chief if another task should own that file.", t.owned_paths.join(", "), outside.join(", "));
+        let finding = format!("edits outside owned_paths ({}): {}. Revert them; ask the Chief if another task should own that file.", t.local_paths().join(", "), outside.join(", "));
         store::put_vote(conn, task_id, t.review_round, "daemon", "reject", &format!("auto:{finding}"))?;
     }
     Ok(Vec::new())
@@ -171,15 +175,16 @@ fn commit_failed(conn: &Connection, registry: &Registry, task_id: &str, error: &
 fn integrated(conn: &Connection, registry: &Registry, task_id: &str, v: &Value) -> R<Vec<Effect>> {
     let Some(t) = store::task(conn, task_id)? else { return Ok(Vec::new()) };
     let head = v.get("head").and_then(Value::as_str).unwrap_or_default().to_string();
-    store::meta_set(conn, super::META_INT_HEAD, &head)?;
+    store::repo_set(conn, &t.repo, store::RepoCol::IntHead, &head)?;
     store::set_phase(conn, task_id, phase::INTEGRATED)?;
     store::queue_remove(conn, task_id)?;
-    let Some(env) = env_of(conn) else { return Ok(Vec::new()) };
+    let Some(env) = task_env(conn, &t) else { return Ok(Vec::new()) };
     let sync = GitOp {
         op_id: format!("sync:{task_id}"),
         kind: GitKind::SyncIntWorktree,
         args: serde_json::json!({ "name": env.int_worktree_name(), "to": head }),
-    };
+    }
+    .in_repo(&t.repo);
     let release = GitOp {
         op_id: format!("release:{task_id}"),
         kind: GitKind::ReleaseLane,
@@ -187,7 +192,8 @@ fn integrated(conn: &Connection, registry: &Registry, task_id: &str, v: &Value) 
             "task": task_id, "worktree": env.lane_worktree_name(&registry.alias_of(t.owner.as_deref().unwrap_or(""))),
             "branch": t.branch, "to": head,
         }),
-    };
+    }
+    .in_repo(&t.repo);
     let mut fx = Vec::new();
     for op in [sync, release] {
         if journal::insert_intent(conn, &op)? {

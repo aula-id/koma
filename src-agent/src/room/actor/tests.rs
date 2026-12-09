@@ -1147,3 +1147,78 @@ async fn gate_5_cancels_a_queued_code_assignment_and_starts_no_lane() {
     }
     assert!(!h.systems.lock().unwrap().is_empty(), "the lane did not start once the slot was set");
 }
+
+// ---- a new goal over a previous one ----
+
+/// A model whose answer never comes, and which counts the replies that were cut off.
+struct CutsOff {
+    cut: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+struct CutCounter(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for CutCounter {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl ModelClient for CutsOff {
+    fn stream<'a>(&'a self, _request: ModelRequest) -> BoxFuture<'a, ModelReply> {
+        let guard = CutCounter(Arc::clone(&self.cut));
+        Box::pin(async move {
+            let _guard = guard;
+            std::future::pending::<ModelReply>().await
+        })
+    }
+}
+
+#[tokio::test]
+async fn new_goal_stops_every_lane_before_touching_transcripts() {
+    use crate::room::ultra::tests::rig_multi;
+    let mut r = rig_multi("actor-newgoal", &["alpha", "beta"]);
+    r.set_target();
+    r.plan(json!([{ "id": "ta", "title": "in alpha", "spec": "do a", "owned_paths": ["alpha/src/one"] }]));
+    r.settle();
+    assert!(r.co.drop_goal("not needed any more, thanks").result.ok);
+    let lanes = r.root.join("lanes");
+    let cut = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let registry = Arc::new(RegistryHandle::from_registry(r.co.registry_for_tests().as_ref().clone()));
+    let config = RoomConfig { git: Some(r.room.clone()), workspace: Some(r.repo.clone()), ..RoomConfig::default() };
+    let mut handle = spawn_room_in(Arc::clone(&r.co), r.co.shelf_for_tests(), registry, Arc::new(CutsOff { cut: Arc::clone(&cut) }), Arc::new(NoBuiltins), config, Some(lanes.clone()));
+    // The chief is mid-turn: its model has not answered, and its conversation is on disk.
+    handle.to_actor.send(ActorMsg::User("please look at alpha".into())).unwrap();
+    let transcript = lanes.join("chief.chat/messages.jsonl");
+    for _ in 0..200 {
+        if std::fs::read_to_string(&transcript).is_ok_and(|t| t.contains("please look at alpha")) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(std::fs::read_to_string(&transcript).unwrap_or_default().contains("please look at alpha"));
+    assert_eq!(cut.load(std::sync::atomic::Ordering::SeqCst), 0);
+    handle.to_actor.send(ActorMsg::GoalDraft { branch: "feat/next".into(), scope: vec!["alpha".into()] }).unwrap();
+    let token = loop {
+        if let RoomEvent::GoalProposal(p) = tokio::time::timeout(Duration::from_secs(10), handle.events.recv()).await.expect("a proposal").expect("open") {
+            assert!(p.cleanup.is_some(), "{p:?}");
+            break p.token;
+        }
+    };
+    handle.to_actor.send(ActorMsg::SetGoal { token: token.clone(), confirm_default_branch: false }).unwrap();
+    loop {
+        handle.to_actor.send(ActorMsg::Tick).unwrap();
+        match tokio::time::timeout(Duration::from_millis(50), handle.events.recv()).await {
+            Ok(Some(RoomEvent::GoalProposalClosed { outcome, .. })) => {
+                assert_eq!(outcome, "set");
+                break;
+            }
+            Ok(Some(_)) | Err(_) => {}
+            Ok(None) => panic!("the room closed"),
+        }
+    }
+    // The chief's cut-off turn was dropped before its conversation was removed, and nothing of the old
+    // conversation was written back afterwards.
+    assert!(cut.load(std::sync::atomic::Ordering::SeqCst) >= 1);
+    let after = std::fs::read_to_string(&transcript).unwrap_or_default();
+    assert!(!after.contains("please look at alpha"), "{after}");
+}

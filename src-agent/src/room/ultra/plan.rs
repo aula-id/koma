@@ -29,6 +29,16 @@ pub struct PlannedTask {
     pub spec: String,
     pub owned_paths: Vec<String>,
     pub depends_on: Vec<String>,
+    /// The repo the task lives in. Empty from `parse_tasks` until `put_plan` resolves it.
+    pub repo: String,
+}
+
+/// The repo a path (relative to the workspace root) falls in: the longest repo id that is the path
+/// itself or a folder above it. `.` holds everything when it is the only repo.
+pub fn repo_of<'a>(path: &str, ids: impl IntoIterator<Item = &'a String>) -> Option<&'a String> {
+    ids.into_iter()
+        .filter(|id| id.as_str() == crate::room::git::DOT || path == id.as_str() || path.starts_with(&format!("{id}/")))
+        .max_by_key(|id| if id.as_str() == crate::room::git::DOT { 0 } else { id.len() })
 }
 
 /// A task id is a git ref component and a lane's branch name: lowercase, digits, `.`, `_`, `-`.
@@ -78,7 +88,8 @@ pub fn parse_tasks(args: &Value, cfg: &Cfg, workspace: Option<&std::path::Path>)
             return Err(format!("task '{id}' needs owned_paths: the files or folders only this task may change"));
         }
         let depends_on = strings(item.get("depends_on"));
-        out.push(PlannedTask { id, title, spec, owned_paths: owned, depends_on });
+        let repo = item.get("repo").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        out.push(PlannedTask { id, title, spec, owned_paths: owned, depends_on, repo });
     }
     if out.is_empty() {
         return Err("a plan needs at least one task".to_string());
@@ -144,7 +155,7 @@ pub fn overlaps(tasks: &[PlannedTask]) -> Vec<(String, String, String, String)> 
     let mut out = Vec::new();
     for (i, a) in tasks.iter().enumerate() {
         for b in &tasks[i + 1..] {
-            if !concurrent(&deps, &a.id, &b.id) {
+            if a.repo != b.repo || !concurrent(&deps, &a.id, &b.id) {
                 continue;
             }
             if let Some((x, y)) = a.owned_paths.iter().flat_map(|x| b.owned_paths.iter().map(move |y| (x, y))).find(|(x, y)| paths::overlaps(x, y)) {
@@ -157,7 +168,7 @@ pub fn overlaps(tasks: &[PlannedTask]) -> Vec<(String, String, String, String)> 
 
 fn same_plan(old: &Task, new: &PlannedTask) -> bool {
     // The user's retry notes are appended to the spec the chief wrote: they are not a change of plan.
-    old.title == new.title && (old.spec == new.spec || super::user::base_spec(&old.spec) == new.spec) && old.owned_paths == new.owned_paths && old.depends_on == new.depends_on
+    old.title == new.title && old.repo == new.repo && (old.spec == new.spec || super::user::base_spec(&old.spec) == new.spec) && old.owned_paths == new.owned_paths && old.depends_on == new.depends_on
 }
 
 /// Record a plan. See the module docs for the order of checks.
@@ -167,13 +178,25 @@ pub fn put_plan(c: &PlanCtx<'_>) -> R<(Value, Vec<Effect>)> {
     if let Some(refusal) = checklist::refusal(conn, &[crate::room::policy::SlotDecl { id: target::SLOT, hard: true }]) {
         return Err(refusal);
     }
-    let env = super::env_of(conn).ok_or_else(|| crate::room::ultra::NOT_A_REPO.to_string())?;
+    // A goal that is over takes no more plan: new team work needs a new goal.
+    if let Some(how) = super::goal::settled_how(conn) {
+        return Err(super::goal::goal_settled(&target::goal_of(conn).map(|g| g.branch).unwrap_or_default(), how));
+    }
+    let room = super::room_of(conn).filter(|r| !r.repos.is_empty()).ok_or_else(|| crate::room::ultra::NO_REPOS.to_string())?;
+    let scope = target::goal_of(conn).map(|g| g.scope).unwrap_or_else(|| vec![crate::room::git::DOT.to_string()]);
     let cfg = super::cfg(c.registry);
     let key = c.args.get("key").and_then(Value::as_str).unwrap_or("").trim().to_string();
     let goal_key = key.strip_prefix("plan/").filter(|g| !g.is_empty()).ok_or("put_plan keys start with plan/<goal>")?.to_string();
-    let incoming = parse_tasks(c.args, &cfg, c.workspace)?;
-    if !crate::gitx::is_repo(&env.repo) {
-        return Err("Ultracode needs a git repository: this folder is not one.".to_string());
+    let mut incoming = parse_tasks(c.args, &cfg, c.workspace)?;
+    for t in &mut incoming {
+        resolve_task(&room, &scope, t)?;
+    }
+    if let Some(gone) = incoming.iter().find_map(|t| room.env(&t.repo).filter(|env| !crate::gitx::is_repo(&env.repo)).map(|_| &t.repo)) {
+        return Err(if room.repos.len() == 1 {
+            "Ultracode needs a git repository: this folder is not one.".to_string()
+        } else {
+            format!("{} is no longer a git repository.", room.short(gone))
+        });
     }
 
     let existing = store::all_tasks(conn)?;
@@ -185,7 +208,7 @@ pub fn put_plan(c: &PlanCtx<'_>) -> R<(Value, Vec<Effect>)> {
     let mut stands: Vec<PlannedTask> = Vec::new();
     if !replace {
         for t in existing.iter().filter(|t| t.phase != phase::DROPPED) {
-            stands.push(PlannedTask { id: t.id.clone(), title: t.title.clone(), spec: t.spec.clone(), owned_paths: t.owned_paths.clone(), depends_on: t.depends_on.clone() });
+            stands.push(PlannedTask { id: t.id.clone(), title: t.title.clone(), spec: t.spec.clone(), owned_paths: t.owned_paths.clone(), depends_on: t.depends_on.clone(), repo: t.repo.clone() });
         }
     }
     for t in &incoming {
@@ -224,15 +247,26 @@ pub fn put_plan(c: &PlanCtx<'_>) -> R<(Value, Vec<Effect>)> {
         }
     }
 
-    // The base is the target's tip, frozen the first time a plan is recorded.
-    let base_branch = store::meta_get(conn, super::META_BASE_BRANCH);
-    let (base_branch, base_commit) = match (base_branch, store::meta_get(conn, super::META_BASE_COMMIT)) {
-        (Some(b), Some(s)) => (b, s),
-        _ => freeze_base(conn, &env, c.dry)?,
-    };
-    if !crate::gitx::status_porcelain(&env.repo).unwrap_or_default().is_empty() {
-        warnings.push("the working tree has uncommitted changes; they are not carried into the lane worktrees".to_string());
+    // The base of each repo is the target's tip there, frozen the first time a plan with a task in it is recorded.
+    let repos: Vec<String> = stands.iter().map(|t| t.repo.clone()).collect::<BTreeSet<_>>().into_iter().collect();
+    let mut bases: BTreeMap<String, (String, String)> = BTreeMap::new();
+    for repo in &repos {
+        let env = room.env(repo).ok_or_else(|| format!("repo {repo} is not available"))?;
+        let base = match (store::repo_get(conn, repo, store::RepoCol::BaseBranch), store::repo_get(conn, repo, store::RepoCol::BaseCommit)) {
+            (Some(b), Some(s)) => (b, s),
+            _ => freeze_base(conn, repo, env, c.dry)?,
+        };
+        bases.insert(repo.clone(), base);
+        if !crate::gitx::status_porcelain(&env.repo).unwrap_or_default().is_empty() {
+            warnings.push(if room.repos.len() == 1 {
+                "the working tree has uncommitted changes; they are not carried into the lane worktrees".to_string()
+            } else {
+                format!("the working tree of {} has uncommitted changes; they are not carried into the lane worktrees", room.short(repo))
+            });
+        }
     }
+    let (base_branch, base_commit) = repos.first().and_then(|r| bases.get(r)).cloned().unwrap_or_default();
+    let first_env = repos.first().and_then(|r| room.env(r)).ok_or("a plan needs at least one task that is not dropped")?;
 
     // The goal this plan opens. The chief names it with the key: plan/<goal>.
     let goal_text = c.args.get("goal").and_then(Value::as_str).map(str::trim).filter(|g| !g.is_empty()).unwrap_or(&goal_key).to_string();
@@ -253,16 +287,39 @@ pub fn put_plan(c: &PlanCtx<'_>) -> R<(Value, Vec<Effect>)> {
     let mut put = serde_json::Map::new();
     put.insert("key".into(), json!(key));
     put.insert("goal".into(), json!(goal_text));
-    put.insert("tasks".into(), json!(stands.iter().map(|t| json!({ "id": t.id, "title": t.title, "spec": t.spec, "owned_paths": t.owned_paths, "depends_on": t.depends_on })).collect::<Vec<_>>()));
-    if let Some(tc) = c.args.get("test_command").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()) {
+    put.insert(
+        "tasks".into(),
+        json!(stands
+            .iter()
+            .map(|t| {
+                let mut item = json!({ "id": t.id, "title": t.title, "spec": t.spec, "owned_paths": t.owned_paths, "depends_on": t.depends_on });
+                if t.repo != crate::room::git::DOT {
+                    item["repo"] = json!(t.repo);
+                }
+                item
+            })
+            .collect::<Vec<_>>()),
+    );
+    let test_command = c.args.get("test_command").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty());
+    if test_command.is_some() && scope.len() > 1 {
+        return Err("with several repos, give test_commands per repo".to_string());
+    }
+    if let Some(tc) = test_command {
         put.insert("test_command".into(), json!(tc));
+    }
+    let test_commands = test_commands_of(c.args, &room, &scope)?;
+    if !test_commands.is_empty() {
+        put.insert("test_commands".into(), json!(test_commands));
     }
     put.insert("expected_revision".into(), c.args.get("expected_revision").cloned().unwrap_or(json!(0)));
     if c.dry {
         return Ok((Value::Object(put), Vec::new()));
     }
-    if let Some(tc) = put.get("test_command").and_then(Value::as_str) {
-        store::meta_set(conn, super::META_TEST_COMMAND, tc)?;
+    // The plain `test_command` is for the repos of this plan; `test_commands` names a command per repo.
+    for repo in &repos {
+        if let Some(tc) = test_commands.get(repo).map(String::as_str).or(test_command) {
+            store::repo_set(conn, repo, store::RepoCol::TestCommand, tc)?;
+        }
     }
     let work = match known_work {
         Some(w) => w,
@@ -280,7 +337,7 @@ pub fn put_plan(c: &PlanCtx<'_>) -> R<(Value, Vec<Effect>)> {
             continue;
         }
         seq += 1;
-        store::insert_task(conn, &NewTask { id: &t.id, work_id: &work.id, seq, title: &t.title, spec: &t.spec, owned_paths: &t.owned_paths, depends_on: &t.depends_on })?;
+        store::insert_task(conn, &NewTask { id: &t.id, work_id: &work.id, seq, title: &t.title, spec: &t.spec, owned_paths: &t.owned_paths, depends_on: &t.depends_on, repo: &t.repo })?;
     }
     for (id, reason) in &drops {
         store::drop_task(conn, id, reason)?;
@@ -288,34 +345,54 @@ pub fn put_plan(c: &PlanCtx<'_>) -> R<(Value, Vec<Effect>)> {
     target::lock(conn, &work.id)?;
 
     let mut effects = Vec::new();
-    // The integration branch, through the journal, in the same transaction as this effect.
-    let have_integration = journal::with_prefix(conn, "integration:")?.iter().any(|r| r.state != journal::FAILED);
-    if !have_integration {
-        let n = journal::with_prefix(conn, "integration:")?.len() + 1;
-        let op = GitOp {
-            op_id: format!("integration:{}:{n}", env.room8),
-            kind: GitKind::CreateBranch,
-            args: json!({ "name": env.integration_branch(), "at": base_commit }),
-        };
-        journal::insert_intent(conn, &op)?;
-        store::meta_set(conn, super::META_INTEGRATION, &env.integration_branch())?;
-        effects.push(Effect::Git(op));
+    // The integration branch of each repo in the plan, through the journal, in the same transaction as this effect.
+    for repo in &repos {
+        let env = room.env(repo).ok_or_else(|| format!("repo {repo} is not available"))?;
+        // A single-repo room keeps naming its op after the room id; other repos after their id.
+        let key = if repo == crate::room::git::DOT { env.room8.clone() } else { repo.clone() };
+        let prefix = format!("integration:{key}:");
+        let rows = journal::with_prefix(conn, &prefix)?;
+        let have_integration = rows.iter().any(|r| r.state != journal::FAILED) || store::repo_get(conn, repo, store::RepoCol::IntHead).is_some();
+        if !have_integration {
+            let (_, base) = &bases[repo];
+            let op = GitOp {
+                op_id: format!("{prefix}{}", rows.len() + 1),
+                kind: GitKind::CreateBranch,
+                args: json!({ "name": env.integration_branch(), "at": base }),
+            }
+            .in_repo(repo);
+            journal::insert_intent(conn, &op)?;
+            store::repo_set(conn, repo, store::RepoCol::Integration, &env.integration_branch())?;
+            effects.push(Effect::Git(op));
+        }
     }
+    let single = repos.len() == 1 && repos[0] == crate::room::git::DOT;
+    let shorts = repos.iter().map(|r| room.short(r)).collect::<Vec<_>>().join(", ");
+    let text = if single {
+        format!("Plan recorded for {goal_key}: {} task(s) on {base_branch}.", stands.len())
+    } else {
+        let goal_branch = target::goal_of(conn).map(|g| g.branch).unwrap_or(base_branch.clone());
+        format!("Plan recorded for {goal_key}: {} task(s) on {goal_branch} in {shorts}.", stands.len())
+    };
     effects.push(Effect::Visible {
         author: "chief".to_string(),
-        text: format!("Plan recorded for {goal_key}: {} task(s) on {base_branch}.", stands.len()),
+        text,
         nonce: format!("ultra-plan:{}:{}", work.id, store::now_ms()),
         work_id: work.id.clone(),
         audience: Audience::Team,
     });
-    let value = json!({
+    let mut value = json!({
         "ok": true,
         "tasks": stands.len(),
         "base": { "branch": base_branch, "commit": base_commit },
-        "integration_branch": env.integration_branch(),
+        "integration_branch": first_env.integration_branch(),
         "warnings": warnings,
         "note": "Plan recorded. End your turn: coders start as they are free, and you are woken when tasks need you.",
     });
+    if !single {
+        value["bases"] = json!(bases.iter().map(|(r, (b, s))| (r.clone(), json!({ "branch": b, "commit": s }))).collect::<serde_json::Map<_, _>>());
+        value["integration_branches"] = json!(repos.iter().filter_map(|r| room.env(r).map(|e| (r.clone(), json!(e.integration_branch())))).collect::<serde_json::Map<_, _>>());
+    }
     Ok((value, effects))
 }
 
@@ -335,21 +412,115 @@ fn parse_drops(args: &Value) -> R<Vec<(String, String)>> {
         .collect()
 }
 
-/// Freeze the base from the target: its branch (or the commit a new branch starts from) and tip.
-fn freeze_base(conn: &Connection, env: &GitEnv, dry: bool) -> R<(String, String)> {
-    let Some(value) = target::value(conn) else { return Err(checklist::REFUSAL.to_string()) };
-    let (branch, rev) = match value.kind.as_str() {
-        "branch" => {
-            let name = value.name.clone().unwrap_or_default();
-            (name.clone(), name)
-        }
-        "new" => (value.name.clone().unwrap_or_default(), value.from.clone().unwrap_or_default()),
-        other => return Err(format!("Ultracode needs a git branch as its target (this one is '{other}').")),
+/// Freeze repo `repo`'s base from the goal: its branch (or the branch a new one starts from) and that tip now.
+fn freeze_base(conn: &Connection, repo: &str, env: &GitEnv, dry: bool) -> R<(String, String)> {
+    let Some(goal) = target::goal_of(conn) else {
+        return Err(match target::value(conn) {
+            Some(other) => format!("Ultracode needs a git branch as its target (this one is '{}').", other.kind),
+            None => checklist::REFUSAL.to_string(),
+        });
     };
-    let sha = crate::gitx::rev_parse(&env.repo, &rev).ok_or_else(|| format!("cannot resolve the base '{rev}' in this repository"))?;
+    let base = goal.repos.get(repo);
+    let rev = match base {
+        Some(b) if b.exists => goal.branch.clone(),
+        Some(b) if !b.from.is_empty() => b.from.clone(),
+        _ => "HEAD".to_string(),
+    };
+    let recorded = base.map(|b| b.base_sha.clone()).filter(|s| !s.is_empty()).and_then(|s| crate::gitx::rev_parse(&env.repo, &s));
+    // A new branch starts where the user saw it start (the sha the goal checked), not wherever the
+    // starting branch has moved since.
+    let sha = match base {
+        Some(b) if !b.exists => recorded.or_else(|| crate::gitx::rev_parse(&env.repo, &rev)),
+        _ => crate::gitx::rev_parse(&env.repo, &rev).or(recorded),
+    }
+    .ok_or_else(|| format!("cannot resolve the base '{rev}' in this repository"))?;
+    let branch = goal.branch;
     if !dry {
-        store::meta_set(conn, super::META_BASE_BRANCH, &branch)?;
-        store::meta_set(conn, super::META_BASE_COMMIT, &sha)?;
+        store::repo_set(conn, repo, store::RepoCol::BaseBranch, &branch)?;
+        store::repo_set(conn, repo, store::RepoCol::BaseCommit, &sha)?;
     }
     Ok((branch, sha))
+}
+
+/// Settle which repo a planned task lives in and store its paths relative to that repo. `owned_paths`
+/// arrive relative to the workspace folder and start with the repo folder; a room opened inside a repo
+/// has the one repo `.` and keeps them as they are.
+fn resolve_task(room: &crate::room::git::RoomGit, scope: &[String], t: &mut PlannedTask) -> R<()> {
+    let dot = crate::room::git::DOT;
+    let ids: Vec<&String> = room.repos.keys().collect();
+    let only_dot = ids.len() == 1 && ids[0] == dot;
+    let named = if t.repo.is_empty() {
+        None
+    } else {
+        let names = [t.repo.clone()];
+        let resolved = super::goal::resolve_repos(room, &names).map_err(|e| format!("task '{}': {e}", t.id))?;
+        Some(resolved.into_iter().next().ok_or_else(|| format!("task '{}' names the repo '{}', which is not in this room", t.id, t.repo))?)
+    };
+    let first_scope_short = || scope.first().map(|id| room.short(id)).unwrap_or_default();
+    let mut found: Option<(String, String)> = None; // (repo, the path that put it there)
+    let mut stripped: Vec<String> = Vec::new();
+    if only_dot {
+        found = Some((dot.to_string(), String::new()));
+        stripped = t.owned_paths.clone();
+    } else {
+        for path in &t.owned_paths {
+            let Some(repo) = repo_of(path, room.repos.keys()) else {
+                return Err(format!(
+                    "task '{}': '{path}' is not inside any repo. Owned paths are relative to the workspace folder and start with the repo folder, e.g. {}/src/....",
+                    t.id,
+                    first_scope_short()
+                ));
+            };
+            if let Some((other, _)) = found.as_ref().filter(|(other, _)| other != repo) {
+                return Err(format!(
+                    "task '{}' owns paths in {} and {}: a task lives in exactly one repo. Split it into one task per repo and order them with depends_on.",
+                    t.id,
+                    room.short(other),
+                    room.short(repo)
+                ));
+            }
+            if repo != dot && path == repo {
+                return Err(format!("task '{}': '{path}' is a whole repo. Name the files or folders inside {} instead.", t.id, room.short(repo)));
+            }
+            found = Some((repo.clone(), path.clone()));
+            stripped.push(if repo == dot { path.clone() } else { path[repo.len() + 1..].to_string() });
+        }
+    }
+    let repo = match (found, named) {
+        (Some((repo, path)), Some(named)) if repo != named => {
+            return Err(format!("task '{}' says repo '{}' but owns '{path}', which is in {}.", t.id, room.short(&named), room.short(&repo)));
+        }
+        (Some((repo, _)), _) => repo,
+        (None, Some(named)) => named,
+        (None, None) if only_dot => dot.to_string(),
+        (None, None) => return Err(format!("task '{}' needs owned_paths or a repo, so the room knows which repo it lives in.", t.id)),
+    };
+    if !scope.contains(&repo) {
+        let path = t.owned_paths.first().cloned().unwrap_or_default();
+        let shorts = scope.iter().map(|id| room.short(id)).collect::<Vec<_>>().join(", ");
+        return Err(format!(
+            "task '{}': '{path}' is in {}, which is not in this goal's scope ({shorts}). Plan it in a repo in scope, or propose a new goal that includes {}.",
+            t.id,
+            room.short(&repo),
+            room.short(&repo)
+        ));
+    }
+    t.owned_paths = stripped;
+    t.repo = repo;
+    Ok(())
+}
+
+/// `test_commands`: one command per repo, named by id or short name, each in the goal's scope.
+fn test_commands_of(args: &Value, room: &crate::room::git::RoomGit, scope: &[String]) -> R<BTreeMap<String, String>> {
+    let mut out = BTreeMap::new();
+    let Some(map) = args.get("test_commands").and_then(Value::as_object) else { return Ok(out) };
+    for (name, value) in map {
+        let Some(cmd) = value.as_str().map(str::trim).filter(|s| !s.is_empty()) else { continue };
+        let id = super::goal::resolve_repos(room, std::slice::from_ref(name))?.into_iter().next().ok_or_else(|| format!("unknown repo '{name}'"))?;
+        if !scope.contains(&id) {
+            return Err(format!("test_commands names {}, which is not in this goal's scope.", room.short(&id)));
+        }
+        out.insert(id, cmd.to_string());
+    }
+    Ok(out)
 }

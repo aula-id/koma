@@ -180,7 +180,12 @@ pub fn typed_tool(kind: &str) -> Option<(String, Value)> {
         }
         "plan" => {
             f.add("goal", text("What the plan achieves, in a sentence or two"), false);
-            f.add("test_command", text("The command that proves a change works, such as `cargo test`"), false);
+            f.add("test_command", text("The command that proves a change works, such as `cargo test`. With one repo only"), false);
+            f.add(
+                "test_commands",
+                json!({ "type": "object", "description": "With several repos: the test command of each repo, by repo name", "additionalProperties": { "type": "string" } }),
+                false,
+            );
             f.add(
                 "tasks",
                 json!({ "type": "array", "minItems": 1, "description": "The tasks of the plan", "items": { "type": "object",
@@ -188,7 +193,8 @@ pub fn typed_tool(kind: &str) -> Option<(String, Value)> {
                     "id": { "type": "string", "description": "Short unique id: lowercase letters, digits, '.', '_' or '-'" },
                     "title": { "type": "string" },
                     "spec": { "type": "string", "description": "What to build and how to know it is done" },
-                    "owned_paths": { "type": "array", "items": { "type": "string" }, "description": "Files or folders only this task may change" },
+                    "owned_paths": { "type": "array", "items": { "type": "string" }, "description": "Files or folders only this task may change, relative to the workspace folder (start with the repo folder when there are several repos)" },
+                    "repo": { "type": "string", "description": "The repo this task lives in. Needed only when owned_paths do not say" },
                     "depends_on": { "type": "array", "items": { "type": "string" }, "description": "Ids of tasks that must land first" } } } }),
                 true,
             );
