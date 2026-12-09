@@ -394,7 +394,7 @@ mod attach {
     fn show(frame: &RoomServer, last_digest: &mut String) -> bool {
         let mut out = std::io::stdout().lock();
         match frame {
-            RoomServer::Hello { .. } | RoomServer::Pasted { .. } | RoomServer::Browse { .. } | RoomServer::Item { .. } => {}
+            RoomServer::Hello { .. } | RoomServer::Pasted { .. } | RoomServer::Browse { .. } | RoomServer::Notes { .. } | RoomServer::Item { .. } => {}
             RoomServer::Checklist { .. } | RoomServer::Proposal { .. } | RoomServer::ProposalClosed { .. } | RoomServer::Budget(_) | RoomServer::DraftCheck { .. } => {}
             RoomServer::Minions { .. } | RoomServer::Minion { .. } => {}
             RoomServer::LandDryRun(_) | RoomServer::TaskDiff(_) | RoomServer::TaskWhy(_) => {}

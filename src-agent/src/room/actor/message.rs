@@ -42,6 +42,10 @@ pub enum ActorMsg {
     Browse,
     /// A client opened one shelf item.
     Open { key: String },
+    /// A client opened the team notes panel.
+    Notes,
+    /// A client deleted one team note.
+    DeleteNote { key: String },
     /// Change how many work lanes may run at once. Running lanes are not
     /// stopped; only new starts are held.
     SetAdmission(crate::room::actor::AdmissionLimits),
@@ -121,6 +125,8 @@ pub enum RoomEvent {
     Browse(crate::room::browse::Browse),
     /// One shelf item in full.
     Item(crate::room::browse::Item),
+    /// Every team note.
+    Notes(Vec<crate::room::shelf::Note>),
     /// A one-line answer for the client that asked.
     Notice(String),
     /// The checklist slots, sent on attach and on every change. Rooms with no

@@ -7,7 +7,7 @@ import { RoomView } from "./room.tsx"
 import { themeFor } from "./theme.ts"
 import { READ_FIRST } from "./room-brief.ts"
 import { LOCKED } from "./room-minion.ts"
-import type { DraftError, MinionBrief, MinionDraft, MinionRow, MinionsPage, Proposal } from "./room-link.ts"
+import type { DraftError, DraftResult, MinionBrief, MinionDraft, MinionRow, MinionsPage, Proposal } from "./room-link.ts"
 
 const theme = themeFor("dark")
 const choices = [{ id: "m1", name: "Fast", model_id: "fast-1", provider: "acme" }, { id: "m2", name: "Strong", model_id: "strong-1", provider: "acme" }]
@@ -22,7 +22,7 @@ function pageOf(rows: MinionRow[], offset = 0, total = rows.length, ks = kinds):
 
 type Calls = { list: number[]; get: string[]; draft: MinionDraft[]; propose: MinionDraft[]; remove: string[]; decide: boolean[]; model: number; back: number; drop: number }
 
-async function panel(opts: { page?: MinionsPage; loaded?: MinionBrief | null; proposal?: Proposal | null; check?: { ok: boolean; errors: DraftError[] } | null; height?: number } = {}) {
+async function panel(opts: { page?: MinionsPage; loaded?: MinionBrief | null; proposal?: Proposal | null; check?: DraftResult | null; height?: number } = {}) {
   const calls: Calls = { list: [], get: [], draft: [], propose: [], remove: [], decide: [], model: 0, back: 0, drop: 0 }
   const page = opts.page ?? pageOf([...lineup, dana])
   function H() {
@@ -106,45 +106,258 @@ test("moving past the end of a page asks for the next one, once", async () => {
   await r.close()
 })
 
-test("adding walks name, brief, tools and models, checks the name as typed without the brief, and only proposes at the end", async () => {
+const rowsOf = (t: string) => t.split("\n").map((l) => l.trimEnd())
+
+test("adding is a field list: typing the name, then fields opened with Enter, and only the Save row proposes", async () => {
   const r = await panel()
   await r.press("a")
-  expect(await r.text()).toContain("Add a minion")
+  let t = await r.text()
+  expect(t).toContain("Add a coder")
+  for (const label of ["Name", "Brief", "Tools", "Chat", "Work", "Save for every project…"]) expect(t).toContain(label)
+  expect(t).toContain("editing")
   await r.type("mia")
   expect(r.calls.draft.at(-1)).toEqual({ id: "coder-mia", kind: "coder" })
-  await r.press("\r") // the name has no error: on to the brief
+  await r.press("\r") // the name is done: the cursor moves to Brief
+  t = await r.text()
+  expect(t).not.toContain("editing")
+  await r.press("\r") // opens the full-screen editor
   await r.type("SQL only")
-  await r.press("\t") // brief -> tools
+  await r.press("\x1b") // done, text kept
   expect(r.calls.draft.at(-1)).toEqual({ id: "coder-mia", kind: "coder", brief: "SQL only" })
-  let t = await r.text()
+  expect(await r.text()).toContain("8 bytes")
+  await r.press("down") // tools
+  await r.press("\r")
+  t = await r.text()
   expect(t).toContain("[x] bash")
   expect(t).toContain("(always)")
   await r.press("down"); await r.press("down") // read, write, bash
   await r.press(" ")
-  expect((await r.text())).toContain("[ ] bash")
-  await r.press("\r") // tools -> models
-  await r.press("right") // chat: session default -> Fast
-  await r.press("down")
-  await r.press("right"); await r.press("right") // work: -> Fast -> Strong
-  t = await r.text()
-  expect(t).toContain("chat: ‹ Fast ›")
-  expect(t).toContain("work: ‹ Strong ›")
+  expect(await r.text()).toContain("[ ] bash")
+  await r.press("\r") // done
+  expect(await r.text()).toContain("3 of 4")
+  await r.press("down") // chat
+  await r.press("\r")
+  await r.type("fast")
+  await r.press("\r")
+  expect(await r.text()).toContain("Chat   Fast")
+  await r.press("down") // work
+  await r.press("\r")
+  await r.type("strong")
+  await r.press("\r")
+  expect(await r.text()).toContain("Work   Strong")
   expect(r.calls.propose).toEqual([])
+  await r.press("down") // save
   await r.press("\r")
   expect(r.calls.propose).toEqual([{ id: "coder-mia", kind: "coder", brief: "SQL only", tools: ["read", "write", "group_task_complete"], chat_model: "m1", work_model: "m2" }])
   await r.close()
 })
 
-test("a name error from the daemon shows at the name step and Enter does not move on", async () => {
+test("a name error shows on every key with no daemon reply, in the daemon's words, and Enter does not move on", async () => {
+  const r = await panel()
+  await r.press("a")
+  await r.type("Mia")
+  let t = await r.text()
+  expect(t).toContain("Name must be coder-<name>.")
+  expect(r.calls.draft).toEqual([]) // a bad name never goes to the daemon
+  await r.press("\r")
+  expect(await r.text()).toContain("editing")
+  await r.close()
+})
+
+test("the name rules: lower-case start, letters digits and underscore, at most 48 with the prefix", async () => {
+  for (const [name, bad] of [["9a", true], ["a-b", true], ["a".repeat(43), true], ["a".repeat(42), false], ["a_1", false]] as const) {
+    const r = await panel()
+    await r.press("a")
+    await r.type(name)
+    expect((await r.text()).includes("Name must be coder-<name>.")).toBe(bad)
+    await r.close()
+  }
+})
+
+test("a valid name shows the checkmark and the alias the daemon answered with", async () => {
+  const r = await panel({ check: { ok: true, errors: [], alias: "MI", id: "coder-mia" } })
+  await r.press("a")
+  await r.type("mia")
+  expect(await r.text()).toContain("✓ coder-mia · alias MI")
+  await r.close()
+})
+
+test("a stale daemon answer for another name is dropped: no alias and no error from it", async () => {
+  const r = await panel({ check: { ok: false, errors: [{ field: "name", text: "Name taken: coder-old is a preset member." }], alias: "OL", id: "coder-old" } })
+  await r.press("a")
+  await r.type("mia")
+  const t = await r.text()
+  expect(t).not.toContain("Name taken")
+  expect(t).not.toContain("alias OL")
+  await r.close()
+})
+
+test("a name error from the daemon shows under Name and Enter does not move on", async () => {
   const r = await panel({ check: { ok: false, errors: [{ field: "name", text: "Name taken: coder-alice is a preset member." }, { field: "brief", text: "Briefs can't contain {{." }] } })
   await r.press("a")
   await r.type("alice")
   const t = await r.text()
   expect(t).toContain("Name taken: coder-alice is a preset member.")
-  expect(t).not.toContain("Briefs can't contain")
   await r.press("\r")
-  expect(await r.text()).not.toContain("enter new line")
+  expect(await r.text()).toContain("editing")
   await r.close()
+})
+
+test("the arrows leave the typing field, and the field is then not focused: letters go nowhere", async () => {
+  const r = await panel()
+  await r.press("a")
+  await r.type("mia")
+  await r.press("down")
+  let t = await r.text()
+  expect(t).not.toContain("editing")
+  expect(t).toMatch(/▸ Brief/)
+  await r.type("zzz")
+  expect(await r.text()).not.toContain("miazzz")
+  await r.press("up"); await r.press("up")
+  expect(await r.text()).toMatch(/▸ Name/)
+  // Enter opens the field again, with the text kept.
+  await r.press("\r")
+  t = await r.text()
+  expect(t).toContain("editing")
+  expect(t).toContain("mia")
+  await r.press("up") // up from typing leaves it too
+  expect(await r.text()).not.toContain("editing")
+  await r.close()
+})
+
+test("the brief editor keeps the text on Esc, counts bytes and shows the {{ error at once", async () => {
+  const r = await panel()
+  await r.press("a")
+  await r.type("mia")
+  await r.press("\r")
+  await r.press("\r")
+  await r.type("use {{x")
+  const t = await r.text()
+  expect(t).toContain("7 bytes")
+  expect(t).toContain("Briefs can't contain {{.")
+  await r.press("\x1b")
+  const back = await r.text()
+  expect(back).toContain("Briefs can't contain {{.") // still shown under the Brief row
+  await r.press("\r")
+  expect(await r.text()).toContain("use {{x") // reopened with the text intact
+  await r.close()
+})
+
+test("Save is dim with the reason while an error exists, and Enter on it does nothing", async () => {
+  const r = await panel()
+  await r.press("a")
+  await r.type("Bad")
+  await r.press("down")
+  for (let i = 0; i < 4; i++) await r.press("down")
+  let t = await r.text()
+  expect(t).toMatch(/▸ Save for every project…  \(Name must be coder-<name>\.\)/)
+  await r.press("\r")
+  expect(r.calls.propose).toEqual([])
+  // An empty name blocks too.
+  await r.close()
+  const e = await panel()
+  await e.press("a")
+  for (let i = 0; i < 5; i++) await e.press("down")
+  expect(await e.text()).toContain("Give it a name first.")
+  await e.close()
+})
+
+test("an error the daemon found blocks Save", async () => {
+  const r = await panel({ check: { ok: false, errors: [{ field: "tools", text: "nope isn't a coder tool." }] } })
+  await r.press("a")
+  await r.type("mia")
+  await r.press("down")
+  for (let i = 0; i < 4; i++) await r.press("down")
+  expect(await r.text()).toContain("(nope isn't a coder tool.)")
+  await r.press("\r")
+  expect(r.calls.propose).toEqual([])
+  await r.close()
+})
+
+test("an edit has the same form with the name dimmed and skipped", async () => {
+  const r = await panel({ loaded: { id: "coder-dana", brief: "Old brief", tools: null, shelf: null } })
+  for (let i = 0; i < 3; i++) await r.press("down")
+  await r.press("e")
+  let t = await r.text()
+  expect(t).toContain("Edit coder-dana")
+  expect(t).toContain("Name   coder-dana")
+  expect(t).toMatch(/▸ Brief/)
+  await r.press("up") // already the first row: the name is not reachable
+  expect(await r.text()).toMatch(/▸ Brief/)
+  expect(t).toContain("keep as it is")
+  await r.close()
+})
+
+test("Esc on the field list asks before throwing away changes, defaulting to No; an untouched form closes at once", async () => {
+  const r = await panel()
+  await r.press("a")
+  await r.press("\x1b") // nothing typed yet, still in the name: first Esc stops typing
+  expect(r.calls.drop).toBe(0)
+  await r.press("\x1b") // untouched: closes directly, no question
+  expect(r.calls.drop).toBe(1)
+  expect(await r.text()).toContain("a add")
+  await r.press("a")
+  await r.type("mia")
+  await r.press("\x1b"); // stop typing
+  await r.press("\x1b")
+  let t = await r.text()
+  expect(t).toContain("Discard the new coder-mia?")
+  expect(t).toContain("▸ [ No, keep editing ]")
+  // Enter, Esc and n are No: the form is back, intact.
+  for (const k of ["\r", "\x1b", "n"]) {
+    await r.press(k)
+    t = await r.text()
+    expect(t).toContain("mia")
+    expect(t).not.toContain("Discard the new")
+    await r.press("\x1b")
+    expect(await r.text()).toContain("Discard the new coder-mia?")
+  }
+  expect(r.calls.drop).toBe(1)
+  await r.press("y")
+  expect(r.calls.drop).toBe(2)
+  expect(await r.text()).toContain("a add")
+  await r.close()
+})
+
+test("No on the save card returns to the form with everything intact; the form closes only when the daemon says saved", async () => {
+  const calls: boolean[] = []
+  let dropped = 0
+  const p = card({ draft: { id: "coder-mia", kind: "coder", brief: "SQL only." } })
+  function H() {
+    const [proposal, setProposal] = useState<Proposal | null>(null)
+    const [saved, setSaved] = useState(0)
+    return (
+      <box flexDirection="column" flexGrow={1} paddingLeft={1}>
+        <MinionPanel theme={theme} preset="ultracode" page={pageOf([...lineup, dana])} loaded={null} check={null} saved={saved} choices={choices} notice="" proposal={proposal}
+          onList={() => {}} onGet={() => {}} onDraft={() => {}} onPropose={() => setProposal(p)} onRemove={() => {}}
+          onDecide={(y) => { calls.push(y); setProposal(null); if (y) setSaved((n) => n + 1) }} onModel={() => {}} onBack={() => {}} onDrop={() => { dropped++ }} />
+      </box>
+    )
+  }
+  let view!: Awaited<ReturnType<typeof testRender>>
+  await act(async () => { view = await testRender(<H />, { width: 100, height: 30 }) })
+  const frame = async () => { await act(async () => { await new Promise((r) => setTimeout(r, 60)); await view.renderOnce() }); return view.captureCharFrame() }
+  const key = (k: string) => act(async () => { if (k === "\r") await view.mockInput.pressEnter(); else if (k === "down") view.mockInput.pressArrow("down"); else view.mockInput.pressKeys([k]); await new Promise((r) => setTimeout(r, 40)) })
+  await key("a")
+  await act(async () => { await view.mockInput.typeText("mia"); await new Promise((r) => setTimeout(r, 40)) })
+  await key("down")
+  for (let i = 0; i < 4; i++) await key("down")
+  await key("\r") // Save row: the card
+  expect(await frame()).toContain("Save coder-mia for every project?")
+  await key("\r") // default No
+  expect(calls).toEqual([false])
+  let t = await frame()
+  expect(t).toContain("Add a coder")
+  expect(t).toContain("coder-mia")
+  expect(dropped).toBe(0)
+  // Yes: the form stays until the daemon reports the save.
+  await key("\r")
+  await key("y")
+  expect(calls).toEqual([false, true])
+  t = await frame()
+  expect(dropped).toBe(1)
+  expect(t).toContain("a add")
+  await act(async () => { await view.dispose() })
 })
 
 // ---- the proposal card: the whole brief, and the scroll rule -------------------------------
@@ -288,8 +501,9 @@ async function toolsStep() {
   const r = await panel({ page: pageOf([...lineup, dana], 0, 4, wide) })
   await r.press("a")
   await r.type("mia")
+  await r.press("\r") // Name done, on Brief
+  await r.press("down") // Tools
   await r.press("\r")
-  await r.press("\t")
   return r
 }
 const shown = (t: string) => t.split("\n").filter((l) => /\[[x ]\] /.test(l))
@@ -349,8 +563,55 @@ test("space toggles the tool under the cursor of the filtered list; the always t
   await r.press(" ")
   t = await r.text()
   expect(t).toContain("[x] group_task_complete  (always)")
-  await r.press("\r")
+  await r.press("\r") // tools done
+  for (let i = 0; i < 3; i++) await r.press("down") // chat, work, save
   await r.press("\r")
   expect(r.calls.propose.at(-1)!.tools).toEqual(many.filter((n) => n !== "grep"))
+  await r.close()
+})
+
+test("an edit that has not loaded its saved minion blocks Save and every sub-screen, with the reason on the Save row", async () => {
+  const r = await panel({ loaded: null })
+  for (let i = 0; i < 3; i++) await r.press("down")
+  await r.press("e")
+  await r.press("\r") // Brief: nothing to edit yet
+  expect(await r.text()).toContain("Edit coder-dana")
+  expect(await r.text()).not.toContain("· Brief")
+  await r.press("down")
+  await r.press("\r") // Tools: not opened
+  expect(await r.text()).not.toContain("filter:")
+  await r.press("down"); await r.press("down")
+  await r.press("down") // Save
+  expect(await r.text()).toContain("Loading the saved minion…")
+  await r.press("\r")
+  expect(r.calls.propose).toEqual([])
+  await r.close()
+})
+
+test("typing the name keeps every character: spaces are flagged by the name check, not trimmed away", async () => {
+  const r = await panel()
+  await r.press("a")
+  await r.type("mia ")
+  const t = await r.text()
+  expect(t).toContain("coder-mia ")
+  expect(t).toContain("Name must be coder-<name>.")
+  await r.press("\r")
+  expect(await r.text()).toContain("editing") // Enter does not move on while the name is bad
+  await r.close()
+})
+
+test("clicking Back (esc) in the brief editor counts the typed brief as a change and asks before discarding", async () => {
+  // An edit: the name and the saved brief are the baseline, so only the typed text can make it dirty.
+  const r = await panel({ loaded: { id: "coder-dana", brief: "Old brief", tools: null, shelf: null } })
+  for (let i = 0; i < 3; i++) await r.press("down")
+  await r.press("e")
+  await r.press("\r") // the brief editor, opened on the saved brief
+  await r.type(" and more")
+  const lines = (await r.text()).split("\n")
+  const row = lines.findIndex((l) => l.includes("Back (esc)"))
+  const col = lines[row]!.indexOf("Back (esc)")
+  await act(async () => { await r.view.mockMouse.click(col + 2, row); await new Promise((res) => setTimeout(res, 40)) })
+  expect(await r.text()).toContain("Discard the changes to coder-dana?")
+  expect(r.calls.drop).toBe(0)
   await r.close()
 })

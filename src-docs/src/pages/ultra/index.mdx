@@ -29,13 +29,14 @@ Everything you add is yours and is used in every project:
 
 - `/minion` adds, edits and removes your own helpers. Helpers the team ships with are locked.
 - `/model` chooses the model for each helper.
+- `/shelf` (Casual and Ultracode) opens the team's shared notes: patterns, contracts, decisions and gotchas the helpers post for each other. They are kept for this room only.
 - `/budget` sets spend limits and how many helpers run at once. There are no limits until you set them.
 
 The chief can suggest a helper or a model. A suggestion is only a question. Nothing is saved unless you answer yes, and the answer starts as No.
 
-## Switching teams
+## Starting over
 
-`/preset` switches to another team. This deletes the current room. Work that was not merged is lost, and it cannot be undone. koma shows what would be deleted and asks first. The answer starts as No. Your helpers, models and limits are kept.
+`/clear` deletes the current room, in every team. The chat, the tasks and the shelf go, and in the ultracode team so do its worktrees and `ultra/<id>/*` branches. It cannot be undone, so koma lists what would be deleted and asks first. The answer starts as No. Work already landed on the target branch is not touched, and your helpers, models and limits are kept. After a yes, the team picker opens: pick the same team or another one for a fresh room. Esc there goes back to the coding chat, and the next `/ultra` shows the picker.
 
 ## More
 

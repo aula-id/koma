@@ -136,16 +136,3 @@ pub struct Ask {
     pub detached: Option<String>,
 }
 
-/// Why `value` no longer matches the checked-out `head`, or `None` when it does.
-pub fn mismatch(value: &Target, head: Option<crate::gitx::Head>) -> Option<String> {
-    use crate::gitx::Head;
-    match (value.kind.as_str(), head) {
-        ("branch", Some(Head::Branch(now))) if value.name.as_deref() == Some(now.as_str()) => None,
-        ("branch", Some(Head::Branch(now))) => Some(format!("You switched to {now}. Code changes go on {now}?")),
-        ("branch", Some(Head::Detached(sha))) => {
-            Some(format!("You're not on a branch any more (detached at {sha}). Switch to a branch in the chat first."))
-        }
-        ("branch", None) => Some("This folder is no longer a git repository. Coders would edit files in place.".to_string()),
-        _ => None,
-    }
-}

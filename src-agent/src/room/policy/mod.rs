@@ -243,11 +243,6 @@ pub trait PresetPolicy: Send + Sync {
     fn read_only_kind(&self, _kind: AssignmentKind) -> bool {
         false
     }
-    /// Whether the slot's value names a branch that must still be the checked-out
-    /// one at each code dispatch (casual). Asked by the coordinator.
-    fn branch_bound(&self) -> bool {
-        false
-    }
     /// Whether this policy only keeps code lanes apart through `owned_paths`
     /// (casual): then more than one running code lane without that confinement
     /// would be unsafe, whatever the admission limit says.

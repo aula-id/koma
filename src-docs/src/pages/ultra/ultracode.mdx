@@ -28,10 +28,14 @@ Open `/tasks` to see every task and its state. You can read a task's diff and it
 
 ## Target branch
 
-As in Casual, nothing is written until the target branch is set. The plan starts from the tip of the target. `/target` sets it. The branch you land on is always this one.
+Nothing is written until the target branch is set (Casual has no target and edits your checked-out branch). The plan starts from the tip of the target. `/target` sets it. The branch you land on is always this one.
+
+## The shared shelf
+
+The chief, the coders, the reviewer and the tester share a shelf of short notes for this room: patterns, contracts, decisions and gotchas. Parallel coders use it to reuse each other's methods: before writing a helper or an endpoint a coder searches the shelf, and after settling a method it posts a note. Nothing from the shelf is put into a prompt by itself. `/shelf` opens the notes to search, open and delete (it asks first, and the answer starts as No). The shelf belongs to this room only, and `/clear` empties it.
 
 ## Commands
 
-`/model`, `/minion`, `/preset`, `/status`, `/budget`, `/target`, `/checklist`, `/lane <name>`, `/tasks`, `/land`, `/leave`.
+`/model`, `/minion`, `/clear`, `/status`, `/budget`, `/shelf`, `/target`, `/checklist`, `/lane <name>`, `/tasks`, `/land`, `/leave`.
 
 `/lane <name>` opens one helper's full conversation. `/tasks` is the dashboard for the swarm. `/land` shows the land dry run, then asks.

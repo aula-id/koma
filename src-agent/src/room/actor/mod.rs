@@ -443,6 +443,14 @@ impl RoomActor {
                     Some(item) => self.emit(RoomEvent::Item(item)),
                     None => self.emit(RoomEvent::Notice(format!("{key} is not on the shelf"))),
                 },
+                ActorMsg::Notes => self.emit(RoomEvent::Notes(self.shelf.notes().unwrap_or_default())),
+                ActorMsg::DeleteNote { key } => {
+                    match self.shelf.delete_note(&key) {
+                        Ok(()) => self.emit(RoomEvent::Notice("Note deleted.".into())),
+                        Err(e) => self.emit(RoomEvent::Notice(e.0)),
+                    }
+                    self.emit(RoomEvent::Notes(self.shelf.notes().unwrap_or_default()));
+                }
                 ActorMsg::Shutdown => break,
             }
         }
@@ -1009,10 +1017,6 @@ impl RoomActor {
     /// The coordinator's checklist gate for one assignment. A refusal cancels it
     /// and tells the room; `true` means it may start.
     fn gate_open(&mut self, assignment: &crate::room::work::Assignment) -> bool {
-        // A casual target that names a branch is re-checked at every code dispatch.
-        let started: BTreeSet<String> = self.assignment_lane.keys().cloned().collect();
-        self.coordinator.recheck_target_with(&[assignment.kind], &|id| started.contains(id));
-        self.purge_unpending();
         let Some(text) = self.coordinator.checklist_refusal(None, &[assignment.kind]) else { return true };
         self.coordinator.cancel_for_checklist(&assignment.id, &text);
         self.inbox.push(InboxItem::ClerkFlag {
@@ -1192,11 +1196,6 @@ impl RoomActor {
     // ---- the periodic tick ----
 
     fn on_tick(&mut self) {
-        if let Some(reason) = self.coordinator.take_reask() {
-            self.emit_checklist();
-            let ask = self.coordinator.target_ask(&reason);
-            self.emit(RoomEvent::TargetAsk(ask));
-        }
         self.start_proof_checks();
         self.keep_books();
         self.retire_removed();

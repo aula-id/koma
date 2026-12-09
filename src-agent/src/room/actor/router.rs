@@ -94,7 +94,7 @@ const COORDINATOR_TOOLS: &[&str] = &[
 ];
 
 fn is_shelf_tool(name: &str) -> bool {
-    name == "get" || name == "list" || name == "put" || name.starts_with("put_")
+    name == "get" || name == "list" || name == "put" || name.starts_with("put_") || name.starts_with("shelf_")
 }
 
 /// Per-lane router. Built by the actor for each lane it starts.
@@ -263,6 +263,20 @@ impl RoomToolRouter {
                 }
             }
         }
+        // A note is signed by the lane that posts it, whatever the model wrote in `author`.
+        let signed;
+        let args = if name == "shelf_put" {
+            let mut with_author = args.clone();
+            if let Some(map) = with_author.as_object_mut() {
+                map.insert("author".into(), self.lane.avatar.clone().into());
+                // Whether the caller is the chief is the daemon's word, never the model's.
+                map.insert(crate::room::shelf::AS_CHIEF.into(), self.lane.is_chief.into());
+            }
+            signed = with_author;
+            &signed
+        } else {
+            args
+        };
         match self.shelf.call_as(&self.shelf_allow, name, args) {
             Ok(value) => {
                 let mut events = Vec::new();
@@ -454,12 +468,46 @@ fn str_param(description: &str) -> Value {
     json!({ "type": "string", "description": description })
 }
 
+/// The three team-note tools. Notes are short and looked up on demand, never put into a prompt.
+fn note_spec(name: &str) -> Option<ToolSpec> {
+    let kinds = crate::room::shelf::NOTE_KINDS;
+    let (description, parameters) = match name {
+        "shelf_put" => (
+            "Post a short note to the room's shared shelf so the other lanes can reuse it: a pattern (a way of doing something here), a contract (an interface others rely on), a decision, or a gotcha. Give key to revise one of your notes instead of posting a new one.",
+            json!({ "type": "object", "required": ["kind", "title", "body"], "additionalProperties": false, "properties": {
+                "kind": { "type": "string", "enum": kinds, "description": "pattern, contract, decision or gotcha" },
+                "title": { "type": "string", "maxLength": 120, "description": "One line that says what the note is about" },
+                "body": { "type": "string", "maxLength": 1500, "description": "The note itself: short, concrete, with the how" },
+                "files": { "type": "array", "maxItems": 8, "items": { "type": "string" }, "description": "Files the note refers to" },
+                "key": { "type": "string", "description": "An existing note key (kb/...) to revise" }
+            } }),
+        ),
+        "shelf_find" => (
+            "Search the room's shared shelf notes by text and kind. Returns compact results (key, kind, title, author, short snippet); open one with shelf_get. Do this before writing a helper or an endpoint.",
+            json!({ "type": "object", "additionalProperties": false, "properties": {
+                "query": { "type": "string", "description": "Words to look for in titles, bodies and file names" },
+                "kind": { "type": "string", "enum": kinds, "description": "Only this kind" },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 20, "description": "At most this many results (default 8)" }
+            } }),
+        ),
+        "shelf_get" => (
+            "Read one shelf note in full by its key.",
+            json!({ "type": "object", "required": ["key"], "additionalProperties": false, "properties": { "key": { "type": "string", "description": "A note key from shelf_find" } } }),
+        ),
+        _ => return None,
+    };
+    Some(ToolSpec { name: name.to_string(), description: description.to_string(), parameters })
+}
+
 /// A minimal schema for a shelf tool, so the model can call it. The daemon's
 /// catalogue can replace these with richer schemas later.
 fn shelf_spec(name: &str) -> ToolSpec {
     // A typed put has its own fields; the model fills the tool from this schema.
     if let Some((description, parameters)) = name.strip_prefix("put_").and_then(crate::room::shelf::typed_tool) {
         return ToolSpec { name: name.to_string(), description, parameters };
+    }
+    if let Some(spec) = note_spec(name) {
+        return spec;
     }
     let (description, required): (&str, &[&str]) = match name {
         "get" => ("Read a shelf item by key.", &["key"]),

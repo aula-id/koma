@@ -99,7 +99,7 @@ fn a_draft_is_checked_step_by_step_and_writes_nothing() {
     let tmp = Tmp::new("draft");
     let book = book(&tmp, "security");
     let errors = |d: &MinionDraft| match book.check_minion_draft(d) {
-        RoomServer::DraftCheck { ok, errors } => (ok, errors),
+        RoomServer::DraftCheck { ok, errors, .. } => (ok, errors),
         other => panic!("{other:?}"),
     };
     assert!(errors(&draft("red-ok", "red")).0);
@@ -123,6 +123,26 @@ fn a_draft_is_checked_step_by_step_and_writes_nothing() {
     let (_, e) = errors(&d);
     assert_eq!((e[0].field.as_str(), e[0].text.as_str()), ("models", PLAN_REFUSAL_TEXT));
     assert!(read_store_file(&tmp, "security", "minions.toml").is_none());
+}
+
+#[test]
+fn a_draft_check_echoes_the_draft_id_and_names_the_alias() {
+    let tmp = Tmp::new("alias");
+    let book = book(&tmp, "security");
+    let check = |d: &MinionDraft| match book.check_minion_draft(d) {
+        RoomServer::DraftCheck { ok, alias, id, .. } => (ok, alias, id),
+        other => panic!("{other:?}"),
+    };
+    let (ok, alias, id) = check(&draft("red-mia", "red"));
+    assert!(ok);
+    assert_eq!((alias.as_deref(), id.as_deref()), (Some("MI"), Some("red-mia")));
+    // A broken brief does not hide the alias the name would get; a broken name has none.
+    let mut d = draft("red-mia", "red");
+    d.brief = Some("use {{vars}}".into());
+    let (ok, alias, id) = check(&d);
+    assert!(!ok && alias.as_deref() == Some("MI") && id.as_deref() == Some("red-mia"));
+    let (ok, alias, id) = check(&draft("coder-x", "red"));
+    assert!(!ok && alias.is_none() && id.as_deref() == Some("coder-x"));
 }
 
 const PLAN_REFUSAL_TEXT: &str = crate::room::ultra::PLAN_REFUSAL;

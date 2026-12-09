@@ -1,4 +1,4 @@
-import type { DraftError, MinionDraft, MinionKind, MinionRow, MinionsPage, ModelChoice } from "./room-link.ts"
+import type { DraftError, DraftResult, MinionDraft, MinionKind, MinionRow, MinionsPage, ModelChoice } from "./room-link.ts"
 import { paletteWindow } from "./palette.ts"
 
 /** How many rows one page holds: the daemon's page size. */
@@ -8,12 +8,17 @@ export const ALWAYS_TOOL = "group_task_complete"
 /** The line shown when `e` or `d` is pressed on a locked row. */
 export const LOCKED = "Preset members are locked. m changes the model."
 
-export type Step = "kind" | "name" | "brief" | "tools" | "models"
+/** The fields of the form, top to bottom. `save` is the row that asks to save for every project. */
+export type Field = "name" | "brief" | "tools" | "chat" | "work" | "save"
+/** What the form is showing: the kind pick, the field list, one typing field, one field's own screen, or the discard card. */
+export type Mode = "kind" | "list" | "name" | "brief" | "tools" | "chat" | "work" | "discard"
 
-/** What the add and edit steps hold. The brief lives in the editor until the step is left. */
+/** What the add and edit form holds. The brief lives in the editor until it is closed. */
 export type Form = {
   editing: boolean
-  step: Step
+  mode: Mode
+  /** The row the field list stands on. */
+  field: Field
   kind: string
   /** What follows the kind's prefix. */
   suffix: string
@@ -23,17 +28,113 @@ export type Form = {
   /** A model id from the choices, `""` for the session default, `null` to leave it as it is. */
   chat: string | null
   work: string | null
+  /** What the form held when it opened (or when the saved brief arrived): "changed" means it differs. */
+  base: string
 }
 
+const signature = (f: Pick<Form, "suffix" | "brief" | "tools" | "chat" | "work">): string => JSON.stringify([f.suffix, f.brief, f.tools, f.chat, f.work])
+
+/** A new minion: the kind first when the preset has several, else straight into typing the name. */
 export function newForm(kinds: MinionKind[]): Form {
   const only = kinds.length === 1 ? kinds[0]! : null
-  return { editing: false, step: only ? "name" : "kind", kind: only?.kind ?? "", suffix: "", brief: "", tools: null, chat: "", work: "" }
+  const form = { editing: false, mode: (only ? "name" : "kind") as Mode, field: "name" as Field, kind: only?.kind ?? "", suffix: "", brief: "", tools: null, chat: "", work: "" }
+  return { ...form, base: signature(form) }
 }
 
-/** An edit starts at the brief: the name and kind of a minion do not change. */
+/** An edit starts on the brief: the name and kind of a minion do not change. */
 export function editForm(row: MinionRow, kinds: MinionKind[]): Form {
   const prefix = kinds.find((k) => k.kind === row.kind)?.prefix ?? ""
-  return { editing: true, step: "brief", kind: row.kind, suffix: row.id.startsWith(prefix) ? row.id.slice(prefix.length) : row.id, brief: "", tools: null, chat: null, work: null }
+  const form = { editing: true, mode: "list" as Mode, field: "brief" as Field, kind: row.kind, suffix: row.id.startsWith(prefix) ? row.id.slice(prefix.length) : row.id, brief: "", tools: null, chat: null, work: null }
+  return { ...form, base: signature(form) }
+}
+
+/** The same form with its current values as the baseline (the saved brief has just arrived). */
+export const rebase = (f: Form): Form => ({ ...f, base: signature(f) })
+
+/** Whether anything was typed or picked since the form opened. */
+export const isDirty = (f: Form): boolean => signature(f) !== f.base
+
+/** The rows of the field list: an edit leaves the name out, since it does not change. */
+export const fieldsOf = (editing: boolean): Field[] => editing ? ["brief", "tools", "chat", "work", "save"] : ["name", "brief", "tools", "chat", "work", "save"]
+
+/** One row up or down, stopping at both ends. */
+export function moveField(editing: boolean, field: Field, by: -1 | 1): Field {
+  const list = fieldsOf(editing)
+  const at = Math.max(0, list.indexOf(field))
+  return list[Math.max(0, Math.min(list.length - 1, at + by))]!
+}
+
+/** The most characters of a full name, prefix included (the daemon's limit). */
+export const MAX_ID_LEN = 48
+
+/** The words the daemon uses for a name that does not fit; checked on every key so the user sees it at once. `""` when the name is fine or still empty. */
+export function nameError(prefix: string, suffix: string): string {
+  if (!suffix) return ""
+  const ok = /^[a-z][a-z0-9_]*$/.test(suffix) && (prefix + suffix).length <= MAX_ID_LEN
+  return ok ? "" : `Name must be ${prefix}<name>.`
+}
+
+/** The brief rules the daemon enforces (`{{` and control bytes), in its words; `""` when the brief is fine. */
+export function briefError(brief: string): string {
+  if (brief.includes("{{")) return "Briefs can't contain {{."
+  if (hasBlocked(brief.replace(/[\n\t]/g, ""))) return "Briefs can't contain control bytes."
+  return ""
+}
+
+/** Control characters (C0, DEL, C1) plus Unicode format/bidi/invisible ones: the daemon refuses them in briefs and display names. The zero-width joiner is allowed (emoji sequences), as in the daemon. */
+const CONTROL_OR_FORMAT = /[\p{Cc}\p{Cf}\u2028\u2029]/u
+const hasBlocked = (text: string): boolean => CONTROL_OR_FORMAT.test(text.replace(/\u200d/g, ""))
+
+/** The display-name rule the daemon enforces; `""` when fine. */
+export function displayError(display: string): string {
+  const d = display.trim()
+  if (d && ([...d].length > 32 || hasBlocked(d))) return "A display name is at most 32 printable characters."
+  return ""
+}
+
+/** The daemon's check, only when it answers the draft being shown: a late answer for an older name is dropped. */
+export function freshCheck(check: DraftResult | null, id: string): DraftResult | null {
+  return check && (check.id === undefined || check.id === id) ? check : null
+}
+
+/** Why the form cannot be saved yet, one line each; empty when it can. Local rules first, then the daemon's. */
+export function blockers(form: Form, kinds: MinionKind[], check: DraftResult | null, loaded = true): string[] {
+  const kind = kindOf(form, kinds)
+  const prefix = kind?.prefix ?? ""
+  const id = `${prefix}${form.suffix}`
+  const out: string[] = []
+  if (form.editing && !loaded) out.push(LOADING)
+  if (!form.editing) {
+    if (!form.suffix) out.push("Give it a name first.")
+    const e = nameError(prefix, form.suffix)
+    if (e) out.push(e)
+  }
+  const be = briefError(form.brief)
+  if (be) out.push(be)
+  for (const e of freshCheck(check, id)?.errors ?? []) if (!out.includes(e.text)) out.push(e.text)
+  return out
+}
+
+/** What the Save row says while an edit still waits for the saved minion. */
+export const LOADING = "Loading the saved minion…"
+
+/**
+ * Which minion proposal the form itself made. The form asks, the next minion proposal frame is its
+ * own and its id is remembered; a proposal the chief made is never the form's, so its save must not close the form.
+ */
+export class OwnProposal {
+  private asked = false
+  private id: string | null = null
+  ask(): void { this.asked = true }
+  seen(frame: { id: string; what: string }): void {
+    if (this.asked && frame.what === "minion") { this.asked = false; this.id = frame.id }
+  }
+  /** True when the proposal that closed is the form's own (and forgets it). */
+  closed(id: string): boolean {
+    if (this.id !== id) return false
+    this.id = null
+    return true
+  }
 }
 
 export const kindOf = (form: Form, kinds: MinionKind[]): MinionKind | undefined => kinds.find((k) => k.kind === form.kind)
@@ -59,29 +160,24 @@ export function toggleTool(all: string[], current: string[] | null, name: string
   return next.length === all.length ? null : next
 }
 
-const ORDER: Step[] = ["kind", "name", "brief", "tools", "models"]
-
-/** The step after `step`, skipping the kind step when the preset has one kind. `null` after the last. */
-export function nextStep(form: Form, kinds: MinionKind[]): Step | null {
-  const at = ORDER.indexOf(form.step)
-  const next = ORDER[at + 1]
-  if (!next) return null
-  if (next === "name" && form.editing) return "brief"
-  return next
+/** The daemon's errors that belong to one field, so each shows on the row that caused it. */
+export function errorsFor(field: Field, errors: DraftError[]): DraftError[] {
+  const fields: Record<Field, string[]> = { name: ["kind", "name", "alias", "display"], brief: ["brief"], tools: ["tools", "shelf"], chat: ["models"], work: ["models"], save: [] }
+  return errors.filter((e) => fields[field].includes(e.field))
 }
 
-export function prevStep(form: Form, kinds: MinionKind[]): Step | null {
-  const at = ORDER.indexOf(form.step)
-  let prev: Step | null = ORDER[at - 1] ?? null
-  if (form.editing && prev === "name") prev = null
-  if (prev === "kind" && kinds.length <= 1) prev = null
-  return prev
+/** The question of the discard card: `Discard the new coder-mia?`, or the changes to an existing minion. */
+export function discardTitle(form: Form, kinds: MinionKind[]): string {
+  const id = `${kindOf(form, kinds)?.prefix ?? ""}${form.suffix}`
+  return form.editing ? `Discard the changes to ${id}?` : `Discard the new ${form.suffix ? id : form.kind || "minion"}?`
 }
 
-/** The errors that belong to the step being filled in, so each shows up where it was caused. */
-export function errorsFor(step: Step, errors: DraftError[]): DraftError[] {
-  const fields: Record<Step, string[]> = { kind: ["kind"], name: ["name", "alias", "display"], brief: ["brief"], tools: ["tools", "shelf"], models: ["models"] }
-  return errors.filter((e) => fields[step].includes(e.field))
+/** The row's current value as one line: a size, a count or a model name. */
+export function fieldValue(form: Form, kinds: MinionKind[], choices: ModelChoice[], field: "brief" | "tools" | "chat" | "work", bytes: (s: string) => string): string {
+  if (field === "brief") return form.brief.trim() ? bytes(form.brief) : "none"
+  if (field === "tools") return form.tools ? `${form.tools.length} of ${kindOf(form, kinds)?.tools.length ?? 0}` : "all"
+  const options = modelOptions(choices, form.editing)
+  return options[modelIndex(options, form[field])]?.label ?? "session default"
 }
 
 /** Which page holds row `at`. */

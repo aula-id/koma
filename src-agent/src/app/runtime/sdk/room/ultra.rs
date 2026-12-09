@@ -46,7 +46,7 @@ pub fn handle_decide(r: Request, adapter: &mut Adapter) -> HandlerFuture<'_> {
 }
 
 /// `room.retire{parent_session_id, next_preset?}`: delete the chat's ultra room for good (the same
-/// retire as the `/preset` wipe and `koma ultra retire`) and, with `next_preset`, point the chat at
+/// retire as the `/clear` wipe and `koma ultra retire`) and, with `next_preset`, point the chat at
 /// that preset. This cannot be undone: hosts must ask the user first, with No as the default.
 async fn retire(params: Value, adapter: &mut Adapter) -> Result<Value, RpcError> {
     let map = object(params)?;

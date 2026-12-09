@@ -129,8 +129,6 @@ pub struct Coordinator {
     policy: Arc<dyn PresetPolicy>,
     /// The folder the lanes work in. The room daemon reads its git state (never writes it).
     workspace: Option<std::path::PathBuf>,
-    /// Set when the checked-out branch no longer matches the target: why the card must open again.
-    reask: Mutex<Option<String>>,
     /// Where the swarm's git runs (ultracode). `None` for a policy with no daemon git.
     git_env: Option<crate::room::git::GitEnv>,
 }
@@ -147,7 +145,6 @@ impl Coordinator {
             lane_settled: Box::new(|_| true),
             policy: Arc::new(policy::security::SecurityPolicy),
             workspace: None,
-            reask: Mutex::new(None),
             git_env: None,
         }
     }
@@ -255,42 +252,6 @@ impl Coordinator {
         }
     }
 
-    /// At a code dispatch: if the target names a branch that is no longer the
-    /// checked-out one, clear the slot, cancel the code assignments that have not
-    /// started, and remember why the ask must open again. Returns whether it
-    /// cleared. It commits on its own, so the clear survives the refusal that
-    /// follows. Policies whose slot is not bound to a branch never act.
-    pub fn recheck_target(&self, kinds: &[AssignmentKind]) -> bool {
-        self.recheck_target_with(kinds, &|_| false)
-    }
-
-    /// [`Self::recheck_target`], told which assignments already have a lane
-    /// (`started`): those are never cancelled, even though the store still
-    /// reads them as queued until the next reconcile tick.
-    pub fn recheck_target_with(&self, kinds: &[AssignmentKind], started: &dyn Fn(&str) -> bool) -> bool {
-        if !self.policy.branch_bound() || !kinds.iter().any(|k| self.policy.writes_code(*k)) {
-            return false;
-        }
-        let Some(ws) = self.workspace.as_deref() else { return false };
-        let cleared = self.store.with_tx(|conn| {
-            let Some(value) = policy::target::value(conn) else { return Ok(None) };
-            let reason = match policy::target::mismatch(&value, crate::gitx::current_branch(ws)) {
-                Some(reason) => reason,
-                None => return Ok(None),
-            };
-            policy::target::clear(conn)?;
-            self.cancel_unstarted_code(conn, started)?;
-            Ok(Some(reason))
-        });
-        match cleared {
-            Ok(Some(reason)) => {
-                *self.reask.lock().unwrap_or_else(|e| e.into_inner()) = Some(reason);
-                true
-            }
-            _ => false,
-        }
-    }
-
     fn cancel_unstarted_code(&self, conn: &Connection, started: &dyn Fn(&str) -> bool) -> R<()> {
         if let Some(work) = store::active_work(conn)? {
             for a in work.assignments.iter().filter(|a| self.policy.writes_code(a.kind) && a.status == AssignmentStatus::Queued && !started(&a.id)) {
@@ -313,11 +274,6 @@ impl Coordinator {
             .is_none_or(|a| a.status.is_pending())
     }
 
-    /// Why the target card must open again, once; the actor asks the user.
-    pub fn take_reask(&self) -> Option<String> {
-        self.reask.lock().unwrap_or_else(|e| e.into_inner()).take()
-    }
-
     /// The checklist as the clients show it. Empty for a policy with no slots.
     pub fn checklist_views(&self) -> Vec<policy::target::SlotView> {
         let slots = self.policy.checklist();
@@ -328,8 +284,7 @@ impl Coordinator {
     }
 
     /// The user's answer to the target card. Only a user frame reaches this; no
-    /// model tool does. Casual works on the checked-out branch, so it takes that
-    /// branch (or `workspace` outside a repo) and nothing else.
+    /// model tool does. Only a policy with a hard target slot (ultracode) takes it.
     pub fn set_target(&self, target: policy::target::Target, confirm_default_branch: bool) -> Result<policy::target::Target, String> {
         if !self.policy.checklist().iter().any(|s| s.id == policy::target::SLOT && s.hard) {
             return Err("This room has no target branch.".to_string());
@@ -343,33 +298,8 @@ impl Coordinator {
         }
         let ws = self.workspace.as_deref();
         let mut base_sha = None;
-        if self.policy.branch_bound() {
-            if target.kind == "new" {
-                return Err("Casual never creates branches: switch to the branch in the chat first, then /target.".to_string());
-            }
-            if let Some(ws) = ws {
-                match (target.kind.as_str(), crate::gitx::current_branch(ws)) {
-                    ("workspace", None) => {}
-                    ("workspace", Some(_)) => return Err("This folder is a git repository: pick its branch instead.".to_string()),
-                    (_, None) => return Err("This folder is not a git repository. Coders will edit files in place: confirm \"edit in place\".".to_string()),
-                    (_, Some(crate::gitx::Head::Detached(sha))) => {
-                        return Err(format!("You're not on a branch (detached at {sha}). Switch to a branch in the chat first."))
-                    }
-                    (_, Some(crate::gitx::Head::Branch(now))) if now != name => {
-                        return Err(format!("Code changes go on the checked-out branch, {now}. Switch to {name} in the chat first, then /target."))
-                    }
-                    _ => {}
-                }
-                if target.kind == "branch" {
-                    if !confirm_default_branch && crate::gitx::default_branch(ws).as_deref() == Some(name.as_str()) {
-                        return Err(format!("{name} is your default branch. Confirm it to use it as the target."));
-                    }
-                    base_sha = crate::gitx::rev_parse(ws, &name);
-                }
-            }
-        }
         // A swarm works in worktrees, so any branch may be the target; its tip is the plan's base.
-        if !self.policy.branch_bound() {
+        {
             if let Some(ws) = ws.filter(|w| crate::gitx::is_repo(w)) {
                 match target.kind.as_str() {
                     "branch" => {
@@ -399,7 +329,7 @@ impl Coordinator {
         self.store.with_tx(|conn| {
             if policy::target::locked_by(conn).is_some() {
                 let holding = policy::target::value(conn).and_then(|v| v.name).unwrap_or_else(|| "the workspace".to_string());
-                return Err(format!("TargetLocked: The target is locked to {holding} for this goal. Finish the goal or /preset to start over."));
+                return Err(format!("TargetLocked: The target is locked to {holding} for this goal. Finish the goal or /clear to start over."));
             }
             policy::target::set(conn, &target, base_sha.as_deref(), now)?;
             Ok(())
@@ -415,7 +345,7 @@ impl Coordinator {
         self.store.with_tx(|conn| {
             if policy::target::locked_by(conn).is_some() {
                 let holding = policy::target::value(conn).and_then(|v| v.name).unwrap_or_else(|| "the workspace".to_string());
-                return Err(format!("TargetLocked: The target is locked to {holding} for this goal. Finish the goal or /preset to start over."));
+                return Err(format!("TargetLocked: The target is locked to {holding} for this goal. Finish the goal or /clear to start over."));
             }
             policy::target::clear(conn)
         })
@@ -734,9 +664,6 @@ impl Coordinator {
                 require_chief(caller, "Only the coordinator may delegate")?;
                 let input: DelegateInput = parse(args)?;
                 validate_delegate(&input)?;
-                // The branch re-check commits on its own: the clear must outlive the refusal.
-                let kinds: Vec<AssignmentKind> = input.assignments.iter().map(|a| a.kind).collect();
-                self.recheck_target(&kinds);
                 self.store.with_tx(|c| self.delegate(c, input))
             }
             "group_task_complete" => {

@@ -142,7 +142,7 @@ A `code-reviewer` who is not the author gets a read-only `review` assignment roo
 
 ## 8. Wipe
 
-`/preset` to another preset deletes the current room and is truly destructive: unmerged ultracode work is destroyed and no backup or recovery ref is kept. The confirm says so and its default is No.
+`/clear` deletes the current room and is truly destructive: unmerged ultracode work is destroyed and no backup or recovery ref is kept. The confirm says so and its default is No.
 
 1. `WipePreview` returns a summary (running lanes, unmerged tasks, changed files, integration commits ahead, shelf items) and a token that expires after 60 s and cannot be replayed. `Wipe{token}` runs it.
 2. The room daemon writes `wiping` and `next` into `<chat>/ultra.toml` (in the parent dir, so a partial delete cannot remove it), stops admission, ends all lanes and the clerk, drains the git queue and, for ultracode and under the cross-process lock, removes its `ultra-<room8>-*` worktrees and `ultra/<room8>/*` branches. It replies `WipeDone` and exits, because it cannot delete its own open session directory.

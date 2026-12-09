@@ -59,3 +59,13 @@ test("rows of an older daemon are usable and a disabled row names its reason", (
   expect(disabledNote([fast])).toBe("")
   expect(disabledNote([fast, plan])).toBe("ClaudeAI (Plan) isn't available in /ultra")
 })
+
+test("the chooser lists the lead rows only before a search, and dims a Plan row", async () => {
+  const { chooserRows } = await import("./room-model.tsx")
+  const lead = [{ id: "", label: "session default", detail: "d" }]
+  const all = [...choices, { id: "m9", name: "PlanM", model_id: "p", provider: "c", available: false, reason: "no" }]
+  const rows = chooserRows(all, "", lead)
+  expect(rows.map((r) => r.id)).toEqual(["", "m1", "m2", "m9"])
+  expect(rows.find((r) => r.id === "m9")).toMatchObject({ off: true, detail: "not available" })
+  expect(chooserRows(all, "stro", lead).map((r) => r.id)).toEqual(["m2"])
+})

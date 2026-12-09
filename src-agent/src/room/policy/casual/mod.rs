@@ -2,8 +2,8 @@
 //!
 //! Two kinds exist, `code` and `investigation`, both taken by coders (the
 //! `coder` role, so user `coder-*` lanes work too). `code` changes files in the
-//! user's own folder and waits for the target branch (the checklist's hard
-//! slot); `investigation` only reads and runs with no target. There is no
+//! user's own folder, on the checked-out branch like the normal agent;
+//! `investigation` only reads. Casual has no target branch and no checklist. There is no
 //! confirmation queue, no probe and no review: a goal finishes when it has at
 //! least one assignment and every live one has passed. With coders side by side
 //! (`max_parallel_code > 1`) each code assignment owns disjoint paths and a
@@ -25,7 +25,6 @@ use crate::room::work::model::{Assignment, Work};
 use crate::room::work::Effect;
 
 const KINDS: [AssignmentKind; 2] = [AssignmentKind::Code, AssignmentKind::Investigation];
-const SLOTS: [SlotDecl; 1] = [SlotDecl { id: super::target::SLOT, hard: true }];
 /// The roles that take assignments at all.
 const SPECIALISTS: [&str; 1] = ["coder"];
 
@@ -236,15 +235,11 @@ impl PresetPolicy for CasualPolicy {
     }
 
     fn checklist(&self) -> &[SlotDecl] {
-        &SLOTS
+        &[]
     }
 
     fn read_only_kind(&self, kind: AssignmentKind) -> bool {
         kind == AssignmentKind::Investigation
-    }
-
-    fn branch_bound(&self) -> bool {
-        true
     }
 
     fn serial_code_unless_confined(&self) -> bool {

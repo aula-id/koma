@@ -10,7 +10,7 @@ import { themeFor } from "./theme.ts"
 const theme = themeFor("dark")
 const hello: HelloInfo = {
   preset: "ultracode", layout: "swarm", lineup_total: 2,
-  commands: ["model", "minion", "preset", "status", "budget", "target", "checklist", "lane", "tasks", "land", "leave"],
+  commands: ["model", "minion", "clear", "status", "budget", "target", "checklist", "lane", "tasks", "land", "leave"],
   lineup: [
     { avatar: "chief", role: "chief", display: "Chief", alias: "CF", origin: "preset", order: 0, ink: "accent" },
     { avatar: "coder-alice", role: "coder", display: "coder-alice", alias: "AL", origin: "preset", order: 1, ink: "success" },

@@ -58,3 +58,7 @@ test("the minion requests send their frames, queued until the daemon connects", 
     { remove_minion: { id: "coder-dana" } },
   ])
 })
+
+test("a draft_check carries the alias and the draft id it answers", () => {
+  expect(parseRoomFrame({ draft_check: { ok: true, errors: [], alias: "MI", id: "coder-mia" } })).toEqual({ type: "draft_check", ok: true, errors: [], alias: "MI", id: "coder-mia" })
+})

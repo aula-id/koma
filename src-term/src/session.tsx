@@ -532,7 +532,7 @@ export function SessionScreen({
   // and React throws "Rendered fewer hooks than expected" the moment `room` turns on.
   if (room) {
     const entry = ultraEntry ? { ...ultraEntry, cards: snapRef.current?.global.ultra_presets ?? [] } : undefined
-    return <RoomScreen id={id} theme={theme} syntaxStyle={syntaxStyle} ctrlC={ctrlC} entry={entry} onPreset={(p) => { if (p) setUltraPreset(p) }} onLeave={() => { setRoom(false); setAttempt((n) => n + 1) }} />
+    return <RoomScreen id={id} theme={theme} syntaxStyle={syntaxStyle} ctrlC={ctrlC} entry={entry} onPreset={(p) => setUltraPreset(p)} onLeave={() => { setRoom(false); setAttempt((n) => n + 1) }} />
   }
   if (phase === "connecting") {
     return <OpeningSplash theme={theme} escBack />

@@ -9,25 +9,27 @@ import { CLOSED, chosen, completion, dismissed, moved, popupView, type PopupStat
 import { syntaxStyles } from "./syntax.ts"
 import { capLines, forSide, mountedFrom, reduceLines, say, teamCount, userCount, type Item, type Line, type Screen } from "./room-turns.ts"
 import { saveScreen, savedScreen, splitLayout } from "./room-screen.ts"
-import { RoomLink, type BudgetEdit, type BudgetView, type FieldError, type SpendInfo, type ChecklistSlot, type DraftError, type EventInfo, type HelloInfo, type LaneInfo, type LandDryRun, type LaneRow, type MinionBrief, type MinionDraft, type MinionsPage, type ModelChoice, type Proposal, type RoomFrame, type SwarmStatus, type TargetAsk, type TargetValue, type TaskAction, type TaskDiff, type TaskWhy } from "./room-link.ts"
+import { RoomLink, type BudgetEdit, type BudgetView, type FieldError, type SpendInfo, type ChecklistSlot, type DraftError, type DraftResult, type EventInfo, type HelloInfo, type LaneInfo, type LandDryRun, type LaneRow, type MinionBrief, type MinionDraft, type MinionsPage, type ModelChoice, type NoteRow, type Proposal, type RoomFrame, type SwarmStatus, type TargetAsk, type TargetValue, type TaskAction, type TaskDiff, type TaskWhy } from "./room-link.ts"
 import { busySummary, clip, eventCells, laneCells, laneHeader, phaseMark, standing } from "./room-status.ts"
 import { classify } from "./room-suggest.ts"
 import { paletteWindowRows } from "./palette.ts"
 import { ModelPicker } from "./room-model.tsx"
 import { MinionPanel } from "./room-minion.tsx"
+import { OwnProposal } from "./room-minion.ts"
 import { SavePrompt } from "./room-save.tsx"
+import { NotesPanel } from "./room-notes.tsx"
 import { BrowseScreen, type BrowseData, type OpenItem } from "./room-browse.tsx"
 import { openRoom, openUltraRoom, retireUltraRoom, roomRunning, stopRoom, stopUltraRoom } from "./paths.ts"
 import type { UltraCard } from "./protocol.ts"
-import { FALLBACK_CARDS, LEGACY_SPLASH, wipeFailure, wipeSplash } from "./ultra-pick.ts"
-import { LegacyStop, PresetPicker, WipeConfirm } from "./ultra-pick.tsx"
+import { EMPTY_SHELF, FALLBACK_CARDS, LEGACY_SPLASH, escBacksOut, wipeFailure, wipeSplash } from "./ultra-pick.ts"
+import { ClearConfirm, LegacyStop, PresetPicker } from "./ultra-pick.tsx"
 import type { WipeInfo } from "./room-link.ts"
 import { LaneView, LandCard, SwarmBody, SwarmTargetCard } from "./room-swarm.tsx"
 import { findLane } from "./room-swarm.ts"
 import { changeRows, laneCard, tooSmall } from "./room-agents.ts"
 import { UltraTooSmall } from "./room-agents.tsx"
 import { TasksView, type TasksData, type TasksIo } from "./room-tasks.tsx"
-import { ChatBody, ChecklistCard, ChecklistRows, TargetCard, useSpinner } from "./room-chat.tsx"
+import { ChatBody, ChecklistCard, ChecklistRows, useSpinner } from "./room-chat.tsx"
 import { BudgetPanel } from "./room-budget.tsx"
 import { parseRaise, spendLabel, spendRows } from "./room-budget.ts"
 import { headerTarget, targetName, targetSlot, targetStrip } from "./room-checklist.ts"
@@ -77,12 +79,15 @@ export function RoomScreen({
   const [proposal, setProposal] = useState<Proposal | null>(null)
   // The `/minion` panel's data: one page of rows, the one brief an edit fetched, and the last dry run.
   const [minions, setMinions] = useState<MinionsPage | null>(null)
+  const [minionSaved, setMinionSaved] = useState(0)
   const [minionBrief, setMinionBrief] = useState<MinionBrief | null>(null)
-  const [draftCheck, setDraftCheck] = useState<{ ok: boolean; errors: DraftError[] } | null>(null)
+  const [draftCheck, setDraftCheck] = useState<DraftResult | null>(null)
   const minionOffset = useRef(0)
+  const ownMinionProposal = useRef(new OwnProposal())
   const [flash, setFlash] = useState("")
   const [inserted, setInserted] = useState<Inserted | null>(null)
   const [browse, setBrowse] = useState<BrowseData | null>(null)
+  const [notes, setNotes] = useState<NoteRow[] | null>(null)
   const [item, setItem] = useState<OpenItem | null>(null)
   const [draft, setDraft] = useState("")
   const [screen, setScreenNow] = useState<Screen>(() => savedScreen())
@@ -107,16 +112,16 @@ export function RoomScreen({
   const [ready, setReady] = useState(false)
   const [failed, setFailed] = useState(false)
   const [going, setGoing] = useState(false)
-  // /ultra: which preset runs, the legacy gate and the /preset switch. All hooks stay above the early returns.
+  // /ultra: which preset runs, the legacy gate and the /clear wipe. All hooks stay above the early returns.
   const ultraEntry = entry !== undefined
   const cards = entry?.cards.length ? entry.cards : FALLBACK_CARDS
   const [chosen, setChosen] = useState<string | null>(entry?.preset ?? null)
   const [legacy, setLegacy] = useState<"probe" | "ask" | "go">(entry?.legacy ? "probe" : "go")
-  type Switch = { stage: "pick" } | { stage: "ask"; next: string } | { stage: "confirm"; next: string; info: WipeInfo } | { stage: "wiping"; next: string }
+  type Switch = { stage: "ask" } | { stage: "confirm"; info: WipeInfo } | { stage: "wiping" }
   const [sw, setSw] = useState<Switch | null>(null)
   const swRef = useRef<Switch | null>(null)
   swRef.current = sw
-  const picking = ultraEntry && (chosen === null || sw?.stage === "pick")
+  const picking = ultraEntry && chosen === null
   useEffect(() => { if (ultraEntry) onPreset?.(chosen) }, [ultraEntry, chosen])
   useEffect(() => {
     if (legacy !== "probe") return
@@ -138,14 +143,14 @@ export function RoomScreen({
       (frame) => {
         if (dead) return
         if (frame.type === "hello") setUltra(frame.kind === "ultra")
-        if (frame.type === "wipe_summary") { setSw((current) => current?.stage === "ask" ? { stage: "confirm", next: current.next, info: frame.summary } : current); return }
+        if (frame.type === "wipe_summary") { setSw((current) => current?.stage === "ask" ? { stage: "confirm", info: frame.summary } : current); return }
         if (frame.type === "wipe_done") { wipeDone.current(); return }
         if (frame.type === "notice" && /^Could not wipe/.test(frame.text) && swRef.current) { setSw(null); setFlash(frame.text); return }
         if (frame.type === "budget") { setBudget(frame.view); return }
         // One frame answers both panels' dry runs: the last one asked says whose it is.
         if (frame.type === "draft_check") {
           if (draftFor.current === "budget") setBudgetCheck({ ok: frame.ok, errors: frame.errors })
-          else setDraftCheck({ ok: frame.ok, errors: frame.errors })
+          else setDraftCheck({ ok: frame.ok, errors: frame.errors, alias: frame.alias, id: frame.id })
           return
         }
         if (frame.type === "status") {
@@ -156,13 +161,18 @@ export function RoomScreen({
         if (frame.type === "task_diff") { setTaskDiff(frame.diff); return }
         if (frame.type === "task_why") { setTaskWhy(frame.why); return }
         if (frame.type === "task_action") { setTaskResult(frame.result); return }
-        if (frame.type === "proposal") { setProposal(frame); return }
+        if (frame.type === "proposal") { ownMinionProposal.current.seen(frame); setProposal(frame); return }
         if (frame.type === "proposal_closed") {
           // A late close of a replaced card must not take down the one that replaced it.
           setProposal((current) => current && current.id !== frame.id && frame.outcome === "replaced" ? current : null)
           setNotice(closedNotice(frame.outcome))
           // A save changed the team: read the page again.
-          if (frame.outcome === "saved") room.listMinions(minionOffset.current)
+          const own = ownMinionProposal.current.closed(frame.id)
+          if (frame.outcome === "saved") {
+            // Only the proposal the form made closes the form: a saved proposal of the chief's does not.
+            if (own) setMinionSaved((n) => n + 1)
+            room.listMinions(minionOffset.current)
+          }
           return
         }
         if (frame.type === "minions") { setMinions(frame); return }
@@ -176,7 +186,7 @@ export function RoomScreen({
           // A filled slot answers the card, wherever it was set from.
           if (frame.slots.some((s) => s.slot === "target_branch" && s.value)) setAsk(null)
         } else if (frame.type === "target_ask") setAsk(frame.ask)
-        applyFrame(frame, setLines, setLanes, setSwim, setShelf, setMap, setPhase, setCounts, setModels, setNotice, setRoster, setFlash, setInserted, setBrowse, setItem)
+        applyFrame(frame, setLines, setLanes, setSwim, setShelf, setMap, setPhase, setCounts, setModels, setNotice, setRoster, setFlash, setInserted, setBrowse, setItem, setNotes)
       },
       (text) => { if (!dead && !leaving.current) setPhase(text) },
     )
@@ -192,14 +202,14 @@ export function RoomScreen({
     }
   }, [id, chosen, legacy])
 
-  // `WipeDone`: the room has exited. The retire driver deletes it, then the chosen preset opens.
+  // `WipeDone`: the room has exited. The retire driver deletes it, then the picker opens (any preset, the same one too).
   const wipeDone = useRef(() => {})
   wipeDone.current = () => {
     const now = swRef.current
     if (!now || now.stage !== "wiping" || !chosen) return
     const from = chosen
     link.current?.close()
-    void retireUltraRoom(id, now.next).then((error) => {
+    void retireUltraRoom(id, null).then((error) => {
       if (error) {
         leaving.current = true
         setSw(null)
@@ -208,8 +218,9 @@ export function RoomScreen({
         return
       }
       setLines([]); setHello(null); setChecklist([]); setAsk(null); setProposal(null); setDry(null); setTaskDiff(null); setTaskWhy(null); setTaskResult(null); setSwarm(undefined); setReady(false)
+      setBrowse(EMPTY_SHELF.browse); setNotes(EMPTY_SHELF.notes); setItem(EMPTY_SHELF.item)
       setSw(null)
-      setChosen(now.next)
+      setChosen(null)
     })
   }
 
@@ -234,6 +245,8 @@ export function RoomScreen({
   const interruptRef = useRef<() => void>(() => {})
   interruptRef.current = () => link.current?.interrupt()
   useKeyboard((key) => { if (waitingRef.current && key.name === "escape") leaveRef.current() })
+  // `/clear` waiting for the summary: Esc backs out, so a lost link cannot trap the user.
+  useKeyboard((key) => { if (key.eventType !== "release" && key.name === "escape" && escBacksOut(swRef.current?.stage)) setSw(null) })
   // /ultra only (never the security room): a terminal under the minimum gets one screen, and Esc goes
   // back to the coding agent. The room keeps working; /ultra comes back to it.
   const { width: termWidth, height: termHeight } = useTerminalDimensions()
@@ -249,12 +262,18 @@ export function RoomScreen({
     return () => { ctrlC.current = before }
   }, [ctrlC])
 
+  // `/clear`: ask what the wipe would delete; the answer opens the confirm. Nothing is touched until Yes.
+  const startClear = () => {
+    setSw({ stage: "ask" })
+    link.current?.wipePreview(null)
+  }
+
   const send = (override?: string) => {
     const text = (override ?? draft).trim()
     setDraft("")
     if (!text) return
-    if (ultraEntry && /^\/preset$/i.test(text)) {
-      setSw({ stage: "pick" })
+    if (ultraEntry && /^\/clear$/i.test(text)) {
+      startClear()
       return
     }
     if (/^\/(security|leave)\s+stop$/i.test(text)) {
@@ -279,31 +298,25 @@ export function RoomScreen({
   }
   if (ultraEntry && legacy === "probe") return <LegacySplash theme={theme} />
   if (picking) {
-    const switching = sw?.stage === "pick"
     return <PresetPicker
       theme={theme}
       cards={cards}
-      current={switching ? chosen : entry?.preset ?? null}
-      title={switching ? "Switch preset" : "Ultra · pick a preset"}
-      onCancel={() => { if (switching) setSw(null); else leaveRef.current() }}
-      onPick={(next) => {
-        if (!switching) { setChosen(next); return }
-        if (next === chosen) { setSw(null); setFlash(`Already on ${cards.find((c) => c.id === next)?.display ?? next}.`); return }
-        setSw({ stage: "ask", next })
-        link.current?.wipePreview(next)
-      }}
+      current={null}
+      title="Ultra · pick a preset"
+      onCancel={() => leaveRef.current()}
+      onPick={(next) => setChosen(next)}
     />
   }
-  if (sw?.stage === "ask") return <OpeningSplash theme={theme} />
+  if (sw?.stage === "ask") return <OpeningSplash theme={theme} escBack />
   if (sw?.stage === "confirm" && chosen) {
-    const { next, info } = sw
-    return <WipeConfirm theme={theme} cards={cards} current={chosen} next={next} info={info} onAnswer={(yes) => {
+    const { info } = sw
+    return <ClearConfirm theme={theme} current={chosen} info={info} onAnswer={(yes) => {
       if (!yes) { setSw(null); return }
-      setSw({ stage: "wiping", next })
+      setSw({ stage: "wiping" })
       link.current?.wipe(info.token)
     }} />
   }
-  if (sw?.stage === "wiping" && chosen) return <LegacySplash theme={theme} lines={[wipeSplash(cards, chosen, sw.next)]} />
+  if (sw?.stage === "wiping" && chosen) return <LegacySplash theme={theme} lines={[wipeSplash(cards, chosen)]} />
   if (going || (!ready && !failed)) return <OpeningSplash theme={theme} escBack={!going} />
 
   return (
@@ -328,6 +341,7 @@ export function RoomScreen({
       onInterrupt={() => link.current?.interrupt()}
       browse={browse}
       item={item}
+      notes={{ data: notes, onRefresh: () => link.current?.notes(), onDelete: (key) => link.current?.deleteNote(key) }}
       onBrowse={() => link.current?.browse()}
       onOpenItem={(key) => link.current?.open(key)}
       onStop={(who) => link.current?.stop(who)}
@@ -348,7 +362,7 @@ export function RoomScreen({
       proposal={proposal}
       onPropose={(avatar, lane, choice) => { setNotice(""); link.current?.proposeModel(avatar, lane, choice) }}
       onDecide={(yes) => { if (proposal) link.current?.decide(proposal.id, yes, proposal.base_revision) }}
-      onPreset={ultraEntry ? () => setSw({ stage: "pick" }) : undefined}
+      onClear={ultraEntry ? startClear : undefined}
       budget={budget}
       budgetCheck={budgetCheck}
       spend={spend}
@@ -382,10 +396,11 @@ export function RoomScreen({
         page: minions,
         loaded: minionBrief,
         check: draftCheck,
+        saved: minionSaved,
         onList: (offset) => { minionOffset.current = offset; link.current?.listMinions(offset) },
         onGet: (id) => link.current?.getMinion(id),
         onDraft: (draft) => { draftFor.current = "minion"; link.current?.minionDraft(draft) },
-        onPropose: (draft) => { setNotice(""); link.current?.proposeMinion(draft) },
+        onPropose: (draft) => { setNotice(""); ownMinionProposal.current.ask(); link.current?.proposeMinion(draft) },
         onRemove: (id) => { setNotice(""); link.current?.removeMinion(id) },
         onDrop: () => { setMinionBrief(null); setDraftCheck(null) },
       }}
@@ -401,7 +416,7 @@ export type Roster = { table: LaneInfo[]; events: EventInfo[]; nowMs: number }
 export type Panes = { lanes: string; swim: string; shelf: string; map: string } & Partial<Roster>
 
 /** The room, drawn from plain data. The screen above owns the link; this owns the layout. */
-export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScreen = () => {}, panes, counts, phase, draft, onDraft, onSend, models = { choices: [], lanes: [] }, notice = "", flash = "", inserted = null, onPaste = () => {}, onPasteImage = () => {}, onInterrupt = () => {}, onStop = () => {}, browse = null, item = null, onBrowse = () => {}, onOpenItem = () => {}, onOpenModels = () => {}, onSetModel = () => {}, hello = null, checklist = [], ask = null, onAskTarget = () => {}, onGetChecklist = () => {}, onTarget = () => {}, onKeepTarget = () => {}, ultra = false, proposal = null, onPropose = () => {}, onDecide = () => {}, onPreset, budget = null, budgetCheck = null, spend = null, onOpenBudget = () => {}, onBudgetDraft = () => {}, onProposeBudget = () => {}, onGoalBudget = () => {}, minion = null, swarm, dry = null, onLandDry = () => {}, onLandAnswer = () => {}, tasks }: {
+export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScreen = () => {}, panes, counts, phase, draft, onDraft, onSend, models = { choices: [], lanes: [] }, notice = "", flash = "", inserted = null, onPaste = () => {}, onPasteImage = () => {}, onInterrupt = () => {}, onStop = () => {}, browse = null, item = null, notes, onBrowse = () => {}, onOpenItem = () => {}, onOpenModels = () => {}, onSetModel = () => {}, hello = null, checklist = [], ask = null, onAskTarget = () => {}, onGetChecklist = () => {}, onTarget = () => {}, onKeepTarget = () => {}, ultra = false, proposal = null, onPropose = () => {}, onDecide = () => {}, onClear, budget = null, budgetCheck = null, spend = null, onOpenBudget = () => {}, onBudgetDraft = () => {}, onProposeBudget = () => {}, onGoalBudget = () => {}, minion = null, swarm, dry = null, onLandDry = () => {}, onLandAnswer = () => {}, tasks }: {
   theme: Theme
   syntaxStyle?: SyntaxStyle
   lines: Line[]
@@ -428,6 +443,8 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   onStop?: (who: string) => void
   /** What the shelf, goal and report screens draw, and how they ask for more. */
   browse?: BrowseData | null
+  /** The team notes behind `/shelf` in casual and ultracode. A room without them shows the security shelf browser. */
+  notes?: { data: NoteRow[] | null; onRefresh: () => void; onDelete: (key: string) => void }
   item?: OpenItem | null
   onBrowse?: () => void
   onOpenItem?: (key: string) => void
@@ -450,8 +467,8 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   proposal?: Proposal | null
   onPropose?: (avatar: string, lane: string, choice: string) => void
   onDecide?: (yes: boolean) => void
-  /** `/preset` (an /ultra room only): open the picker to switch, with a wipe. */
-  onPreset?: () => void
+  /** `/clear` (an /ultra room only): ask the daemon what a wipe deletes, then confirm. */
+  onClear?: () => void
   /** `/budget` (ultra rooms): the panel's data, the dry run of its edits, and the goal's spend with its limits. */
   budget?: BudgetView | null
   budgetCheck?: { ok: boolean; errors: FieldError[] } | null
@@ -471,7 +488,9 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   minion?: {
     page: MinionsPage | null
     loaded: MinionBrief | null
-    check: { ok: boolean; errors: DraftError[] } | null
+    check: DraftResult | null
+    /** Counts the saves the daemon closed with `saved`: the form closes when it moves. */
+    saved?: number
     onList: (offset: number) => void
     onGet: (id: string) => void
     onDraft: (draft: MinionDraft) => void
@@ -525,8 +544,8 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
 
   useKeyboard((key) => {
     if (key.eventType === "release") return
-    // The target card answers its own keys.
-    if (coded && ask) return
+    // The ultracode target card answers its own keys.
+    if (swarmLayout && ask) return
     if (dry && swarmLayout) return
     // A save card the chief opened answers its own keys (the model and minion panels have theirs).
     if (ultra && proposal && full !== "model" && full !== "minion") return
@@ -582,8 +601,15 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
     return () => clearTimeout(timer)
   }, [hint])
   const run = (text: string) => {
-    if (onPreset && text.trim().toLowerCase() === "/preset") {
-      onPreset()
+    if (text.trim().toLowerCase() === "/clear" && vocab.commands.includes("clear")) {
+      if (!onClear) { setHint("this room cannot be cleared from here"); return }
+      onClear()
+      onDraft("")
+      return
+    }
+    const first = text.trim().split(/\s+/)[0]!.toLowerCase()
+    if (coded && (first === "/target" || first === "/checklist") && !vocab.commands.includes(first.slice(1))) {
+      setHint("Casual has no target branch.")
       onDraft("")
       return
     }
@@ -644,12 +670,13 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
       onDraft("")
       return
     }
-    if (coded && word === "/target") {
+    // Casual has no target: only a preset that lists the command runs it.
+    if (coded && word === "/target" && vocab.commands.includes("target")) {
       onAskTarget()
       onDraft("")
       return
     }
-    const command = FULL_COMMANDS[word] ?? (coded && word === "/checklist" ? "checklist" : undefined)
+    const command = FULL_COMMANDS[word] ?? (coded && word === "/checklist" && vocab.commands.includes("checklist") ? "checklist" : undefined)
     if (command) {
       if (command === "checklist" || (coded && command === "status")) onGetChecklist()
       if (command === "model") onOpenModels()
@@ -692,7 +719,7 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   if (view === "minion" && minion) {
     return (
       <MinionPanel
-        theme={theme} preset={vocab.preset} page={minion.page} loaded={minion.loaded} check={minion.check} choices={models.choices}
+        theme={theme} preset={vocab.preset} page={minion.page} loaded={minion.loaded} check={minion.check} saved={minion.saved ?? 0} choices={models.choices}
         notice={notice} proposal={proposal} onList={minion.onList} onGet={minion.onGet} onDraft={minion.onDraft}
         onPropose={minion.onPropose} onRemove={minion.onRemove} onDecide={onDecide} onDrop={minion.onDrop}
         onModel={() => { onOpenModels(); setFull("model") }} onBack={() => { minion.onDrop(); setFull(null) }}
@@ -706,6 +733,9 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   }
   // A proposal the chief made, while no panel of its own is open: the card replaces the room, like the target card.
   if (ultra && proposal) return <SavePrompt theme={theme} proposal={proposal} onAnswer={onDecide} />
+  if (view === "shelf" && coded && notes) {
+    return <NotesPanel theme={theme} preset={vocab.preset} notes={notes.data} onRefresh={notes.onRefresh} onDelete={notes.onDelete} onBack={() => setFull(null)} />
+  }
   if (view === "shelf" || view === "trajectory" || view === "report") {
     return <BrowseScreen view={view} theme={theme} syntaxStyle={ownStyle} data={browse} item={item} onOpenItem={onOpenItem} onRefresh={onBrowse} onBack={() => setFull(null)} />
   }
@@ -724,14 +754,12 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
     const lines = ultra ? spendRows(spend) : []
     const top = coded || lines.length ? (
       <box flexDirection="column" flexShrink={0}>
-        {coded ? <ChecklistRows slots={checklist} theme={theme} /> : null}
+        {coded && checklist.length > 0 ? <ChecklistRows slots={checklist} theme={theme} /> : null}
         {lines.map((line, i) => <text key={i} fg={i === 0 ? theme.fg : theme.dim} wrapMode="none">{line}</text>)}
       </box>
     ) : undefined
     return <FullScreenView view={view} theme={theme} panes={panes} counts={counts} phase={phase} head={vocab.head} ink={vocab.ink} top={top} onBack={() => setFull(null)} />
   }
-  // The casual one-confirm card replaces the room while it is open, like the model picker.
-  if (chat && ask) return <TargetCard ask={ask} theme={theme} onPick={pickTarget} />
   if (swarmLayout && ask) return <SwarmTargetCard ask={ask} integration={swarm?.integration.branch ?? ""} theme={theme} onPick={pickTarget} />
 
   const ready = phase === "connected"
@@ -1185,6 +1213,7 @@ function applyFrame(
   setInserted: (inserted: Inserted) => void,
   setBrowse: (data: BrowseData) => void,
   setItem: (item: OpenItem) => void,
+  setNotes: (notes: NoteRow[]) => void,
 ): void {
   switch (frame.type) {
     case "hello":
@@ -1213,6 +1242,9 @@ function applyFrame(
       break
     case "browse":
       setBrowse({ shelf: frame.shelf, goals: frame.goals, reports: frame.reports })
+      break
+    case "notes":
+      setNotes(frame.notes)
       break
     case "item":
       setItem({ key: frame.key, revision: frame.revision, updated: frame.updated, content: frame.content })

@@ -372,6 +372,32 @@ async fn browse_and_open_reach_the_actor_and_a_browse_event_becomes_a_frame() {
     bench.stop();
 }
 
+#[tokio::test]
+async fn the_notes_frames_have_their_wire_shape_and_reach_the_actor() {
+    assert_eq!(serde_json::to_value(RoomClient::Notes).unwrap(), serde_json::json!("notes"));
+    assert_eq!(serde_json::to_value(RoomClient::DeleteNote { key: "kb/a".into() }).unwrap(), serde_json::json!({"delete_note": {"key": "kb/a"}}));
+    let note = crate::room::shelf::Note { key: "kb/a".into(), revision: 1, updated: 2, kind: "gotcha".into(), title: "T".into(), body: "B".into(), files: vec!["a.rs".into()], author: "coder".into() };
+    let frame = RoomServer::from_event(RoomEvent::Notes(vec![note]));
+    assert_eq!(
+        serde_json::to_value(&frame).unwrap(),
+        serde_json::json!({"notes": {"notes": [{"key": "kb/a", "revision": 1, "updated": 2, "kind": "gotcha", "title": "T", "body": "B", "files": ["a.rs"], "author": "coder"}]}})
+    );
+    assert!(!frame.is_history(), "a notes answer is not replayed to a late client");
+    let mut bench = bench();
+    let (_read, mut write_half, _reader, _) = bench.attach().await;
+    write(&mut write_half, &RoomClient::Notes).await;
+    write(&mut write_half, &RoomClient::DeleteNote { key: "kb/a".into() }).await;
+    let (mut listed, mut deleted) = (false, false);
+    while !(listed && deleted) {
+        match bench.from_clients.recv().await.expect("the actor was told") {
+            ActorMsg::Notes => listed = true,
+            ActorMsg::DeleteNote { key } => deleted = key == "kb/a",
+            _ => {}
+        }
+    }
+    bench.stop();
+}
+
 async fn next_matching(read_half: &mut crate::ipc::IpcReadHalf, reader: &mut FrameReader, want: impl Fn(&RoomServer) -> bool) -> RoomServer {
     loop {
         let frame = next(read_half, reader).await;
