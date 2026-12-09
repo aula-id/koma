@@ -111,30 +111,29 @@ fn git_lookalikes_are_not_refused() {
     }
 }
 
-// builtins.rs:255-262 NOTE: a path-qualified git (`/usr/bin/git`) is not caught, since `/` is not in the boundary class. Pinned as allowed to start.
+// A path-qualified git (`/usr/bin/git`) is refused in the background too.
 #[cfg(unix)]
 #[test]
-fn background_path_qualified_git_is_not_caught() {
+fn background_path_qualified_git_is_caught() {
     let root = std::env::temp_dir().join(format!("koma-parity-path-{}", std::process::id()));
     std::fs::create_dir_all(&root).expect("mkdir");
     let b = CtxBuiltins::from_ctx(ctx_for(&root));
-    // NOTE: this starts a job rather than refusing; the regex does not see a git after `/`.
-    let started = run_bash(&b, LaneKind::Work, "/usr/bin/git --version", true);
-    assert_ne!(started, NO_GIT, "{started}");
-    assert!(started.contains("bash-1"), "{started}");
+    assert_eq!(run_bash(&b, LaneKind::Work, "/usr/bin/git --version", true), NO_GIT);
 }
 
-// builtins.rs:272-274 NOTE: foreground results containing the substring `git_operator` are replaced by NO_GIT, whatever produced them.
+// Output that merely mentions `git_operator` is passed through; only a real git refusal becomes NO_GIT.
 #[cfg(unix)]
 #[test]
-fn foreground_output_mentioning_git_operator_becomes_no_git() {
+fn foreground_output_mentioning_git_operator_is_not_replaced() {
     let root = std::env::temp_dir().join(format!("koma-parity-out-{}", std::process::id()));
     std::fs::create_dir_all(&root).expect("mkdir");
     let b = CtxBuiltins::from_ctx(ctx_for(&root));
-    assert_eq!(run_bash(&b, LaneKind::Work, "echo git_operator", false), NO_GIT);
+    let out = run_bash(&b, LaneKind::Work, "echo git_operator", false);
+    assert_ne!(out, NO_GIT);
+    assert!(out.contains("git_operator"), "{out}");
 }
 
-// builtins.rs:255-262 NOTE: the background path has no output check, so the same word in a background job is not replaced.
+// The same word in a background job is not replaced either.
 #[cfg(unix)]
 #[test]
 fn background_job_mentioning_git_operator_is_not_replaced() {

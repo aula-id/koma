@@ -457,17 +457,6 @@
       "file": "tui-security.md"
     },
     {
-      "id": "tui-ultra",
-      "title": "/ultra",
-      "aliases": [
-        "/ultra",
-        "ultra"
-      ],
-      "navigation": "help",
-      "workflows": [],
-      "file": "tui-ultra.md"
-    },
-    {
       "id": "tui-remote",
       "title": "TUI /remote",
       "aliases": [
