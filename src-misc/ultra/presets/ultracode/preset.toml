@@ -31,11 +31,11 @@ hard = true
 slot = "test_command"
 hard = false
 
-# The room daemon runs git itself (worktrees, commits, the merge queue). The models never get git.
+# The room daemon runs the team's git (worktrees, commits, the merge queue); coders never get git. The chief gets guarded plain git only while no goal is in flight. Opens outside a repo too (M16).
 [host]
 git = "daemon"
 worktrees = true
-requires_git_repo = true
+requires_git_repo = false
 
 [routing]
 code = ["coder"]

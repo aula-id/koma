@@ -309,8 +309,9 @@ mod tests {
         assert!(get("casual").lineup_short.starts_with("chief"));
         assert!(!get("casual").summary.is_empty());
         let outside = preset_cards(&dir, &CardCtx::default());
+        // M16: ultracode opens outside a repo too (a folder of repos, or an empty one the chief can init).
         let uc = outside.iter().find(|c| c.id == "ultracode").unwrap();
-        assert_eq!(uc.blocked_reason.as_deref(), Some("Ultracode needs a git repository."));
+        assert!(uc.available && uc.blocked_reason.is_none() && !uc.requires_git);
         let plan = preset_cards(&dir, &CardCtx { in_git_repo: true, main_is_plan: true, has_non_plan_model: false });
         assert!(plan.iter().all(|c| !c.available));
         assert!(plan[0].blocked_reason.as_deref().unwrap().contains("ClaudeAI (Plan)"));
