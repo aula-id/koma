@@ -23,6 +23,7 @@
 //! lane. The clerk has no chat lane: it only speaks to the Chief.
 
 mod admission;
+mod budget;
 mod message;
 mod router;
 
@@ -40,6 +41,8 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::task::{AbortHandle, JoinHandle};
 
 pub use admission::{AdmissionLimits, AdmissionQueue, BudgetLimits, Queued, Running, SpendView, Wait};
+#[allow(unused_imports)]
+pub use budget::{Banner, BudgetAll, BudgetApply, BudgetConcurrency, BudgetLane, BudgetView};
 pub use message::{ActorMsg, EventInfo, LaneInfo, LanePart, PhaseSpend, RoomEvent, SpendInfo, StatusSnapshot};
 #[allow(unused_imports)]
 pub use router::{BuiltinHost, LaneRef, NoBuiltins, RoomToolRouter};
@@ -68,6 +71,8 @@ pub struct RoomConfig {
     pub workspace: Option<std::path::PathBuf>,
     /// Where an ultracode room's git runs (repo, room id, worktrees folder). `None` for the other presets.
     pub git: Option<crate::room::git::GitEnv>,
+    /// `budget.toml` as read at start, so the first admission already honours it.
+    pub budget: Option<BudgetApply>,
 }
 
 impl Default for RoomConfig {
@@ -80,6 +85,7 @@ impl Default for RoomConfig {
             admission: None,
             workspace: None,
             git: None,
+            budget: None,
         }
     }
 }
@@ -104,6 +110,8 @@ struct LaneHandle {
     code: bool,
     /// What its spend is filed under: the assignment kind, `chat` or `clerk`.
     phase: String,
+    /// At its hard spend limit: it ends at its next turn boundary and its task goes back to the queue.
+    budget_stop: bool,
 }
 
 /// Chat and work for one avatar are different lanes. The map key keeps them
@@ -220,6 +228,11 @@ pub fn spawn_room_in(
         admission: AdmissionQueue::new(),
         limits,
         budget: BudgetLimits::default(),
+        budget_file: Default::default(),
+        budget_revision: String::new(),
+        budget_extra: (String::new(), 0.0),
+        alerts: Default::default(),
+        goal_ask: None,
         chief_busy: false,
         chief_user_turn: false,
         resuming: false,
@@ -233,6 +246,10 @@ pub fn spawn_room_in(
         out,
         config,
     };
+    let mut actor = actor;
+    if let Some(applied) = actor.config.budget.clone() {
+        actor.apply_budget_file(applied);
+    }
     let task = tokio::spawn(actor.run(rx));
     RoomHandle { to_actor, events, task }
 }
@@ -264,6 +281,13 @@ struct RoomActor {
     admission: AdmissionQueue,
     limits: AdmissionLimits,
     budget: BudgetLimits,
+    /// `budget.toml` as last read, apart from `budget` (the limits in force, raised for this goal).
+    budget_file: crate::room::ultra::budget::BudgetFile,
+    budget_revision: String,
+    /// The active goal and what `/budget +usd` added to it.
+    budget_extra: (String, f64),
+    alerts: budget::Alerts,
+    goal_ask: Option<budget::GoalAsk>,
     chief_busy: bool,
     /// The Chief's current turn began from something the user said, so its steps belong to the user.
     chief_user_turn: bool,
@@ -340,6 +364,16 @@ impl RoomActor {
                     self.admit();
                     self.emit_status();
                 }
+                ActorMsg::ApplyBudget(applied) => {
+                    self.apply_budget_file(applied);
+                    self.admit();
+                    self.watch_budget();
+                    self.emit_status();
+                    self.emit_budget();
+                }
+                ActorMsg::GetBudget => self.emit_budget(),
+                ActorMsg::GoalBudget { delta } => self.on_goal_budget(delta),
+                ActorMsg::DecideGoal { id, yes, base_revision } => self.on_goal_decide(&id, yes, &base_revision),
                 ActorMsg::Resync => {
                     self.emit_checklist();
                     self.emit_status();
@@ -701,6 +735,7 @@ impl RoomActor {
                 let phase = self.lanes.get(&Slot::new(avatar, kind)).map_or_else(|| (if kind == LaneKind::Chat { "chat" } else { "work" }).to_string(), |l| l.phase.clone());
                 self.spend.entry(goal.clone()).or_insert_with(|| crate::room::ledger::load(&shelf, &goal)).add_in(avatar, &phase, usage);
                 self.spend_dirty.insert(goal);
+                self.watch_budget();
             }
             LaneEvent::Reasoning(text) => self.emit_part(avatar, kind, LanePart::Reasoning { text }),
             LaneEvent::TextDelta(text) => self.emit_part(avatar, kind, LanePart::TextDelta { text }),
@@ -756,6 +791,10 @@ impl RoomActor {
             self.clerk.lock().unwrap_or_else(|e| e.into_inner()).finish_pass();
         }
         if kind == LaneKind::Work {
+            // A lane stopped at its spend limit hands its task back before the slot is reused.
+            if self.lanes.get(&slot).is_some_and(|lane| lane.budget_stop) {
+                self.requeue_stopped(avatar);
+            }
             // A work lane that ended frees its slot for the next in line.
             self.admit();
         }
@@ -1079,6 +1118,7 @@ impl RoomActor {
         self.keep_books();
         self.reconcile();
         self.admit();
+        self.watch_budget();
         self.run_clerk();
         self.maybe_start_chief();
         self.emit_status();
@@ -1155,12 +1195,14 @@ impl RoomActor {
             .collect();
         // Busy is the avatars with a started lane plus the ones waiting for a slot, so a queued
         // avatar is never handed a second assignment.
+        let blocked = self.budget_blocked();
         let busy: HashSet<String> = self
             .lanes
             .iter()
             .filter(|(slot, lane)| slot.kind == LaneKind::Work && !lane.ended)
             .map(|(slot, _)| slot.avatar.clone())
             .chain(self.admission.avatars().map(str::to_string))
+            .chain(blocked)
             .collect();
         let queued: HashSet<String> = self.admission.ids().map(str::to_string).collect();
 
@@ -1263,7 +1305,11 @@ impl RoomActor {
                 .map(|(at_ms, avatar, marker, label)| EventInfo { at_ms, avatar, marker: marker.to_string(), label })
                 .collect(),
             now_ms: now_ms(),
-            spend: self.spend_info(),
+            spend: {
+                let mut spend = self.spend_info();
+                (spend.soft, spend.hard, spend.banner) = self.spend_limits();
+                spend
+            },
         }));
     }
 
@@ -1279,7 +1325,7 @@ impl RoomActor {
             }
         };
         let of = |e: &crate::room::ledger::Entry| PhaseSpend { usd: e.cost, tokens: e.tokens(), unpriced_calls: e.unpriced_calls };
-        SpendInfo { total: of(&book.total()), by_phase: book.by_phase.iter().map(|(k, e)| (k.clone(), of(e))).collect() }
+        SpendInfo { total: of(&book.total()), by_phase: book.by_phase.iter().map(|(k, e)| (k.clone(), of(e))).collect(), ..Default::default() }
     }
 
     /// One row per running lane, and one idle row for an avatar with none, so
@@ -1307,6 +1353,13 @@ impl RoomActor {
         });
         for avatar in registry.all_avatars() {
             let own = book.as_ref().and_then(|b| b.by_avatar.get(&avatar.id)).copied().unwrap_or_default();
+            let limit = if self.budget.lane_hard.get(&avatar.id).is_some_and(|h| own.cost >= *h) && avatar.id != "chief" {
+                "hard"
+            } else if self.budget.lane_soft.get(&avatar.id).is_some_and(|s| own.cost >= *s) {
+                "soft"
+            } else {
+                ""
+            };
             let display = registry.display_of(&avatar.id).to_string();
             let alias = registry.alias_of(&avatar.id);
             let mut any = false;
@@ -1337,6 +1390,7 @@ impl RoomActor {
                     spend_usd: own.cost,
                     spend_tokens: own.tokens(),
                     spend_unknown: own.unknown(),
+                    spend_limit: limit.to_string(),
                     ..Default::default()
                 });
             }
@@ -1355,6 +1409,7 @@ impl RoomActor {
                     spend_usd: own.cost,
                     spend_tokens: own.tokens(),
                     spend_unknown: own.unknown(),
+                    spend_limit: limit.to_string(),
                     ..Default::default()
                 });
             }
@@ -1368,6 +1423,7 @@ impl RoomActor {
                     spend_usd: own.cost,
                     spend_tokens: own.tokens(),
                     spend_unknown: own.unknown(),
+                    spend_limit: limit.to_string(),
                     ..Default::default()
                 });
             }
@@ -1440,6 +1496,7 @@ impl RoomActor {
                 last_tool: None,
                 code: false,
                 phase: if is_clerk { "clerk" } else if kind == LaneKind::Chat { "chat" } else { "work" }.to_string(),
+                budget_stop: false,
             },
         );
     }

@@ -13,6 +13,8 @@ use super::{collect_choices, ModelBook};
 use crate::model::app_config::AppConfig;
 use crate::model::settings::Settings;
 use crate::room::registry::{LaneKind, LaneModel, RegistryHandle};
+use crate::room::actor::BudgetApply;
+use crate::room::ultra::budget::{BudgetEdit, BudgetProposal};
 use crate::room::ultra::preset_store::{Change, Proposal, StoreError};
 use crate::room::ultra::PLAN_REFUSAL;
 use crate::room::wire::RoomServer;
@@ -27,8 +29,14 @@ pub(super) struct UltraBook {
     seq: AtomicU64,
 }
 
+/// What a proposal would write.
+enum Held {
+    Model(Proposal),
+    Budget(BudgetProposal),
+}
+
 struct Pending {
-    proposal: Proposal,
+    held: Held,
     made: Instant,
 }
 
@@ -113,8 +121,53 @@ impl ModelBook {
             let Some(oldest) = pending.iter().min_by_key(|(_, p)| p.made).map(|(k, _)| k.clone()) else { break };
             pending.remove(&oldest);
         }
-        pending.insert(id, Pending { proposal, made: Instant::now() });
+        pending.insert(id, Pending { held: Held::Model(proposal), made: Instant::now() });
         Ok(frame)
+    }
+
+    /// A dry run of the panel's edits: what is wrong with them, if anything. Writes nothing.
+    pub fn budget_draft(&self, edits: &[BudgetEdit]) -> RoomServer {
+        let Some(user) = self.registry.user_source().filter(|_| self.ultra.is_some()) else {
+            return RoomServer::DraftCheck { ok: false, errors: vec![crate::room::ultra::budget::FieldError { field: String::new(), text: "this room has no budget".into() }] };
+        };
+        let errors = user.store().draft_budget(self.registry.base(), edits);
+        RoomServer::DraftCheck { ok: errors.is_empty(), errors }
+    }
+
+    /// `s` in the `/budget` panel: ask what saving `edits` for every project would change. Nothing
+    /// is written; the one frame is a [`RoomServer::Proposal`] that only [`ModelBook::decide`]
+    /// with a yes can turn into a write.
+    pub fn propose_budget(&self, edits: Vec<BudgetEdit>) -> Result<RoomServer, String> {
+        let ultra = self.ultra.as_ref().ok_or("this room has no budget")?;
+        let user = self.registry.user_source().ok_or("this room has no global store")?;
+        let proposal = user.store().check_budget(self.registry.base(), &edits).map_err(|e: StoreError| e.to_string())?;
+        if proposal.diff.is_empty() {
+            return Err("Nothing to save: no cell changed.".into());
+        }
+        let id = format!("p{:x}-{:x}", ultra.seq.fetch_add(1, Ordering::Relaxed), nanos());
+        let frame = RoomServer::Proposal {
+            id: id.clone(),
+            what: "budget".into(),
+            title: "Save budget for every project?".into(),
+            body: format!("{}\nSaved to ~/.koma/ultra/budget.toml", proposal.diff.join("\n")),
+            draft: serde_json::json!({ "edits": edits }),
+            warnings: proposal.warnings.clone(),
+            base_revision: proposal.base_revision.clone(),
+        };
+        let mut pending = ultra.pending.lock().unwrap_or_else(|e| e.into_inner());
+        pending.retain(|_, p| p.made.elapsed() < PROPOSAL_TTL);
+        while pending.len() >= MAX_PENDING {
+            let Some(oldest) = pending.iter().min_by_key(|(_, p)| p.made).map(|(k, _)| k.clone()) else { break };
+            pending.remove(&oldest);
+        }
+        pending.insert(id, Pending { held: Held::Budget(proposal), made: Instant::now() });
+        Ok(frame)
+    }
+
+    /// `budget.toml` as it is now, for the room to take into force.
+    pub fn budget_apply(&self) -> Option<BudgetApply> {
+        let read = self.registry.user_source()?.store().read_budget().ok()?;
+        Some(BudgetApply { file: read.file, revision: read.revision })
     }
 
     /// The user's answer. The proposal is single-use: whatever the answer, a second `Decide` with
@@ -123,7 +176,7 @@ impl ModelBook {
     pub fn decide(&self, id: &str, yes: bool, base_revision: &str) -> Vec<RoomServer> {
         let Some(ultra) = &self.ultra else { return vec![notice("this room has no proposals")] };
         let taken = ultra.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
-        let Some(Pending { proposal, made }) = taken else {
+        let Some(Pending { held, made }) = taken else {
             return vec![closed(id, "expired"), notice("That proposal is no longer open. Ask again.")];
         };
         if !yes {
@@ -132,12 +185,20 @@ impl ModelBook {
         if made.elapsed() >= PROPOSAL_TTL {
             return vec![closed(id, "expired"), notice("That proposal expired. Ask again.")];
         }
-        if proposal.base_revision != base_revision {
+        let held_revision = match &held {
+            Held::Model(p) => &p.base_revision,
+            Held::Budget(p) => &p.base_revision,
+        };
+        if held_revision != base_revision {
             return vec![closed(id, "stale"), notice(StoreError::Conflict.to_string())];
         }
         let Some(user) = self.registry.user_source() else { return vec![closed(id, "failed")] };
         let route = user.route();
-        match user.store().commit(self.registry.base(), &proposal, base_revision, &|lm| route.check(lm)) {
+        let committed = match &held {
+            Held::Model(proposal) => user.store().commit(self.registry.base(), proposal, base_revision, &|lm| route.check(lm)),
+            Held::Budget(proposal) => user.store().commit_budget(self.registry.base(), proposal, base_revision),
+        };
+        match committed {
             Ok(_) => {
                 // This room picks its own save up now; the others do on their next tick.
                 self.registry.reload();

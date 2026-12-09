@@ -37,7 +37,7 @@ test("the casual vocabulary comes from the hello: computed head, roster people, 
   expect(vocab.roster.people.map((p) => p.label)).toEqual(["@chief", "@coder"])
   expect(vocab.placeholder).toContain("@coder")
   // Only what this terminal can run is offered, in manifest order, with /stop before /leave.
-  expect(vocab.roster.commands.map((c) => c.label)).toEqual(["/model", "/status", "/target", "/checklist", "/stop", "/leave"])
+  expect(vocab.roster.commands.map((c) => c.label)).toEqual(["/model", "/status", "/budget", "/target", "/checklist", "/stop", "/leave"])
   expect(vocab.ink.coder).toBe("success")
   expect(vocab.ink.chief).toBe("accent")
   expect(JSON.stringify(vocab)).not.toMatch(/secure|\/shelf|@red/)

@@ -330,3 +330,101 @@ async fn an_ultra_room_sets_a_found_session_overlay_aside_and_never_reads_it() {
     assert!(session.registry.current().avatar("coder").is_some());
     let _ = session.room.to_actor.send(ActorMsg::Shutdown);
 }
+
+// ---- /budget: the same No-default save, for budget.toml ----
+
+use crate::room::ultra::budget::{BudgetEdit, Field};
+
+fn budget_file(tmp: &Tmp) -> Option<String> {
+    std::fs::read_to_string(tmp.ultra().join("budget.toml")).ok()
+}
+
+fn propose(book: &ModelBook, edits: Vec<BudgetEdit>) -> (String, String, String) {
+    let RoomServer::Proposal { id, what, title, body, base_revision, .. } = book.propose_budget(edits).expect("proposal") else { unreachable!() };
+    assert_eq!((what.as_str(), title.as_str()), ("budget", "Save budget for every project?"));
+    (id, base_revision, body)
+}
+
+fn hard_all(v: f64) -> BudgetEdit {
+    BudgetEdit::All { field: Field::Hard, value: Some(v) }
+}
+
+#[test]
+fn a_budget_proposal_writes_nothing_and_no_expiry_and_a_replay_leave_the_file_alone() {
+    let tmp = Tmp::new("budget-book");
+    let book = book(&tmp, "security");
+    let (id, rev, body) = propose(&book, vec![hard_all(40.0), BudgetEdit::Live { value: Some(12) }]);
+    assert_eq!(body, "All of /ultra: hard limit $40.00 per goal (was: no limit)\nSecurity live lanes: 12 (was: default 16)\nSaved to ~/.koma/ultra/budget.toml");
+    assert!(budget_file(&tmp).is_none(), "a proposal writes nothing");
+
+    // No discards.
+    assert_eq!(book.decide(&id, false, &rev), vec![RoomServer::ProposalClosed { id: id.clone(), outcome: "discarded".into() }]);
+    assert!(budget_file(&tmp).is_none());
+    assert_eq!(outcome(&book.decide(&id, true, &rev)), "expired", "a spent token cannot save");
+    assert!(budget_file(&tmp).is_none());
+
+    // Expiry: a late Yes writes nothing.
+    let (id, rev, _) = propose(&book, vec![hard_all(40.0)]);
+    book.age_proposals(PROPOSAL_TTL + Duration::from_secs(1));
+    assert_eq!(outcome(&book.decide(&id, true, &rev)), "expired");
+    assert!(budget_file(&tmp).is_none(), "an expired proposal never writes");
+
+    // Yes saves, then No on a second proposal leaves those bytes identical.
+    let (id, rev, _) = propose(&book, vec![hard_all(40.0)]);
+    assert_eq!(outcome(&book.decide(&id, true, &rev)), "saved");
+    let saved = budget_file(&tmp).expect("saved");
+    assert!(saved.contains("hard_usd = 40.0"), "{saved}");
+    let (id, rev, _) = propose(&book, vec![hard_all(99.0)]);
+    book.decide(&id, false, &rev);
+    assert_eq!(budget_file(&tmp).unwrap(), saved);
+    let applied = book.budget_apply().expect("applied");
+    assert_eq!(applied.file.all.hard, Some(40.0));
+    assert!(!applied.revision.is_empty());
+}
+
+#[test]
+fn a_budget_save_in_another_window_is_a_conflict_and_a_wrong_revision_is_stale() {
+    let tmp = Tmp::new("budget-conflict");
+    let (a, b) = (book(&tmp, "security"), book(&tmp, "casual"));
+    let (id, rev, _) = propose(&a, vec![hard_all(40.0)]);
+    let (other, other_rev, _) = propose(&b, vec![BudgetEdit::All { field: Field::Soft, value: Some(5.0) }]);
+    assert_eq!(outcome(&b.decide(&other, true, &other_rev)), "saved");
+    let theirs = budget_file(&tmp).unwrap();
+    let frames = a.decide(&id, true, &rev);
+    assert_eq!(outcome(&frames), "conflict");
+    assert_eq!(budget_file(&tmp).unwrap(), theirs, "the other save is untouched");
+
+    let (id, _, _) = propose(&a, vec![hard_all(41.0)]);
+    assert_eq!(outcome(&a.decide(&id, true, "0000")), "stale");
+    assert_eq!(budget_file(&tmp).unwrap(), theirs);
+}
+
+#[test]
+fn a_draft_names_every_wrong_cell_and_a_proposal_of_a_wrong_edit_is_refused() {
+    let tmp = Tmp::new("budget-draft");
+    let book = book(&tmp, "security");
+    let RoomServer::DraftCheck { ok, errors } = book.budget_draft(&[hard_all(40.0)]) else { unreachable!() };
+    assert!(ok && errors.is_empty());
+    let RoomServer::DraftCheck { ok, errors } = book.budget_draft(&[
+        BudgetEdit::Lane { avatar: "chief".into(), field: Field::Hard, value: Some(1.0) },
+        BudgetEdit::Live { value: Some(17) },
+        BudgetEdit::All { field: Field::Soft, value: Some(9.0) },
+        hard_all(1.0),
+    ]) else { unreachable!() };
+    assert!(!ok);
+    let texts: Vec<&str> = errors.iter().map(|e| e.text.as_str()).collect();
+    assert!(texts.contains(&"The chief can't have a hard limit; it is how you recover. Use soft."), "{texts:?}");
+    assert!(texts.iter().any(|t| t.starts_with("16 is the most lanes")), "17 live lanes is rejected: {texts:?}");
+    assert!(texts.iter().any(|t| t.contains("can't be above")), "{texts:?}");
+    // A refused proposal is a one-line notice and writes nothing.
+    assert!(book.propose_budget(vec![BudgetEdit::Live { value: Some(17) }]).is_err());
+    assert_eq!(book.propose_budget(vec![]).err().as_deref(), Some("Nothing to save: no cell changed."));
+    assert!(!tmp.ultra().exists() || budget_file(&tmp).is_none());
+}
+
+#[test]
+fn a_secure_room_has_no_budget() {
+    let book = ModelBook::new(&config(), &Settings::default(), Arc::new(RegistryHandle::embedded().expect("registry")), std::path::PathBuf::new());
+    assert!(book.propose_budget(vec![hard_all(1.0)]).is_err());
+    assert!(matches!(book.budget_draft(&[hard_all(1.0)]), RoomServer::DraftCheck { ok: false, .. }));
+}

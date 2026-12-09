@@ -1990,3 +1990,13 @@ ipc/proto/snapshot/session.rs (working, approval, messages, streaming, pending).
 These public DTOs deliberately do not serialize those private structs directly.
 Fixtures are representative wire lines, not executable scripts; JSON Schema
 alone cannot express byte budgets, method/result correlation or lifecycle rules.
+
+## Unreleased: room budget (/ultra, KOMA_ULTRA_DEV only)
+
+Not part of any released contract version. Room-side frames only; the SDK host methods and the Python/TS clients are not implemented yet.
+
+- `room.budget.get` -> the budget view: all-of limits, per-lane limits and spend (windowed like `hello.lineup`, with `lanes_total`), concurrency, `goal_extra`, `revision`, and the banner when a limit is reached.
+- `room.budget.propose { edits }` -> a proposal (`what: "budget"`). `edits` is a list of `{kind: "all"|"lane"|"live"|"parallel", field?, avatar?, value}`; a `null` value clears. Nothing is written until the proposal is decided Yes. No, Esc and expiry leave `budget.toml` unchanged.
+- `room.budget.goal { delta }` -> a proposal (`what: "goal_budget"`) to raise this goal's limits by `delta` USD; refused when the goal has no limit.
+
+Hard limits never apply to the chief, and chief chat is never blocked.

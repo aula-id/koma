@@ -29,6 +29,7 @@
 
 pub mod apply;
 pub mod entry;
+pub mod budget;
 pub mod layer;
 pub mod legacy;
 pub mod migrate;
@@ -48,6 +49,8 @@ use crate::room::work::model::{Assignment, Work};
 
 #[cfg(test)]
 pub(crate) mod fixtures;
+#[cfg(test)]
+mod budget_tests;
 #[cfg(test)]
 mod preset_tests;
 

@@ -31,6 +31,8 @@ const LOCK_POLL: Duration = Duration::from_millis(20);
 pub enum Part {
     Models,
     Minions,
+    /// `<data>/ultra/budget.toml`, shared by every preset (see [`super::budget`]).
+    Budget,
 }
 
 impl Part {
@@ -38,6 +40,7 @@ impl Part {
         match self {
             Part::Models => "models.toml",
             Part::Minions => "minions.toml",
+            Part::Budget => "budget.toml",
         }
     }
 
@@ -45,6 +48,7 @@ impl Part {
         match self {
             Part::Models => StoreFile::Models,
             Part::Minions => StoreFile::Minions,
+            Part::Budget => StoreFile::Budget,
         }
     }
 }
@@ -179,7 +183,24 @@ impl PresetStore {
     }
 
     pub fn path(&self, file: Part) -> PathBuf {
-        self.dir().join(file.name())
+        match file {
+            Part::Budget => self.ultra_dir.join(file.name()),
+            _ => self.dir().join(file.name()),
+        }
+    }
+
+    /// `<data>/ultra`.
+    pub fn ultra_root(&self) -> &Path {
+        &self.ultra_dir
+    }
+
+    pub fn lock_wait(&self) -> Duration {
+        self.lock_wait
+    }
+
+    /// `(mtime, len, inode)` of `budget.toml`: what the 1 s poll compares for a budget change.
+    pub fn budget_stamp(&self) -> Option<FileStamp> {
+        file_stamp(&self.path(Part::Budget))
     }
 
     pub fn lock_path(&self) -> PathBuf {
@@ -486,11 +507,11 @@ pub fn take_lock(path: &Path, wait: Duration) -> Result<StoreLock, StoreError> {
 static NONCE: AtomicU64 = AtomicU64::new(0);
 
 /// Temp files a crashed writer left: removed by the next lock holder.
-fn sweep_tmp(dir: &Path) {
+pub(super) fn sweep_tmp(dir: &Path) {
     let Ok(read) = std::fs::read_dir(dir) else { return };
     for entry in read.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if (name.starts_with("models.toml.tmp-") || name.starts_with("minions.toml.tmp-")) && entry.file_type().is_ok_and(|t| t.is_file()) {
+        if (name.starts_with("models.toml.tmp-") || name.starts_with("minions.toml.tmp-") || name.starts_with("budget.toml.tmp-")) && entry.file_type().is_ok_and(|t| t.is_file()) {
             let _ = std::fs::remove_file(entry.path());
         }
     }

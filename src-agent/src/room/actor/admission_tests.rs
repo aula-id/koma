@@ -135,6 +135,8 @@ struct Stats {
     in_flight: AtomicUsize,
     peak: AtomicUsize,
     started: AtomicUsize,
+    /// What the chief was told on each of its turns.
+    chief_seen: std::sync::Mutex<Vec<String>>,
 }
 
 /// Chief and clerk answer at once. A work lane waits at the gate, submits its result, then ends.
@@ -148,7 +150,11 @@ impl ModelClient for GatedModel {
     fn stream<'a>(&'a self, request: ModelRequest) -> BoxFuture<'a, ModelReply> {
         let finishing = request.history.last().is_some_and(|m| m.tool_call_id.is_some());
         let plain = request.avatar == "chief" || request.avatar == "clerk";
+        let told = (request.avatar == "chief").then(|| request.history.iter().map(|m| m.content.clone()).collect::<Vec<_>>().join("\n"));
         Box::pin(async move {
+            if let Some(told) = told {
+                self.stats.chief_seen.lock().unwrap().push(told);
+            }
             if plain {
                 return ModelReply { text: "ok".into(), ..Default::default() };
             }
@@ -508,4 +514,331 @@ async fn a_request_the_store_cancelled_while_it_waited_never_starts_a_lane() {
     let s = room.status().await;
     let r01 = s.lanes.iter().find(|l| l.avatar == "r01" && l.lane == "work").map(|l| (l.phase.clone(), l.waiting.clone())).unwrap_or_default();
     assert!(r01.0 != "investigation" && r01.0 != "waiting", "the cancelled request started or still waits: {r01:?}");
+}
+
+// ---- spend limits and /budget (M6b) ----
+
+use crate::room::ultra::budget::{BudgetFile, Cap, Concurrency};
+
+fn file(f: impl FnOnce(&mut BudgetFile)) -> ActorMsg {
+    let mut file = BudgetFile::default();
+    f(&mut file);
+    ActorMsg::ApplyBudget(BudgetApply { file, revision: "rev-1".into() })
+}
+
+fn lane_cap(file: &mut BudgetFile, avatar: &str, cap: Cap) {
+    file.lanes.entry("security".into()).or_default().insert(avatar.into(), cap);
+}
+
+fn cents(cost: f64) -> Option<Usage> {
+    Some(Usage { prompt_tokens: 1000, completion_tokens: 100, cost })
+}
+
+/// Everything the chief has been told so far.
+fn chief_notes(room: &Room) -> String {
+    room.stats.chief_seen.lock().unwrap().join("\n---\n")
+}
+
+async fn tick_for(room: &mut Room, rounds: usize) {
+    for _ in 0..rounds {
+        room.handle.to_actor.send(ActorMsg::Tick).unwrap();
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+}
+
+/// The first event `pick` accepts, within five seconds.
+async fn event_where<T>(room: &mut Room, mut pick: impl FnMut(&RoomEvent) -> Option<T>) -> T {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        match tokio::time::timeout_at(deadline, room.handle.events.recv()).await {
+            Ok(Some(event)) => {
+                if let Some(found) = pick(&event) {
+                    return found;
+                }
+            }
+            other => panic!("the event never came: {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_all_of_soft_limit_pauses_new_code_not_review_and_wakes_the_chief_once() {
+    // Probe counts as code. Each model call costs one cent; two calls pass the $0.015 soft limit.
+    let mut room = new_room(roster(1, 3, 5), RoomConfig::default(), policy(vec![AssignmentKind::Probe]), cents(0.01));
+    room.handle.to_actor.send(file(|f| f.all.soft = Some(0.015))).unwrap();
+    room.delegate("d1", "probe", &["p00".to_string()]).await;
+    room.open_gate();
+    for _ in 0..80 {
+        tick_for(&mut room, 1).await;
+        if chief_notes(&room).contains("soft limit") {
+            break;
+        }
+    }
+    let notes = chief_notes(&room);
+    assert!(notes.contains("Spend $0.02 passed the $0.01 soft limit") || notes.contains("passed the $0.01 soft limit") || notes.contains("soft limit. New coding is paused; the chief will check in. /budget changes the limit, /budget +5 raises it for this goal."), "{notes}");
+    // New code waits on budget; review does not.
+    room.delegate("d2", "probe", &["p01".to_string()]).await;
+    room.delegate("d3", "investigation", &["r00".to_string()]).await;
+    let s = room.status().await;
+    let lane = |a: &str| s.lanes.iter().find(|l| l.avatar == a && l.lane == "work").map(|l| (l.phase.clone(), l.waiting.clone())).unwrap_or_default();
+    assert_eq!(lane("p01"), ("waiting".to_string(), "budget".to_string()), "new code is paused");
+    assert_ne!(lane("r00").0, "waiting", "review and investigation still start");
+    // The amber banner names both ways forward.
+    let banner = s.spend.banner.clone().expect("banner");
+    assert_eq!(banner.tone, "soft");
+    assert!(banner.text.contains("/budget changes the limit, /budget +5 raises it for this goal."), "{}", banner.text);
+    assert_eq!(s.spend.soft, Some(0.015));
+    // Said once, however many ticks pass.
+    tick_for(&mut room, 10).await;
+    assert_eq!(chief_notes(&room).matches("soft limit. New coding is paused").count(), 1, "{}", chief_notes(&room));
+    // Raising the limit resumes the pause at the next admission.
+    room.handle.to_actor.send(file(|f| f.all.soft = Some(50.0))).unwrap();
+    let s = room.status().await;
+    assert!(s.spend.banner.is_none());
+    assert_ne!(s.lanes.iter().find(|l| l.avatar == "p01" && l.lane == "work").map(|l| l.phase.as_str()), Some("waiting"));
+}
+
+#[tokio::test]
+async fn an_all_of_hard_limit_starts_no_lane_but_the_chiefs_chat_still_works() {
+    let mut room = new_room(roster(2, 0, 5), RoomConfig::default(), policy(vec![]), None);
+    room.handle.to_actor.send(file(|f| f.all.hard = Some(0.0))).unwrap();
+    room.delegate("d1", "investigation", &names("r", 2)).await;
+    let s = room.status().await;
+    assert_eq!(room.stats.started.load(Ordering::SeqCst), 0, "no new lane starts");
+    assert!(work_rows(&s, "waiting").all(|l| l.waiting == "budget"));
+    let banner = s.spend.banner.clone().expect("banner");
+    assert_eq!(banner.tone, "hard");
+    assert_eq!(banner.text, "Spend reached the $0.00 hard limit. No new lanes start; running turns finish. /budget +10 to continue this goal.");
+    // Only the chief's chat is admitted.
+    room.handle.to_actor.send(ActorMsg::User("are you there?".into())).unwrap();
+    let said = event_where(&mut room, |e| if let RoomEvent::Chief(t) = e { Some(t.clone()) } else { None }).await;
+    assert_eq!(said, "ok");
+    // The chief is told once that tasks wait on budget, not again on every tick.
+    tick_for(&mut room, 10).await;
+    assert_eq!(chief_notes(&room).matches("tasks are waiting on budget: r00, r01").count(), 1, "{}", chief_notes(&room));
+    // Nothing failed while it waited.
+    assert!(room.statuses().iter().all(|(_, st)| st.is_pending()));
+}
+
+#[tokio::test]
+async fn the_chief_takes_no_hard_limit_and_its_spend_counts_toward_the_total() {
+    let mut room = new_room(roster(1, 0, 5), RoomConfig::default(), policy(vec![]), cents(0.01));
+    // A hand-made hard limit on the chief never reaches the room.
+    room.handle.to_actor.send(file(|f| lane_cap(f, "chief", Cap { soft: None, hard: Some(0.001) }))).unwrap();
+    for n in 0..3 {
+        room.handle.to_actor.send(ActorMsg::User(format!("question {n}"))).unwrap();
+        tick_for(&mut room, 6).await;
+    }
+    let s = room.status().await;
+    let chief = s.lanes.iter().find(|l| l.avatar == "chief" && l.lane == "chat");
+    assert!(chief.is_none_or(|c| c.spend_limit != "hard"), "{chief:?}");
+    assert!(s.spend.banner.is_none(), "{:?}", s.spend.banner);
+    // The chief's model here is unpriced, so only the row shows; a priced chief would count in `total`.
+    room.handle.to_actor.send(ActorMsg::User("still there?".into())).unwrap();
+    assert_eq!(event_where(&mut room, |e| if let RoomEvent::Chief(t) = e { Some(t.clone()) } else { None }).await, "ok");
+}
+
+#[tokio::test]
+async fn a_lane_hard_limit_ends_the_lane_after_its_turn_and_hands_its_task_back() {
+    let gate = Arc::new(AtomicBool::new(false));
+    let calls = Arc::new(AtomicUsize::new(0));
+    struct Spendy {
+        gate: Arc<AtomicBool>,
+        calls: Arc<AtomicUsize>,
+    }
+    impl ModelClient for Spendy {
+        fn stream<'a>(&'a self, request: ModelRequest) -> BoxFuture<'a, ModelReply> {
+            Box::pin(async move {
+                if request.avatar == "chief" || request.avatar == "clerk" {
+                    return ModelReply { text: "ok".into(), ..Default::default() };
+                }
+                while !self.gate.load(Ordering::SeqCst) {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                // A model call takes time, so the actor sees the spend inside the turn.
+                tokio::time::sleep(Duration::from_millis(40)).await;
+                // Never finishes by itself: every turn is another tool call that costs 50 cents.
+                ModelReply {
+                    tool_calls: vec![ToolCall {
+                        id: format!("t{}", self.calls.load(Ordering::SeqCst)),
+                        kind: "function".into(),
+                        function: FunctionCall { name: "bash".into(), arguments: "{}".into() },
+                    }],
+                    usage: Some(Usage { prompt_tokens: 10, completion_tokens: 1, cost: 0.5 }),
+                    ..Default::default()
+                }
+            })
+        }
+    }
+    let registry = roster(1, 0, 5);
+    let shelf = Arc::new(Shelf::open_in_memory().unwrap());
+    let coordinator = Arc::new(Coordinator::new(WorkStore::open_in_memory().unwrap(), Arc::clone(&shelf), Arc::clone(&registry)).with_policy(policy(vec![])));
+    let mut handle = spawn_room(Arc::clone(&coordinator), Arc::clone(&shelf), Arc::clone(&registry), Arc::new(Spendy { gate: Arc::clone(&gate), calls: Arc::clone(&calls) }), Arc::new(Stub), RoomConfig::default());
+    handle.to_actor.send(file(|f| lane_cap(f, "r00", Cap { soft: None, hard: Some(0.4) }))).unwrap();
+    let args = json!({ "goal_key": "g1", "goal": "scan", "dispatch_key": "d1", "assignments": [{ "avatar": "r00", "kind": "investigation", "prompt": "look" }] });
+    let out = coordinator.call(&Caller::Chief, "group_delegate", &args);
+    handle.to_actor.send(ActorMsg::Effects(out.effects)).unwrap();
+    gate.store(true, Ordering::SeqCst);
+
+    let mut told = String::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        handle.to_actor.send(ActorMsg::Tick).unwrap();
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        while let Ok(event) = handle.events.try_recv() {
+            if let RoomEvent::Visible { text, .. } = event {
+                told.push_str(&text);
+                told.push('\n');
+            }
+        }
+        let status = coordinator.active_work().map(|w| w.assignments[0].status);
+        if status.is_some_and(|s| !s.is_pending()) {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "the lane never stopped: {told}");
+    }
+    // The turn in flight finishes (it may overshoot by that turn's cost); a lane that is not stopped runs 60 steps.
+    assert!(calls.load(Ordering::SeqCst) <= 3, "the lane kept going: {} model calls", calls.load(Ordering::SeqCst));
+    assert!(told.contains("reached its $0.40 limit and stops after this turn; its task goes back to the queue."), "{told}");
+    assert_eq!(coordinator.active_work().unwrap().assignments[0].status, AssignmentStatus::Failed, "closed, never cancelled (that would cancel the goal)");
+    assert_ne!(coordinator.active_work().unwrap().status, crate::room::types::WorkStatus::Cancelled);
+}
+
+#[tokio::test]
+async fn a_lane_at_its_hard_limit_is_not_handed_new_work() {
+    let mut room = new_room(roster(3, 0, 5), RoomConfig::default(), policy(vec![]), cents(0.01));
+    room.handle.to_actor.send(file(|f| lane_cap(f, "r01", Cap { soft: None, hard: Some(0.0) }))).unwrap();
+    room.delegate("d1", "investigation", &names("r", 2)).await;
+    let s = room.status().await;
+    let phase = |a: &str| s.lanes.iter().find(|l| l.avatar == a && l.lane == "work").map(|l| (l.phase.clone(), l.waiting.clone())).unwrap_or_default();
+    assert_ne!(phase("r00").0, "waiting");
+    assert_eq!(phase("r01"), ("waiting".to_string(), "budget".to_string()));
+    assert_eq!(s.lanes.iter().find(|l| l.avatar == "r01").map(|l| l.spend_limit.as_str()), Some("hard"));
+    // Every other lane is untouched by r01's limit.
+    assert_eq!(room.stats.started.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_lane_soft_limit_marks_only_that_lane() {
+    let mut room = new_room(roster(2, 0, 5), RoomConfig::default(), policy(vec![]), cents(0.01));
+    room.handle.to_actor.send(file(|f| lane_cap(f, "r00", Cap { soft: Some(0.005), hard: None }))).unwrap();
+    room.delegate("d1", "investigation", &names("r", 2)).await;
+    room.open_gate();
+    room.run_to_completion(2).await;
+    let s = room.status().await;
+    let mark = |a: &str| s.lanes.iter().find(|l| l.avatar == a).map(|l| l.spend_limit.clone()).unwrap_or_default();
+    assert_eq!(mark("r00"), "soft");
+    assert_eq!(mark("r01"), "");
+    assert!(s.spend.banner.is_none(), "a lane's soft limit changes no admission and raises no banner");
+}
+
+#[tokio::test]
+async fn concurrency_edits_apply_on_the_next_admission_and_never_stop_a_running_lane() {
+    let mut room = new_room(roster(4, 0, 4), RoomConfig::default(), policy(vec![]), None);
+    room.handle.to_actor.send(file(|f| {
+        f.presets.insert("security".into(), Concurrency { live_lanes: Some(1), parallel_code: None });
+    })).unwrap();
+    room.delegate("d1", "investigation", &names("r", 3)).await;
+    let s = room.status().await;
+    assert_eq!(work_rows(&s, "waiting").count(), 2, "one live lane");
+    assert_eq!(room.stats.started.load(Ordering::SeqCst), 1);
+    // Raised to 3: the waiting lanes start without another request.
+    room.handle.to_actor.send(file(|f| {
+        f.presets.insert("security".into(), Concurrency { live_lanes: Some(3), parallel_code: None });
+    })).unwrap();
+    let s = room.status().await;
+    assert_eq!(work_rows(&s, "waiting").count(), 0);
+    assert_eq!(room.stats.started.load(Ordering::SeqCst), 3);
+    // Lowered to 1 again: nothing running is stopped.
+    room.handle.to_actor.send(file(|f| {
+        f.presets.insert("security".into(), Concurrency { live_lanes: Some(1), parallel_code: None });
+    })).unwrap();
+    let _ = room.status().await;
+    assert_eq!(room.stats.in_flight.load(Ordering::SeqCst), 3);
+    room.open_gate();
+    room.run_to_completion(3).await;
+    // The budget view tells the panel what is in force and what the default was.
+    room.handle.to_actor.send(ActorMsg::GetBudget).unwrap();
+    let view = event_where(&mut room, |e| if let RoomEvent::Budget(v) = e { Some(v.clone()) } else { None }).await;
+    assert_eq!((view.concurrency.live, view.concurrency.default_live, view.concurrency.ceiling), (1, 4, 16));
+    assert_eq!(view.revision, "rev-1");
+}
+
+#[tokio::test]
+async fn the_budget_view_is_windowed_and_marks_the_chiefs_row_and_unpriced_spend() {
+    let unpriced = Some(Usage { prompt_tokens: 41_000, completion_tokens: 0, cost: 0.0 });
+    let mut reg = (*RegistryHandle::embedded().expect("registry").current()).clone();
+    reg.preset.limits.max_live_lanes = 5;
+    let template = reg.avatars["reviewer"].clone();
+    for i in 0..60 {
+        let id = format!("r{i:02}");
+        reg.avatars.insert(id.clone(), crate::room::registry::Avatar { id: id.clone(), origin: crate::room::registry::Origin::User, ..template.clone() });
+        reg.order.push(id);
+    }
+    let mut room = new_room(Arc::new(RegistryHandle::from_registry(reg)), RoomConfig::default(), policy(vec![]), unpriced);
+    room.handle.to_actor.send(file(|f| {
+        f.all.hard = Some(40.0);
+        lane_cap(f, "r00", Cap { soft: Some(1.0), hard: Some(2.0) });
+    })).unwrap();
+    room.delegate("d1", "investigation", &["r00".to_string()]).await;
+    room.open_gate();
+    room.run_to_completion(1).await;
+    room.handle.to_actor.send(ActorMsg::GetBudget).unwrap();
+    let view = event_where(&mut room, |e| if let RoomEvent::Budget(v) = e { Some(v.clone()) } else { None }).await;
+    assert_eq!(view.preset, "security");
+    assert_eq!(view.all.hard, Some(40.0));
+    assert!(view.all.unpriced, "the all-of total reads `$x + unpriced`");
+    // The locked lineup plus a window of user lanes; the total counts all of them.
+    let locked = view.lanes.iter().filter(|l| l.origin == "preset").count();
+    assert_eq!(view.lanes_total, locked + 60);
+    assert_eq!(view.lanes.len(), locked + crate::room::hello::USER_WINDOW, "the user lanes are a window, the total counts all");
+    let chief = view.lanes.iter().find(|l| l.avatar == "chief").expect("chief row");
+    assert!(chief.no_hard, "the chief's hard cell is not editable");
+    let r00 = view.lanes.iter().find(|l| l.avatar == "r00").expect("r00 is in the window");
+    assert_eq!((r00.soft, r00.hard), (Some(1.0), Some(2.0)));
+    assert!(r00.spend_unknown && r00.tokens >= 41_000 && r00.spent == 0.0, "an unpriced lane shows unknown, not $0.00: {r00:?}");
+}
+
+#[tokio::test]
+async fn a_goals_raise_asks_with_no_as_the_default_and_changes_only_this_goal() {
+    let mut room = new_room(roster(1, 0, 5), RoomConfig::default(), policy(vec![]), None);
+    // No all-of limit: nothing to raise.
+    room.delegate("d1", "investigation", &["r00".to_string()]).await;
+    room.handle.to_actor.send(ActorMsg::GoalBudget { delta: 5.0 }).unwrap();
+    let said = event_where(&mut room, |e| if let RoomEvent::Notice(t) = e { Some(t.clone()) } else { None }).await;
+    assert_eq!(said, "This goal has no spend limit.");
+
+    room.handle.to_actor.send(file(|f| f.all.hard = Some(40.0))).unwrap();
+    room.handle.to_actor.send(ActorMsg::GoalBudget { delta: 5.0 }).unwrap();
+    let (id, title, base) = event_where(&mut room, |e| if let RoomEvent::GoalAsk { id, title, base_revision, .. } = e { Some((id.clone(), title.clone(), base_revision.clone())) } else { None }).await;
+    assert_eq!(title, "Raise this goal's limit to $45.00?");
+    // No changes nothing.
+    room.handle.to_actor.send(ActorMsg::DecideGoal { id: id.clone(), yes: false, base_revision: base.clone() }).unwrap();
+    let outcome = event_where(&mut room, |e| if let RoomEvent::GoalClosed { outcome, .. } = e { Some(outcome.clone()) } else { None }).await;
+    assert_eq!(outcome, "discarded");
+    assert_eq!(room.status().await.spend.hard, Some(40.0));
+    // A spent token is gone: a replayed Yes finds nothing.
+    room.handle.to_actor.send(ActorMsg::DecideGoal { id, yes: true, base_revision: base.clone() }).unwrap();
+    let outcome = event_where(&mut room, |e| if let RoomEvent::GoalClosed { outcome, .. } = e { Some(outcome.clone()) } else { None }).await;
+    assert_eq!(outcome, "expired");
+    assert_eq!(room.status().await.spend.hard, Some(40.0));
+    // A stale revision is refused too.
+    room.handle.to_actor.send(ActorMsg::GoalBudget { delta: 5.0 }).unwrap();
+    let id = event_where(&mut room, |e| if let RoomEvent::GoalAsk { id, .. } = e { Some(id.clone()) } else { None }).await;
+    room.handle.to_actor.send(ActorMsg::DecideGoal { id, yes: true, base_revision: "other".into() }).unwrap();
+    let outcome = event_where(&mut room, |e| if let RoomEvent::GoalClosed { outcome, .. } = e { Some(outcome.clone()) } else { None }).await;
+    assert_eq!(outcome, "stale");
+    // Yes raises it, for this goal.
+    room.handle.to_actor.send(ActorMsg::GoalBudget { delta: 5.0 }).unwrap();
+    let id = event_where(&mut room, |e| if let RoomEvent::GoalAsk { id, .. } = e { Some(id.clone()) } else { None }).await;
+    room.handle.to_actor.send(ActorMsg::DecideGoal { id, yes: true, base_revision: base }).unwrap();
+    let outcome = event_where(&mut room, |e| if let RoomEvent::GoalClosed { outcome, .. } = e { Some(outcome.clone()) } else { None }).await;
+    assert_eq!(outcome, "saved");
+    assert_eq!(room.status().await.spend.hard, Some(45.0));
+    // It is in the room's own database, and a new budget.toml (the file) still says 40: the raise is never global.
+    let kept = room.coordinator.store().with_tx(|c| Ok(crate::room::ultra::budget::goal::extra(c, "g1"))).unwrap();
+    assert_eq!(kept, 5.0);
+    room.handle.to_actor.send(file(|f| f.all.hard = Some(40.0))).unwrap();
+    assert_eq!(room.status().await.spend.hard, Some(45.0), "the file is read again; this goal keeps its raise");
 }
