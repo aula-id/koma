@@ -6,7 +6,9 @@ import { boardFit, dayStamp, headerSegments, hourStamp, moneyColumn, packSegment
 import { UsageContext, UsageReader, type UsageLane, type UsageResponse } from "../usage-reader.ts"
 import { themeFor } from "../theme.ts"
 
-const now = Math.floor(Date.now() / 1000), offset = 0
+// Fixed fixture clock (Mon 2026-12-07 12:00 UTC): the year grid's selected weekday row, and so whether
+// a scroll is needed to reveal it, depends on the weekday of "now"; real time made these tests date-dependent.
+const now = Date.UTC(2026, 11, 7, 12) / 1000, offset = 0
 const midnight = Math.floor(now / 86400) * 86400
 const models = [{ model_id: "alpha", total_cost: 1.5, call_count: 3, tokens_in: 100, tokens_cached: 10, tokens_out: 20 }]
 const totals = { cost: 1.5, calls: 3, tokens_in: 100, tokens_cached: 10, tokens_out: 20 }

@@ -333,9 +333,7 @@ impl BuiltinHost for CtxBuiltins {
                     return "error: no writable workspace root; cannot run bash".into();
                 }
                 // `bash` refuses git, and the secure room has no git tool: a background job must refuse it too.
-                static GIT_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-                let git = GIT_RE.get_or_init(|| crate::re_util::static_re(r"(?:^|[\s;&|(])git\b"));
-                if git.is_match(command) {
+                if crate::tool::shell::invokes_git(command) {
                     return NO_GIT.into();
                 }
                 return self.state.start(&lane, command, ctx.workspace.clone());
@@ -345,12 +343,13 @@ impl BuiltinHost for CtxBuiltins {
             "cd" => return self.state.apply_cd(&lane, execute_tool(&ctx, call)),
             _ => {}
         }
-        let result = execute_tool(&ctx, call);
-        // The coding agent points a refused git command at its git tool, which the room does not have.
-        if result.contains("git_operator") {
+        // The shell tool would refuse git by pointing at its git tool, which the room
+        // does not have. Refuse here with the room's own text, from the same detector,
+        // so ordinary output that merely mentions the tool is never rewritten.
+        if name == "bash" && args.get("command").and_then(serde_json::Value::as_str).is_some_and(crate::tool::shell::invokes_git) {
             return NO_GIT.into();
         }
-        result
+        execute_tool(&ctx, call)
     }
 
     fn bind_registry(&self, registry: Arc<crate::room::registry::RegistryHandle>) {

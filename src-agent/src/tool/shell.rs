@@ -555,6 +555,106 @@ fn gc_log_dir(log_dir: &Path) {
     }
 }
 
+/// True when a shell command line runs git: the bare word `git` after a
+/// separator or whitespace (as before), or a command whose program, after
+/// any `VAR=value` assignments and wrapper words (`env`, `sudo`, `xargs`, ...),
+/// has the basename `git` or `git.exe`: quoted, behind a backslash or
+/// path-qualified (`/usr/bin/git`, `"C:\\Program Files\\Git\\bin\\git.exe"`).
+/// An argument that merely ends in `/git` (`ls src/room/git`) is not a git run.
+/// Shared by the `bash` tool and the secure room's background jobs.
+pub fn invokes_git(command: &str) -> bool {
+    static GIT_RE: OnceLock<Regex> = OnceLock::new();
+    let bare = GIT_RE.get_or_init(|| crate::re_util::static_re(r"(?:^|[\s;&|(`])git\b"));
+    let command = command.trim();
+    if bare.is_match(command) {
+        return true;
+    }
+    command_segments(command).iter().any(|segment| segment_runs_git(segment))
+}
+
+/// Split a command line into the pieces that each start a program: at `;`, `&`,
+/// `|`, `(`, `)`, backticks, `$(` and newlines, outside quotes.
+fn command_segments(command: &str) -> Vec<String> {
+    let mut segments = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    for c in command.chars() {
+        match quote {
+            Some(q) if c == q => {
+                quote = None;
+                current.push(c);
+            }
+            Some(_) => current.push(c),
+            None if c == '\'' || c == '"' => {
+                quote = Some(c);
+                current.push(c);
+            }
+            None if matches!(c, ';' | '&' | '|' | '(' | ')' | '`' | '\n') => {
+                segments.push(std::mem::take(&mut current));
+            }
+            None if c == '$' => {}
+            None => current.push(c),
+        }
+    }
+    segments.push(current);
+    segments
+}
+
+/// Whether the program one segment runs is git, skipping assignments, wrapper
+/// words and their dash flags.
+fn segment_runs_git(segment: &str) -> bool {
+    const WRAPPERS: &[&str] = &["env", "command", "exec", "xargs", "nice", "time", "sudo", "nohup", "builtin"];
+    for word in shell_words(segment) {
+        if word.starts_with('-') {
+            continue;
+        }
+        let assignment = word.split_once('=').is_some_and(|(name, _)| {
+            !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        });
+        if assignment {
+            continue;
+        }
+        if WRAPPERS.contains(&word.as_str()) {
+            continue;
+        }
+        let base = word.rsplit(['/', '\\']).next().unwrap_or("");
+        return base == "git" || base.eq_ignore_ascii_case("git.exe");
+    }
+    false
+}
+
+/// Words of one segment with quotes removed; a quoted span keeps its spaces.
+fn shell_words(segment: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut quote: Option<char> = None;
+    let mut started = false;
+    for c in segment.chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => word.push(c),
+            None if c == '\'' || c == '"' => {
+                quote = Some(c);
+                started = true;
+            }
+            None if c.is_whitespace() => {
+                if started {
+                    words.push(std::mem::take(&mut word));
+                    started = false;
+                }
+            }
+            None => {
+                word.push(c);
+                started = true;
+            }
+        }
+    }
+    if started {
+        words.push(word);
+    }
+    words
+}
+
 /// Run `command` via `sh -c` in `cwd`, capturing stdout+stderr, and return the
 /// combined output: ANSI-stripped, capped to the LAST [`crate::config::MAX_READ_CHARS`]
 /// chars, with a trailing `exit code: N` line. Bounded by `timeout_ms` (the child
@@ -694,9 +794,7 @@ impl Tool for Bash {
         // Match `git` as a command word anywhere in the command (not just at the
         // start), so cheats like `cd /tmp && git status` or `echo $(git log)`
         // are caught too.
-        static GIT_RE: OnceLock<Regex> = OnceLock::new();
-        let git_re = GIT_RE.get_or_init(|| crate::re_util::static_re(r"(?:^|[\s;&|(])git\b"));
-        if git_re.is_match(command.trim()) {
+        if invokes_git(command) {
             return Ok(
                 "error: use the git_operator tool for git commands, not bash. \
                  git_operator runs git directly (no shell-injection risk), injects the \

@@ -573,3 +573,67 @@ fn room_builtins_refuse_a_denied_tool_on_every_path() {
     assert_eq!(out, refusal("bash"));
     assert!(!host.specs(LaneKind::Work).iter().any(|s| matches!(s.name.as_str(), "bash" | "load_image" | "cd")));
 }
+
+const GIT_REFUSED: &[&str] = &[
+    "git status",
+    "cd /tmp && git status",
+    "echo $(git log)",
+    "/usr/bin/git --version",
+    "/opt/homebrew/bin/git status",
+    "env git status",
+    "command git status",
+    "exec git status",
+    "echo x | xargs git",
+    "\\git status",
+    "nice git status",
+    "time git status",
+    "sudo git status",
+    "\"git\" status",
+    "'git' status",
+    "\"/usr/bin/git\" status",
+    "git.exe status",
+    "\"C:\\Program Files\\Git\\bin\\git.exe\" status",
+    "sudo -E /usr/bin/git status",
+    "ls && /usr/bin/git status",
+    "FOO=1 /usr/bin/git status",
+    "echo git",
+];
+
+const GIT_ALLOWED: &[&str] = &["echo gitignore", "mygit status", "echo github", "ls foo/git/x", "echo git_operator", "cat .gitignore", "ls ./.git", "ls src-agent/src/room/git", "cat docs/git", "cd room/git && ls", "C:\\Program Files\\Git\\bin\\git.exe status"];
+
+#[test]
+fn git_detector_blocks_every_spelling_and_spares_lookalikes() {
+    for c in GIT_REFUSED {
+        assert!(crate::tool::shell::invokes_git(c), "should be refused: {c}");
+    }
+    for c in GIT_ALLOWED {
+        assert!(!crate::tool::shell::invokes_git(c), "should be allowed: {c}");
+    }
+}
+
+#[test]
+fn room_refuses_git_in_foreground_and_background_for_every_spelling() {
+    let root = std::env::temp_dir().join(format!("koma-room-git-{}", std::process::id()));
+    std::fs::create_dir_all(&root).expect("mkdir");
+    let b = lane_builtins(&root);
+    for c in GIT_REFUSED {
+        for background in [false, true] {
+            let out = text_of(&b, "red", LaneKind::Work, "bash", json!({ "command": c, "run_in_background": background }));
+            assert_eq!(out, "error: git is not available in the secure room", "{c} (background={background})");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn room_only_rewrites_real_git_refusals() {
+    let root = std::env::temp_dir().join(format!("koma-room-gitout-{}", std::process::id()));
+    std::fs::create_dir_all(&root).expect("mkdir");
+    let b = lane_builtins(&root);
+    let out = text_of(&b, "red", LaneKind::Work, "bash", json!({ "command": "echo git_operator" }));
+    assert!(out.contains("git_operator") && !out.contains("not available in the secure room"), "{out}");
+    let out = text_of(&b, "red", LaneKind::Work, "bash", json!({ "command": "echo gitignore" }));
+    assert!(out.contains("gitignore"), "{out}");
+    let job = text_of(&b, "red", LaneKind::Work, "bash", json!({ "command": "echo mygit", "run_in_background": true }));
+    assert!(job.contains("bash-"), "{job}");
+}
