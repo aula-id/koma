@@ -22,3 +22,9 @@ export function ultraPresetLabel(preset: string): string {
 export function isUltraCommand(text: string): boolean {
   return /^\/ultra(\s|$)/.test(text.trim())
 }
+
+/** True when the composer must answer `/ultra` itself: the snapshot carries `ultra` (dev
+ *  gate), the line is the command, and nothing is staged. Otherwise it is a normal message. */
+export function shouldInterceptUltra(ultra: unknown, text: string, stagedPaste: boolean): boolean {
+  return Boolean(ultra) && !stagedPaste && isUltraCommand(text)
+}
