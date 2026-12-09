@@ -275,7 +275,7 @@ impl Coordinator {
     fn cancel_unstarted_code(&self, conn: &Connection, started: &dyn Fn(&str) -> bool) -> R<()> {
         if let Some(work) = store::active_work(conn)? {
             for a in work.assignments.iter().filter(|a| self.policy.writes_code(a.kind) && a.status == AssignmentStatus::Queued && !started(&a.id)) {
-                store::cancel_assignment(conn, &a.id, policy::checklist::REFUSAL)?;
+                store::cancel_assignment(conn, &a.id, policy::checklist::GOAL_CLEARED)?;
             }
         }
         Ok(())
@@ -361,7 +361,7 @@ impl Coordinator {
         self.store.with_tx(|conn| {
             if policy::target::locked_by(conn).is_some() {
                 let holding = policy::target::value(conn).and_then(|v| v.name).unwrap_or_else(|| "the workspace".to_string());
-                return Err(format!("TargetLocked: The target is locked to {holding} for this goal. Finish the goal or /clear to start over."));
+                return Err(crate::room::ultra::goal::goal_locked(&holding));
             }
             policy::target::set(conn, &target, base_sha.as_deref(), now)?;
             // A new goal starts not settled: an old land or drop does not carry over.
@@ -379,7 +379,7 @@ impl Coordinator {
         self.store.with_tx(|conn| {
             if policy::target::locked_by(conn).is_some() {
                 let holding = policy::target::value(conn).and_then(|v| v.name).unwrap_or_else(|| "the workspace".to_string());
-                return Err(format!("TargetLocked: The target is locked to {holding} for this goal. Finish the goal or /clear to start over."));
+                return Err(crate::room::ultra::goal::goal_locked(&holding));
             }
             policy::target::clear(conn)
         })
@@ -425,7 +425,7 @@ impl Coordinator {
     /// transaction, keep it as `pending_new_goal` and hold the team. Nothing is deleted yet.
     pub fn new_goal_begin(&self, draft: &crate::room::ultra::goal::GoalDraft, confirm_default_branch: bool) -> Result<(), String> {
         if !self.policy.checklist().iter().any(|s| s.id == policy::target::SLOT && s.hard) {
-            return Err("This room has no target branch.".to_string());
+            return Err("This room has no goals.".to_string());
         }
         let room = self.room_now().ok_or_else(|| crate::room::ultra::NO_REPOS.to_string())?;
         self.store.with_tx(|conn| {
@@ -533,7 +533,7 @@ impl Coordinator {
     /// what the daemon saw now. `Err` is the refusal, in the user's words, with nothing written.
     pub fn set_goal(&self, draft: &crate::room::ultra::goal::GoalDraft, confirm_default_branch: bool) -> Result<policy::target::GoalTarget, String> {
         if !self.policy.checklist().iter().any(|s| s.id == policy::target::SLOT && s.hard) {
-            return Err("This room has no target branch.".to_string());
+            return Err("This room has no goals.".to_string());
         }
         let room = self.room_now().ok_or_else(|| crate::room::ultra::NO_REPOS.to_string())?;
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
@@ -548,7 +548,7 @@ impl Coordinator {
     /// The chief empties the slot. Allowed whenever no goal work is in flight; nothing is cleaned.
     pub fn clear_goal_by_chief(&self) -> Result<(), String> {
         if self.policy.checklist().is_empty() {
-            return Err("This room has no target branch.".to_string());
+            return Err("This room has no goals.".to_string());
         }
         self.store.with_tx(|conn| {
             if crate::room::ultra::goal::state(conn) == crate::room::ultra::goal::GoalState::InFlight {
@@ -694,6 +694,22 @@ impl Coordinator {
     pub fn land_summary(&self) -> Option<crate::room::ultra::land::Summary> {
         self.room_git.as_ref()?;
         self.store.with_tx(crate::room::ultra::land::summary).ok().flatten()
+    }
+
+    /// The key of the goal whose spend the swarm's tasks show: the goal that owns the first task (it may
+    /// have finished), else the active one.
+    pub fn spend_goal(&self) -> Option<String> {
+        self.store
+            .with_tx(|conn| {
+                if let Some(t) = crate::room::ultra::store::all_tasks(conn)?.first() {
+                    if let Some(w) = store::work_by_id(conn, &t.work_id)? {
+                        return Ok(Some(w.key));
+                    }
+                }
+                Ok(store::active_work(conn)?.map(|w| w.key))
+            })
+            .ok()
+            .flatten()
     }
 
     /// The swarm picture for the status frame. `None` in a room with no daemon git.
@@ -1139,6 +1155,14 @@ impl Coordinator {
                 work_id: work.id.clone(),
                 audience: Audience::Team,
             });
+            // Scouting is seen as it happens (ultracode): who looks around, and what they were asked.
+            if item.kind == AssignmentKind::Investigation && self.policy.id() == "ultracode" {
+                effects.push(Effect::note(
+                    &work.id,
+                    format!("scout-start:{}", assignment.id),
+                    format!("{display} is scouting: {}", crate::room::ultra::swarm::summary_of(&item.prompt)),
+                ));
+            }
             effects.push(Effect::StartLane { assignment: assignment.clone(), goal: work.prompt.clone() });
             created.push(assignment);
         }
@@ -1232,16 +1256,18 @@ impl Coordinator {
 
         self.complete_fails.lock().unwrap_or_else(|e| e.into_inner()).remove(&own.id);
         store::submit_assignment(conn, &own.id, &input.result, input.outcome, &input.references)?;
-        Ok((
-            json!({ "ok": true, "note": "Result recorded; completion waits for this run to end. End your turn." }),
-            vec![Effect::Visible {
-                author: avatar.clone(),
-                text: input.result,
-                nonce: format!("group-result:{}", own.id),
-                work_id: own.work_id.clone(),
-                audience: Audience::Team,
-            }],
-        ))
+        let mut effects = vec![Effect::Visible {
+            author: avatar.clone(),
+            text: input.result,
+            nonce: format!("group-result:{}", own.id),
+            work_id: own.work_id.clone(),
+            audience: Audience::Team,
+        }];
+        if own.kind == AssignmentKind::Investigation && self.policy.id() == "ultracode" {
+            let who = self.registry.current().display_of(avatar).to_string();
+            effects.push(Effect::note(&own.work_id, format!("scout-done:{}", own.id), format!("{who} finished scouting")));
+        }
+        Ok((json!({ "ok": true, "note": "Result recorded; completion waits for this run to end. End your turn." }), effects))
     }
 
     fn finish(&self, conn: &Connection, input: FinishInput) -> R<Out> {

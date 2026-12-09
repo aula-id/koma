@@ -1,9 +1,15 @@
-import { expect, test } from "bun:test"
+import { expect, test, beforeEach, afterEach } from "bun:test"
 import { testRender } from "@opentui/react/test-utils"
 import { act, useState } from "react"
 import { RoomView, standingsFit } from "./room.tsx"
 import { say, type Line } from "./room-turns.ts"
 import { themeFor } from "./theme.ts"
+import { withTips } from "./tips-test-helper.ts"
+
+// These tests look at the tips line, which is off unless /tips turned it on.
+let restoreTips = () => {}
+beforeEach(() => { restoreTips = withTips(true) })
+afterEach(() => restoreTips())
 
 const theme = themeFor("dark")
 const table = Array.from({ length: 9 }, (_, i) => ({ avatar: `a${i}`, display: `Agent${i}`, alias: `A${i}`, role: "red", lane: "work", phase: "running", task: `task ${i}`, started_ms: 1000, last_event_ms: 97_000, steps: 3, last_tool: "grep", error: "" }))

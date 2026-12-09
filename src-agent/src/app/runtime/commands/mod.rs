@@ -131,6 +131,9 @@ pub(super) fn apply_slash(
         Command::Bash => bash::handle_bash(state)?,
         Command::Skill(args) => skill_cmd::handle_skill(args, state)?,
         Command::Todo => todo::handle_todo(state)?,
+        Command::Tips => {
+            state.rest.fg_mut().status = "Type /tips in the chat box and press Enter to show or hide the tips line".into();
+        }
         Command::Cd(path) => cd::handle_cd(path, state, client, handle)?,
         Command::AddDir(path) => cd::handle_adddir(path, state)?,
         Command::Internet(target) => internet::handle_internet(target, state)?,

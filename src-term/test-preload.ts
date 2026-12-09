@@ -36,3 +36,11 @@ mock.module("@opentui/react/test-utils", () => ({
     return view
   },
 }))
+
+// Tests never read or write the real ~/.koma (the tips choice, the saved screens): a fresh folder per run, unless a test or the runner sets its own.
+if (!process.env.KOMA_DATA_DIR && !process.env.KOMA_TEST_DATA_DIR) {
+  const { mkdtempSync } = await import("node:fs")
+  const { tmpdir } = await import("node:os")
+  const { join } = await import("node:path")
+  process.env.KOMA_TEST_DATA_DIR = mkdtempSync(join(tmpdir(), "koma-term-test-"))
+}

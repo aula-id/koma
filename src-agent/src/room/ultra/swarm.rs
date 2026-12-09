@@ -18,6 +18,21 @@ pub const TASK_WINDOW: usize = 64;
 pub const QUEUE_WINDOW: usize = 32;
 /// Characters of a task title on the wire.
 pub const TITLE_MAX: usize = 80;
+/// Scouting runs on the wire, newest first.
+pub const SCOUT_WINDOW: usize = 20;
+/// Characters of a scouting summary on the wire.
+pub const SCOUT_SUMMARY_MAX: usize = 80;
+
+/// One read-only look-around a coder was sent on (a `group_delegate` investigation). Needs no goal.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SwarmScout {
+    /// The coder's avatar id.
+    pub avatar: String,
+    /// The first line of what it was asked, cut to [`SCOUT_SUMMARY_MAX`] characters.
+    pub summary: String,
+    /// `running`, `done` or `failed`.
+    pub status: String,
+}
 
 /// One task, as the tiles, the phase bar and the `/tasks` dashboard need it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -121,6 +136,12 @@ pub struct SwarmStatus {
     /// Every repo of the goal. Only sent when there are several.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repos: Vec<RepoStatus>,
+    /// Active and recent scouting, newest first, at most [`SCOUT_WINDOW`]. Left out when there is none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scouts: Vec<SwarmScout>,
+    /// Something is integrated and not landed yet: `/land` has work to do. The terminal hides the Land row when false.
+    #[serde(default)]
+    pub landable: bool,
 }
 
 fn title_of(text: &str) -> String {
@@ -133,6 +154,34 @@ fn title_of(text: &str) -> String {
     cut
 }
 
+pub fn summary_of(text: &str) -> String {
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    if line.chars().count() <= SCOUT_SUMMARY_MAX {
+        return line.to_string();
+    }
+    let mut cut: String = line.chars().take(SCOUT_SUMMARY_MAX - 1).collect();
+    cut.push('…');
+    cut
+}
+
+/// Scouting runs, newest first. A retried run that was replaced is left out.
+fn scouts(conn: &Connection) -> R<Vec<SwarmScout>> {
+    use crate::room::types::AssignmentStatus as S;
+    Ok(crate::room::work::store::recent_investigations(conn, SCOUT_WINDOW)?
+        .into_iter()
+        .map(|a| SwarmScout {
+            avatar: a.avatar,
+            summary: summary_of(&a.prompt),
+            status: match a.status {
+                S::Completed => "done",
+                S::Failed | S::Cancelled | S::Uncertain | S::Superseded => "failed",
+                _ => "running",
+            }
+            .to_string(),
+        })
+        .collect())
+}
+
 fn settled(phase_: &str) -> bool {
     matches!(phase_, phase::INTEGRATED | phase::DROPPED)
 }
@@ -142,6 +191,9 @@ pub fn build(conn: &Connection) -> R<Option<SwarmStatus>> {
     let all = store::all_tasks(conn)?;
     let repos = store::repo_rows(conn)?;
     let landed = repos.iter().any(|r| r.landed.is_some());
+    // Read from the room's own rows, never git: some repo has an integrated task and has not landed.
+    let landable = super::goal::settled_how(conn).is_none()
+        && repos.iter().any(|r| r.landed.is_none() && all.iter().any(|t| t.repo == r.repo && t.phase == phase::INTEGRATED));
     let mut counts = SwarmCounts { total: all.len(), ..Default::default() };
     for t in &all {
         match t.phase.as_str() {
@@ -242,6 +294,9 @@ pub fn build(conn: &Connection) -> R<Option<SwarmStatus>> {
         test_command: first.and_then(|r| r.test_command.clone()).unwrap_or_default(),
         goal_held: holds.goal,
         repos: repo_list,
+        // Scouting is a nicety: a database without the work tables (a bare swarm one) just has none.
+        scouts: scouts(conn).unwrap_or_default(),
+        landable,
     }))
 }
 

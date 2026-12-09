@@ -79,6 +79,8 @@ pub(crate) struct Rig {
     /// Lanes the engine asked to start.
     pub started: Vec<crate::room::work::Assignment>,
     pub flags: Vec<String>,
+    /// The room notes the engine posted (`Effect::Visible`), in order.
+    pub notes: Vec<String>,
     pub ran: Vec<GitOp>,
 }
 
@@ -119,7 +121,7 @@ impl Rig {
                 .with_workspace(Some(repo.clone()))
                 .with_room_git(Some(room.clone())),
         );
-        Rig { co, env, room, repo, root, registry, rec: Reconciler::new(), started: Vec::new(), flags: Vec::new(), ran: Vec::new() }
+        Rig { co, env, room, repo, root, registry, rec: Reconciler::new(), started: Vec::new(), flags: Vec::new(), notes: Vec::new(), ran: Vec::new() }
     }
 
     /// A restart: the same files, a new process.
@@ -171,6 +173,7 @@ impl Rig {
                 }
                 Effect::StartLane { assignment, .. } => self.started.push(assignment),
                 Effect::Flag { note, .. } => self.flags.push(note),
+                Effect::Visible { text, author, .. } if author == "room" => self.notes.push(text),
                 _ => {}
             }
         }
@@ -375,7 +378,7 @@ fn a_plan_freezes_the_base_and_creates_the_integration_branch_through_the_journa
     assert_eq!(rows.len(), 1);
     assert_eq!((rows[0].op.kind, rows[0].state.as_str()), (GitKind::CreateBranch, "done"));
     // The goal holds code work now: the target is locked.
-    assert!(r.co.set_target(branch("main"), true).unwrap_err().starts_with("TargetLocked"));
+    assert!(r.co.set_target(branch("main"), true).unwrap_err().starts_with("GOAL_LOCKED"));
     // The shelf holds the plan record.
     assert!(r.co.shelf_for_tests().peek("plan/g1").expect("peek").is_some());
 }
@@ -1236,3 +1239,6 @@ mod multi_repo_e2e_tests;
 
 #[path = "fix3_tests.rs"]
 mod fix3_tests;
+
+#[path = "fix4_tests.rs"]
+mod fix4_tests;

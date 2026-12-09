@@ -73,6 +73,51 @@ export function phaseRows(swarm: SwarmStatus | undefined): { label: string; valu
 
 export type GoalRow = { text: string; tone: Tone | "fg" }
 
+/** How many scouting runs are going right now. */
+export const scoutingNow = (swarm: SwarmStatus | undefined): number => (swarm?.scouts ?? []).filter((s) => s.status === "running").length
+
+/**
+ * What is happening, as counted words: `3 coding`, `1 in review`, `2 scouting`. Empty when nothing is
+ * in flight. This is the 'running' line under the composer.
+ */
+export function activityParts(swarm: SwarmStatus | undefined): string[] {
+  const c = swarm?.counts
+  const out: string[] = []
+  if (c?.coding) out.push(`${c.coding} coding`)
+  if (c?.review) out.push(`${c.review} in review`)
+  if (c?.test) out.push(`${c.test} testing`)
+  if (c?.merge) out.push(`${c.merge} merging`)
+  const scouting = scoutingNow(swarm)
+  if (scouting) out.push(`${scouting} scouting`)
+  return out
+}
+
+/**
+ * The goal box's first rows: what is in flight per phase (`coding 3 · review 1 · integrated 2/7`),
+ * packed into rows of at most `inner` characters, with `scouting N` on top while scouts run.
+ */
+export function countRows(swarm: SwarmStatus | undefined, inner: number): GoalRow[] {
+  if (!swarm) return []
+  const c = swarm.counts
+  const rows: GoalRow[] = []
+  const scouting = scoutingNow(swarm)
+  if (scouting) rows.push({ text: `scouting ${scouting}`, tone: "info" })
+  const parts: string[] = []
+  if (c.queued) parts.push(`queued ${c.queued}`)
+  if (c.coding) parts.push(`coding ${c.coding}`)
+  if (c.review) parts.push(`review ${c.review}`)
+  if (c.test) parts.push(`test ${c.test}`)
+  if (c.merge) parts.push(`merge ${c.merge}`)
+  if (c.total) parts.push(`integrated ${c.integrated}/${c.total - c.dropped}`)
+  let row = ""
+  for (const part of parts) {
+    const next = row ? `${row} · ${part}` : part
+    if (row && [...next].length > inner) { rows.push({ text: row, tone: "fg" }); row = part } else row = next
+  }
+  if (row) rows.push({ text: row, tone: "fg" })
+  return rows
+}
+
 const ORDER = ["coding", "rework", "review", "review_passed", "testing", "conflict", "merging", "merge_ready"]
 const flight = (phase: string) => ORDER.indexOf(phase)
 const who = (owner: string) => owner.replace(/^code(?:r)?-/, "") || "—"
@@ -81,9 +126,11 @@ const who = (owner: string) => owner.replace(/^code(?:r)?-/, "") || "—"
  * Everything the goal box scrolls: the phases, a blank row, then the merge queue (ready tasks first,
  * then what is in flight, then what waits, then what merged). At most one row per task of the window.
  */
-export function goalRows(swarm: SwarmStatus | undefined): GoalRow[] {
+export function goalRows(swarm: SwarmStatus | undefined, inner = 21): GoalRow[] {
   const pad = (a: string, b: string) => `${a.padEnd(10)}${b}`
-  const rows: GoalRow[] = phaseRows(swarm).map((p) => ({ text: pad(p.label, p.value), tone: p.tone === "fg" ? "fg" : p.tone }))
+  const counts = countRows(swarm, inner)
+  const rows: GoalRow[] = counts.length ? [...counts, { text: "", tone: "dim" }] : []
+  rows.push(...phaseRows(swarm).map((p): GoalRow => ({ text: pad(p.label, p.value), tone: p.tone === "fg" ? "fg" : p.tone })))
   if (!swarm) return rows
   rows.push({ text: "", tone: "dim" }, { text: swarm.queue_total ? `merge queue · ${swarm.queue_total} ready` : "merge queue", tone: "dim" })
   const queued = new Set(swarm.merge_queue.map((q) => q.task))
@@ -107,14 +154,15 @@ export function landCard(dry: LandDryRun): { title: string; lines: string[]; ver
   const lines = [
     `${dry.target}${dry.new_branch ? " (new)" : dry.target_tip ? ` @ ${dry.target_tip.slice(0, 7)}` : ""}  ←  ${dry.integration_branch}${dry.integration_head ? ` @ ${dry.integration_head.slice(0, 7)}` : ""}`,
     `Moves    ${plural(dry.tasks, "task")}, ${plural(dry.commits, "commit")}, +${dry.adds} −${dry.dels} in ${plural(dry.files, "file")}`,
-    `Fast-forward  ${dry.ff_possible ? "possible" : "not possible: the target moved on"}`,
+    `Fast-forward  ${dry.ff_possible ? "possible" : "not possible: the branch moved on"}`,
     `Tests    ${dry.tests_fresh ? "fresh on the integration head" : `not fresh${dry.tests_note ? `: ${dry.tests_note}` : ""}`}`,
     `Tree     ${dry.tree_clean ? "clean" : "has uncommitted changes"}`,
+    "All repos land together, or none do.",
   ]
   if (dry.unfinished.length) lines.push(`Unfinished  ${dry.unfinished.join(", ")} will not be part of this land`)
-  if (dry.default_branch) lines.push(`⚠ This fast-forwards ${dry.target}, your default branch. Nothing is pushed.`)
+  if (dry.default_branch) lines.push(`⚠ ${dry.target} is your default branch. Landing moves it. Nothing is pushed.`)
   return {
-    title: `Land Ultracode's work onto ${dry.target}?`,
+    title: `Land the work onto ${dry.target}?`,
     lines,
     verdict: dry.would_land ? "Would land." : `Would refuse: ${dry.refusal || "nothing to land"}`,
     no: `No, keep it on ${dry.integration_branch}`,
@@ -163,13 +211,14 @@ function landSpecRepos(dry: LandDryRun, repos: RepoLandRow[]): OverlaySpec {
     ...repos.map((r): OverlayLine => ({ text: repoLandLine(r, width), tone: r.ok || r.landed ? "fg" : "error" })),
   ]
   if (dry.unfinished.length) lines.push({ text: `Unfinished  ${dry.unfinished.join(", ")} will not be part of this land` })
-  for (const r of repos) if (r.default_branch && r.ok) lines.push({ text: `⚠ This fast-forwards ${dry.target}, the default branch of ${r.short}. Nothing is pushed.`, tone: "warn" })
+  lines.push({ text: "All repos land together, or none do." })
+  for (const r of repos) if (r.default_branch && r.ok) lines.push({ text: `⚠ ${dry.target} is the default branch of ${r.short}. Landing moves it. Nothing is pushed.`, tone: "warn" })
   lines.push({ text: "" })
   lines.push(can
     ? { text: "Would land in every repo above.", tone: "success" }
     : { text: ready ? `Would refuse: ${dry.refusal || "nothing to land"}` : "Nothing lands until every repo is ready.", tone: "error" })
   return {
-    title: `Land Ultracode's work onto ${dry.target}?`,
+    title: `Land the work onto ${dry.target}?`,
     lines,
     no: can ? "No, keep it on the ultra branches" : "Back",
     yes: can ? "Yes, land it" : null,

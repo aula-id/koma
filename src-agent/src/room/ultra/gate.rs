@@ -18,7 +18,7 @@ use std::collections::HashSet;
 use rusqlite::Connection;
 use serde_json::{json, Value};
 
-use super::stepper::{must_fix_of, new_assignment, rework, start, StepCtx};
+use super::stepper::{must_fix_of, new_assignment, rework, start, task_note, StepCtx};
 use super::store::{self, phase, Task};
 use super::{code_key, latest_code, room_of, task_env, test_key, test_record_key, tests_of, Cfg, R};
 use crate::room::git::testrun;
@@ -203,7 +203,12 @@ fn testing(c: &StepCtx<'_>, t: &Task, cfg: &Cfg, used: &mut HashSet<String>) -> 
     if cfg.tester_verdict {
         match tester(c, t, cfg, used, k, &env)? {
             Stage::Wait(fx) => return Ok(fx),
-            Stage::Rework(must_fix) => return rework(c, t, cfg, must_fix),
+            Stage::Rework(must_fix) => {
+                let round = format!("{}.{}", t.review_round, t.conflict_round);
+                let mut fx = vec![task_note(t, "tests-failed", &round, format!("{} tests failed", t.id))];
+                fx.extend(rework(c, t, cfg, must_fix)?);
+                return Ok(fx);
+            }
             Stage::Rebuild => {
                 let Some(head) = int_head(c.conn, &t.repo) else { return Ok(Vec::new()) };
                 return emit_candidate(c, &env, t, &head);
@@ -219,10 +224,14 @@ fn testing(c: &StepCtx<'_>, t: &Task, cfg: &Cfg, used: &mut HashSet<String>) -> 
 /// have moved on, and the merge puts it back on the task's branch with the new head merged in.
 fn failed_tests(c: &StepCtx<'_>, t: &Task, cfg: &Cfg, retest: bool, finding: String) -> R<Vec<Effect>> {
     store::meta_set(c.conn, &format!("fail_note:{}", t.id), &finding)?;
+    let round = format!("{}.{}", t.review_round, t.conflict_round);
+    let mut fx = vec![task_note(t, "tests-failed", &round, format!("{} tests failed", t.id))];
     if retest {
-        return to_conflict(c, t, cfg, Some(finding));
+        fx.extend(to_conflict(c, t, cfg, Some(finding))?);
+    } else {
+        fx.extend(rework(c, t, cfg, vec![finding])?);
     }
-    rework(c, t, cfg, vec![finding])
+    Ok(fx)
 }
 
 enum Stage {
@@ -315,7 +324,7 @@ fn pass(c: &StepCtx<'_>, t: &Task, candidate: &str, onto: &str) -> R<Vec<Effect>
     store::queue_push(c.conn, &t.id, candidate, onto)?;
     store::set_phase(c.conn, &t.id, phase::MERGE_READY)?;
     c.conn.execute("DELETE FROM ultra_meta WHERE key IN (?1, ?2)", [retest_key(&t.id), format!("fail_note:{}", t.id)]).map_err(|e| e.to_string())?;
-    Ok(vec![visible(c, format!("ultra-tested:{}:{}:{}", c.work.id, t.id, &candidate[..candidate.len().min(12)]), format!("Task {} passed the test gate.", t.id))])
+    Ok(vec![task_note(t, "tested", &candidate[..candidate.len().min(12)], format!("{} tests passed", t.id))])
 }
 
 // ---- the merge queue ----

@@ -86,13 +86,13 @@ const COMMAND_COPY: Record<string, { detail: string; screen: boolean }> = {
   minion: { detail: "add, edit or delete your own minions", screen: true },
   clear: { detail: CLEAR_DETAIL, screen: false },
   status: { detail: "the checklist and every lane at a glance", screen: true },
-  shelf: { detail: "team notes: search, open, delete", screen: true },
-  budget: { detail: "spend limits per lane and for all of /ultra; /budget +5 raises this goal's", screen: false },
-  target: { detail: "pick the branch the finished work lands on", screen: true },
-  checklist: { detail: "what must be set before code work starts", screen: true },
-  tasks: { detail: "every task: see the diff, why, pause, retry, drop; pause or drop the goal; land", screen: true },
+  shelf: { detail: "the shelf: team notes, reports and findings; search, open, delete a note", screen: true },
+  budget: { detail: "spend limits per lane and for all of /ultra; /budget +5 raises the current limit", screen: false },
+  target: { detail: "shortcut to set a goal: the repos and the branch (or just tell the chief)", screen: true },
+  checklist: { detail: "what is set for this room: goal, repos, test command", screen: true },
+  tasks: { detail: "every task: diff, why, pause, retry, drop; pause or drop the goal; land", screen: true },
   lane: { detail: "one lane in full: /lane bob", screen: false },
-  land: { detail: "land the integrated work on the target branch (fast-forward only)", screen: true },
+  land: { detail: "land the finished work on the goal branch, in every repo or none", screen: true },
   stop: { detail: "stop a minion, or everything: /stop coder, /stop all", screen: false },
   leave: { detail: "back to the coding chat: /leave switch keeps the room running, /leave stop ends it", screen: false },
 }
@@ -121,11 +121,13 @@ const CHAT_TIPS = [
 ]
 
 const SWARM_TIPS = [
-  "Ask the chief. It plans the work, and the coders each take a task in their own worktree",
+  "Ask the chief. With a goal it plans the work, and the coders each take a task in their own worktree",
   "/tasks lists every task: see its diff, why it is where it is, pause, retry or drop it",
   "/lane bob opens one lane in full",
-  "/land fast-forwards your target branch to the finished work, after a confirm that defaults to No",
-  "/target picks the branch the finished work lands on, /checklist shows what is set",
+  "/land puts the finished work on your goal branch in every repo, after a confirm that defaults to No",
+  "Tell the chief the goal in chat (what, which repos, which branch), then press y. /target opens the same box",
+  "With no goal the chief just codes and runs git for you. A goal is only for team work and /land",
+  "The next goal's y cleans up the last one: its worktrees, branches, tasks and shelf",
   "@alice talks to a lane directly",
   "Shift+Enter or Ctrl+J starts a new line",
   "Ctrl+V pastes an image from the clipboard; a long paste or an image path becomes a chip",
@@ -157,7 +159,7 @@ export function vocabFor(hello: Partial<HelloInfo> | null | undefined): Vocab {
     tips: swarm ? SWARM_TIPS : CHAT_TIPS,
     placeholder: swarm ? `Ask the chief…   ${hints}` : `Ask the team…  (${who})`,
     empty: swarm
-      ? ["Ask the chief to start. It plans the work and the coders take a task each, in their own worktrees.", "/tasks, /lane <name>, /target and /status open full screen."]
+      ? ["Ask the chief anything. It reads, edits and runs commands itself. Say a goal and it brings in the coders.", "/tasks, /lane <name> and /status open full screen."]
       : ["Ask the team to start. The chief hands code changes to the coder.", `${lane ? `${lane.label} talks to a lane directly. ` : ""}/status opens full screen.`],
     roster: { people, commands: cmds.rows, screens: cmds.screens },
     ink,

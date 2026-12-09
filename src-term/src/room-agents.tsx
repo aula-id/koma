@@ -3,7 +3,7 @@ import { useTerminalDimensions } from "@opentui/react"
 import type { Renderable } from "@opentui/core"
 import type { Theme } from "./theme.ts"
 import type { Tone } from "./room-status.ts"
-import { agentCols, agentLine, agentSub, changeLine, coderWindow, CHANGE_ROWS, SMALL_LINE, tooSmallLines, type AgentRow, type ChangeRow, type Seg } from "./room-agents.ts"
+import { agentCols, agentLine, agentSub, changeLine, coderFit, coderWindow, CHANGE_ROWS, SMALL_LINE, tooSmallLines, type AgentRow, type ChangeRow, type Seg } from "./room-agents.ts"
 import { spinGlyph, type GoalRow } from "./room-swarm.ts"
 
 /**
@@ -41,7 +41,7 @@ function useTop(): [number, (event: Wheel) => void] {
 }
 
 /**
- * `agents · $total`: the bots pinned (one line each), a divider, the coders (two lines each, the
+ * `agents · $total`: the bots pinned (one line each), a divider, the coders (a task line under the name only when there is a task, the
  * only part that scrolls, with `↓ N more` on the bottom edge), and the pinned limit line.
  */
 export function AgentsBox({ bots, coders, title, limit, tick, width, theme, stacked = false }: { bots: AgentRow[]; coders: AgentRow[]; title: string; limit: Seg; tick: number; width: number; theme: Theme; stacked?: boolean }) {
@@ -52,9 +52,9 @@ export function AgentsBox({ bots, coders, title, limit, tick, width, theme, stac
   const all = [...bots, ...coders]
   const cols = agentCols(all, inner)
   const spin = spinGlyph(tick)
-  // Border (2) + the bots + the divider + the limit line; the rest holds two-line coders.
+  // Border (2) + the bots + the divider + the limit line; the rest holds the coders (one row, or two with a task).
   const room = Math.max(0, height - 2 - bots.length - 1 - 1)
-  const win = coderWindow(coders.length, Math.floor(room / 2), top)
+  const win = coderFit(coders, room, top)
   const more = [win.above ? `↑ ${win.above}` : "", win.below ? `↓ ${win.below} more` : ""].filter(Boolean).join(" ")
   return (
     <box
@@ -67,7 +67,7 @@ export function AgentsBox({ bots, coders, title, limit, tick, width, theme, stac
       {coders.slice(win.start, win.start + win.shown).map((row) => (
         <box key={row.avatar} flexDirection="column" flexShrink={0}>
           <SegRow segs={agentLine(row, inner, cols, spin)} theme={theme} />
-          <SegRow segs={agentSub(row, inner)} theme={theme} />
+          {row.sub ? <SegRow segs={agentSub(row, inner)} theme={theme} /> : null}
         </box>
       ))}
       <box flexGrow={1} />

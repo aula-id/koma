@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, test, beforeEach, afterEach } from "bun:test"
 import { act, useMemo, useState } from "react"
 import { CodeRenderable, ScrollBoxRenderable, SyntaxStyle, rgbToHex, type Renderable } from "@opentui/core"
 import { useRenderer } from "@opentui/react"
@@ -7,6 +7,12 @@ import { Chat, backgroundAgentId, emptySessionLine, paletteHint, sessionTitle } 
 import { fold, type ChatMessage, type Snapshot } from "./protocol.ts"
 import { syntaxStyles } from "./syntax.ts"
 import { themeFor } from "./theme.ts"
+import { withTips } from "./tips-test-helper.ts"
+
+// These tests look at the tips line, which is off unless /tips turned it on.
+let restoreTips = () => {}
+beforeEach(() => { restoreTips = withTips(true) })
+afterEach(() => restoreTips())
 
 const theme = themeFor("dark")
 

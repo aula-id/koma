@@ -1,8 +1,8 @@
-import type { LaneInfo, SpendInfo, SwarmStatus, SwarmTask, TaskDiff, TaskWhy } from "./room-link.ts"
+import type { LaneInfo, LineupMember, SpendInfo, SwarmStatus, SwarmTask, TaskDiff, TaskWhy } from "./room-link.ts"
 import { clip, type Tone } from "./room-status.ts"
 import { money } from "./room-budget.ts"
-import { phaseRows, taskMark, taskWord } from "./room-swarm.ts"
-import { shortName, tailPath } from "./room-agents.ts"
+import { phaseRows, scoutingNow, taskMark, taskWord } from "./room-swarm.ts"
+import { shortName } from "./room-agents.ts"
 
 /**
  * The `/tasks` dashboard (ultracode only) as plain data: the list, the menu a task offers in its
@@ -18,47 +18,105 @@ export type ReadRow = { text: string; tone: Tone | "fg" }
 
 /** The goal line: the phases in one row, then what the goal has cost and whether it is paused. */
 export function goalLine(swarm: SwarmStatus | undefined, spend: SpendInfo | null | undefined): string {
+  if (!swarm) return "Goal  none yet · tell the chief what to build"
   const phases = phaseRows(swarm).map((p) => `${p.label} ${p.value}`).join(" · ")
   const cost = spend ? ` · ${money(spend.total.usd)}` : ""
   return `Goal  ${phases}${cost}${swarm?.goal_held ? " · paused" : ""}`
 }
-
-/** Width of the repo column: a short name of at most 12 characters and a space. */
-export const REPO_COL = 13
 
 /** The short repo name a task row shows, or undefined (no column) unless the goal has several repos. */
 export function repoColumn(task: SwarmTask, swarm: SwarmStatus | undefined): string | undefined {
   const repos = swarm?.repos
   if (!repos || repos.length < 2) return undefined
   const id = task.repo ?? ""
-  const short = repos.find((r) => r.repo === id)?.short || id.split("/").filter(Boolean).pop() || "."
-  return tailPath(short, REPO_COL - 1)
+  return repos.find((r) => r.repo === id)?.short || id.split("/").filter(Boolean).pop() || "."
 }
 
-/** One task row, cut to `width`: `● t2  token refresh   alice  code    +120 −4  5f  $0.84`.
- * With `repo` (several repos only) a short-name column follows the id: `● t2  player      token refresh …`. */
-export function taskLine(task: SwarmTask, width: number, repo?: string): { text: string; tone: Tone } {
+/**
+ * The table of `/tasks`: `task · repo · title · coder · state · +/- · files · cost`. Every column has
+ * its own width and is cut on its own with `…`; columns are one space apart, so a long id or repo never
+ * runs into the next one. The repo column exists only when `repo` is given (several repos). The title takes
+ * what the others leave.
+ */
+export type TaskCols = { id: number; repo: number; title: number; coder: number; state: number; delta: number; files: number; cost: number }
+
+const COL_CAPS = { id: 12, repo: 14, coder: 9, state: 8, delta: 11, files: 5, cost: 8 }
+const COL_MINS = { id: 4, repo: 4, coder: 5, state: 5, delta: 6, files: 5, cost: 5 }
+/** Columns before the cells: the glyph and its space. */
+const GLYPH = 2
+const TITLE_MIN = 8
+
+type Cells = { id: string; repo: string; title: string; coder: string; state: string; delta: string; files: string; cost: string }
+
+function cellsOf(task: SwarmTask, repo?: string): Cells {
+  return {
+    id: task.id,
+    repo: repo ?? "",
+    title: task.title,
+    coder: shortName(task.owner || "—"),
+    state: task.held ? "held" : taskWord(task),
+    delta: task.adds || task.dels ? `+${task.adds} −${task.dels}` : "",
+    files: task.files ? `${task.files}f` : "",
+    cost: money(task.spend_usd ?? 0),
+  }
+}
+
+/** Column widths for these rows in `width` characters (the glyph included). `repos`: the table has a repo column. */
+export function taskCols(rows: { task: SwarmTask; repo?: string }[], repos: boolean, width: number): TaskCols {
+  const all = rows.map((r) => cellsOf(r.task, r.repo))
+  const fit = (name: keyof typeof COL_CAPS) => Math.min(COL_CAPS[name], Math.max(COL_MINS[name], ...all.map((c) => [...c[name]].length)))
+  const cols = { id: fit("id"), repo: repos ? fit("repo") : 0, coder: fit("coder"), state: fit("state"), delta: fit("delta"), files: fit("files"), cost: fit("cost"), title: 0 }
+  const gaps = (repos ? 8 : 7)
+  const spend = () => GLYPH + cols.id + cols.repo + cols.coder + cols.state + cols.delta + cols.files + cols.cost + gaps
+  // A narrow screen: the columns give back their slack in turn, the title keeps a minimum.
+  for (const name of ["repo", "coder", "delta", "state", "id"] as const) {
+    const floor = name === "repo" ? (repos ? 4 : 0) : 3
+    while (width - spend() < TITLE_MIN && cols[name] > floor) cols[name]--
+  }
+  cols.title = Math.max(TITLE_MIN, width - spend())
+  return cols
+}
+
+const cut = (text: string, width: number) => clip(text, width)
+const left = (text: string, width: number) => cut(text, width).padEnd(width)
+const right = (text: string, width: number) => cut(text, width).padStart(width)
+
+/** The heading row over the table, in the same columns. */
+export function taskHeader(cols: TaskCols): string {
+  const parts = [left("task", cols.id)]
+  if (cols.repo) parts.push(left("repo", cols.repo))
+  parts.push(left("title", cols.title), left("coder", cols.coder), left("state", cols.state), left("+/-", cols.delta), right("files", cols.files), right("cost", cols.cost))
+  return `${" ".repeat(GLYPH)}${parts.join(" ")}`.trimEnd()
+}
+
+/** One task row in the table's columns. With `cols.repo` set, `repo` is its short name. */
+export function taskRow(task: SwarmTask, cols: TaskCols, repo?: string): { text: string; tone: Tone } {
   const mark = taskMark(task)
-  const glyph = task.held ? "‖" : mark.glyph
-  const word = (task.held ? "held" : taskWord(task)).padEnd(8)
-  const delta = (task.adds || task.dels ? `+${task.adds} −${task.dels}` : "").padEnd(10)
-  const files = (task.files ? `${task.files}f` : "").padEnd(4)
-  const cost = money(task.spend_usd ?? 0).padStart(7)
-  const owner = shortName(task.owner || "—").slice(0, 9).padEnd(9)
-  const fixed = 2 + 4 + 1 + 9 + 1 + 8 + 1 + 10 + 1 + 4 + 1 + 7 + 1 + (repo === undefined ? 0 : REPO_COL)
-  const title = clip(task.title, Math.max(8, width - fixed)).padEnd(Math.max(8, Math.min(30, width - fixed)))
-  return { text: `${glyph} ${task.id.padEnd(4)}${repo === undefined ? "" : repo.padEnd(REPO_COL)}${title} ${owner} ${word} ${delta} ${files} ${cost}`.trimEnd(), tone: task.held ? "warn" : mark.tone }
+  const c = cellsOf(task, repo)
+  const parts = [left(c.id, cols.id)]
+  if (cols.repo) parts.push(left(c.repo, cols.repo))
+  parts.push(left(c.title, cols.title), left(c.coder, cols.coder), left(c.state, cols.state), left(c.delta, cols.delta), right(c.files, cols.files), right(c.cost, cols.cost))
+  return { text: `${task.held ? "‖" : mark.glyph} ${parts.join(" ")}`.trimEnd(), tone: task.held ? "warn" : mark.tone }
+}
+
+/** One task row alone, cut to `width` (the task menu's heading): the same columns as the list. */
+export function taskLine(task: SwarmTask, width: number, repo?: string): { text: string; tone: Tone } {
+  return taskRow(task, taskCols([{ task, repo }], repo !== undefined, width), repo)
 }
 
 export type GoalAction = "hold" | "resume" | "drop" | "land"
 export type ListItem = { kind: "task"; task: SwarmTask } | { kind: "goal"; action: GoalAction; label: string }
 
 /** The selectable rows: every task of the window, then the goal rows. */
-export function listItems(swarm: SwarmStatus | undefined, target: string): ListItem[] {
+export function listItems(swarm: SwarmStatus | undefined, branch: string): ListItem[] {
   const items: ListItem[] = (swarm?.tasks ?? []).map((task) => ({ kind: "task" as const, task }))
-  items.push({ kind: "goal", action: swarm?.goal_held ? "resume" : "hold", label: swarm?.goal_held ? "Resume everything" : "Pause everything" })
-  items.push({ kind: "goal", action: "drop", label: "Drop the goal" })
-  items.push({ kind: "goal", action: "land", label: target ? `Land onto ${target}` : "Land (no target branch set)" })
+  // With no goal there is nothing to pause or drop, so only the (inert) land row stays.
+  if (swarm) {
+    items.push({ kind: "goal", action: swarm.goal_held ? "resume" : "hold", label: swarm.goal_held ? "Resume everything" : "Pause everything" })
+    items.push({ kind: "goal", action: "drop", label: "Drop the goal" })
+  }
+  // Nothing integrated (or nothing left to land): no Land row to press. Older daemons do not say, and keep the row.
+  if (swarm && swarm.landable !== false) items.push({ kind: "goal", action: "land", label: branch ? `Land onto ${branch}` : "Land the work" })
   return items
 }
 
@@ -182,4 +240,42 @@ export function whyLines(why: TaskWhy): ReadRow[] {
 export function pageOf<T>(rows: T[], top: number, height: number): { start: number; rows: T[] } {
   const start = Math.max(0, Math.min(top, rows.length - Math.max(1, height)))
   return { start: Math.max(0, start), rows: rows.slice(Math.max(0, start), Math.max(0, start) + Math.max(1, height)) }
+}
+
+// ---- scouting ----
+
+/** Scouting rows the list shows before `+N more`. */
+export const SCOUT_SHOWN = 5
+
+const display = (avatar: string, lineup?: LineupMember[]) => lineup?.find((m) => m.avatar === avatar)?.display || shortName(avatar).replace(/^./, (c) => c.toUpperCase())
+
+/**
+ * The Scouting section above the tasks: `◐ Alice · map the player service · running`, newest first.
+ * Empty when nobody has scouted. `width` cuts each row; the summary takes the slack.
+ */
+export function scoutLines(swarm: SwarmStatus | undefined, lineup: LineupMember[] | undefined, width: number): { title: string; rows: { text: string; tone: Tone }[] } | null {
+  const scouts = swarm?.scouts ?? []
+  if (!scouts.length) return null
+  const running = scoutingNow(swarm)
+  const shown = scouts.slice(0, SCOUT_SHOWN)
+  const name = Math.min(12, Math.max(...shown.map((s) => [...display(s.avatar, lineup)].length)))
+  const word = (status: string) => (status === "running" ? "scouting" : status === "done" ? "done" : "failed")
+  const rows = shown.map((s) => {
+    const state = word(s.status)
+    const room = Math.max(8, width - 2 - name - 3 - 3 - state.length)
+    return {
+      text: `${s.status === "running" ? "◐" : s.status === "done" ? "✓" : "✕"} ${clip(display(s.avatar, lineup), name).padEnd(name)} · ${clip(s.summary, room)} · ${state}`,
+      tone: (s.status === "running" ? "info" : s.status === "done" ? "success" : "error") as Tone,
+    }
+  })
+  if (scouts.length > shown.length) rows.push({ text: `  +${scouts.length - shown.length} more`, tone: "dim" })
+  return { title: running ? `Scouting · ${running} running` : "Scouting", rows }
+}
+
+/** What the list says while there are no tasks: it does not claim there is nothing going on while scouts run. */
+export function noTasksText(swarm: SwarmStatus | undefined): string {
+  const running = scoutingNow(swarm)
+  if (running) return `${running === 1 ? "A coder is" : `${running} coders are`} scouting. The tasks show up here once the chief plans them.`
+  if ((swarm?.scouts ?? []).length) return "Scouting is done. Tell the chief a goal and it will plan the tasks."
+  return "No tasks yet. Tell the chief a goal and it will plan them."
 }

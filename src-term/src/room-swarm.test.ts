@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import type { LaneInfo, LandDryRun, RepoLandRow, SwarmStatus, SwarmTask } from "./room-link.ts"
-import { findLane, goalRows, landCard, landSpec, phaseRows, taskMark, taskWord } from "./room-swarm.ts"
+import { activityParts, countRows, findLane, goalRows, landCard, landSpec, phaseRows, taskMark, taskWord } from "./room-swarm.ts"
 
 const lane = (avatar: string, over: Partial<LaneInfo> = {}): LaneInfo => ({
   avatar, display: avatar, alias: avatar.slice(-2).toUpperCase(), role: "coder", lane: "work", phase: "idle", task: "", started_ms: 0, last_event_ms: 0, steps: 0, last_tool: "", error: "", ...over,
@@ -38,10 +38,12 @@ test("the goal box scrolls the phases, then the merge queue: ready first, then i
     { counts: counts({ total: 5, queued: 1, coding: 1, review: 1, merge: 1, integrated: 1 }), merge_queue: [{ task: "t5", owner: "coder-eve", state: "ready" }], queue_total: 1 },
   )
   const rows = goalRows(s).map((r) => r.text)
-  expect(rows.slice(0, 5)).toEqual(["plan      ✓", "fan-out   4/5", "review    1", "test      ○", "integrate 1/5"])
-  expect(rows[5]).toBe("")
-  expect(rows[6]).toBe("merge queue · 1 ready")
-  expect(rows.slice(7)).toEqual(["t5  eve      ✓ ready", "t1  bob      ◐ review", "t2  alice    ● code", "t3  —        ○ queued", "t4  dana     ✓ merged"])
+  // The counts per active phase come first, then the phases, then the merge queue.
+  expect(rows.slice(0, 4)).toEqual(["queued 1 · coding 1", "review 1 · merge 1", "integrated 1/5", ""])
+  expect(rows.slice(4, 9)).toEqual(["plan      ✓", "fan-out   4/5", "review    1", "test      ○", "integrate 1/5"])
+  expect(rows[9]).toBe("")
+  expect(rows[10]).toBe("merge queue · 1 ready")
+  expect(rows.slice(11)).toEqual(["t5  eve      ✓ ready", "t1  bob      ◐ review", "t2  alice    ● code", "t3  —        ○ queued", "t4  dana     ✓ merged"])
   expect(goalRows(undefined)).toHaveLength(5)
 })
 
@@ -59,13 +61,14 @@ const dry = (over: Partial<LandDryRun> = {}): LandDryRun => ({
 
 test("the land report names what moves, whether tests are fresh and the tree is clean, with No as the default", () => {
   const card = landCard(dry())
-  expect(card.title).toBe("Land Ultracode's work onto feat/login?")
+  expect(card.title).toBe("Land the work onto feat/login?")
   expect(card.lines).toEqual([
     "feat/login @ 9f8e7d6  ←  ultra/3f2a/integration @ a81c0e2",
     "Moves    5 tasks, 9 commits, +312 −40 in 14 files",
     "Fast-forward  possible",
     "Tests    fresh on the integration head",
     "Tree     clean",
+    "All repos land together, or none do.",
   ])
   expect(card.verdict).toBe("Would land.")
   expect(card.no).toBe("No, keep it on ultra/3f2a/integration")
@@ -76,7 +79,7 @@ test("the land report names what moves, whether tests are fresh and the tree is 
 })
 
 test("the land report warns for the default branch, notes a new branch and lists unfinished tasks", () => {
-  expect(landCard(dry({ target: "main", default_branch: true })).lines.at(-1)).toBe("⚠ This fast-forwards main, your default branch. Nothing is pushed.")
+  expect(landCard(dry({ target: "main", default_branch: true })).lines.at(-1)).toBe("⚠ main is your default branch. Landing moves it. Nothing is pushed.")
   expect(landCard(dry({ new_branch: true, target_tip: "" })).lines[0]).toContain("feat/login (new)")
   expect(landCard(dry({ unfinished: ["t3", "t5"] })).lines).toContain("Unfinished  t3, t5 will not be part of this land")
   expect(landCard(dry()).lines.some((l) => l.startsWith("⚠"))).toBe(false)
@@ -118,4 +121,23 @@ test("land_overlay_lists_each_repo_and_has_no_yes_while_any_is_red", () => {
   expect(landSpec(dry({ repos: [repoRow("player", { default_branch: true })] })).lines.some((l) => l.tone === "warn" && l.text.startsWith("⚠"))).toBe(true)
   // One repo (no rows): today's overlay, unchanged.
   expect(landSpec(dry()).lines.map((l) => l.text)).toEqual(landSpec(dry({ repos: undefined })).lines.map((l) => l.text))
+})
+
+test("the goal box counts what is in flight per phase and says scouting while scouts run", () => {
+  const s = swarm([], { counts: counts({ total: 7, coding: 3, review: 1, integrated: 2 }), scouts: [{ avatar: "coder-alice", summary: "map it", status: "running" }, { avatar: "coder-bob", summary: "done one", status: "done" }] })
+  expect(countRows(s, 40).map((r) => r.text)).toEqual(["scouting 1", "coding 3 · review 1 · integrated 2/7"])
+  // Rows wrap at the box's width instead of being cut.
+  expect(countRows(s, 20).map((r) => r.text)).toEqual(["scouting 1", "coding 3 · review 1", "integrated 2/7"])
+  expect(countRows(swarm([], { counts: counts({}) }), 30)).toEqual([])
+  expect(countRows(undefined, 30)).toEqual([])
+  // Scouting alone, with no plan yet.
+  expect(countRows(swarm([], { counts: counts({}), scouts: [{ avatar: "a", summary: "x", status: "running" }] }), 30).map((r) => r.text)).toEqual(["scouting 1"])
+})
+
+test("the running line counts what is happening and is empty when nothing is", () => {
+  const s = swarm([], { counts: counts({ total: 5, coding: 3, review: 1, test: 1, merge: 1 }) })
+  expect(activityParts(s)).toEqual(["3 coding", "1 in review", "1 testing", "1 merging"])
+  expect(activityParts(swarm([], { counts: counts({ total: 2, queued: 2 }) }))).toEqual([])
+  expect(activityParts(swarm([], { counts: counts({}), scouts: [{ avatar: "a", summary: "x", status: "running" }, { avatar: "b", summary: "y", status: "running" }] }))).toEqual(["2 scouting"])
+  expect(activityParts(undefined)).toEqual([])
 })

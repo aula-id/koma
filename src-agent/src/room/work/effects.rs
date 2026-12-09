@@ -33,3 +33,11 @@ pub enum Effect {
     /// Tell the Chief something needs it, as a clerk-style flag in its next input.
     Flag { avatar: String, severity: String, note: String },
 }
+
+impl Effect {
+    /// A short, plain progress line in the room chat ("alice started map-dsm5"). The terminal draws it
+    /// dim, for author `room`. `nonce` makes it post once, even across a restart.
+    pub fn note(work_id: &str, nonce: String, text: String) -> Effect {
+        Effect::Visible { author: "room".to_string(), text, nonce, work_id: work_id.to_string(), audience: Audience::User }
+    }
+}

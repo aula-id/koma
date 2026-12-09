@@ -71,9 +71,9 @@ Defaults come from the manifest (`max_live_lanes`: casual 3, ultracode 5, securi
 
 ## 6. Checklist and the hard check
 
-A preset may declare checklist slots (`[[checklist]]` in the manifest, stored in `ultra_checklist` in `room.sqlite`). Casual and ultracode declare `target_branch` as a **hard** slot and `test_command` (ultracode) as soft. Security declares none, so the mechanism is inert there: no table, no rows, no refusal.
+A preset may declare checklist slots (`[[checklist]]` in the manifest, stored in `ultra_checklist` in `room.sqlite`). Only ultracode declares checklist slots: `target_branch` (hard) holds the goal's branch and `test_command` (soft). Casual and security declare none, so nothing is stored or refused there. Only the user's yes on the goal overlay (or `/target`, which opens the same overlay) fills the hard slot; no model tool does. An empty slot is normal: it means no goal.
 
-Only the handlers for a user frame (`SetTarget`, `ClearTarget`) write a hard slot; no model tool does (`policy/target.rs`). The slot is read at the moment of action and never cached. While it is empty, code-writing work is refused in six places, so a prompt that ignores its instructions still cannot write code:
+Only the handlers for a user frame write a hard slot; no model tool does (`policy/target.rs`). The slot is read at the moment of action and never cached. With no goal, the team machinery (coders, `put_plan`, worktrees, the merge queue, land) is refused in six places, so a prompt that ignores its instructions still cannot start team work. The chief's own read, edit and run tools are never gated: with no goal it is a normal coding agent. Once a goal has coders started the gate is locked until land or drop; the chief can clear it only when idle.
 
 1. Coordinator `delegate`, before the replay branch and any policy check. `investigation` passes.
 2. `put_plan` (ultracode).
@@ -82,19 +82,21 @@ Only the handlers for a user frame (`SetTarget`, `ClearTarget`) write a hard slo
 5. `apply_effects`, as defence in depth.
 6. The router, per tool call: every non-chief lane is read-only while the slot is empty.
 
-Casual also compares the confirmed branch with the workspace's current branch at each `code` dispatch. A mismatch clears the slot and reopens the ask. The room reads git through the shared read-only runner `crate::gitx`; the models never get git.
+The room reads git through the shared read-only runner `crate::gitx`. The coders, reviewer and tester never get git; the chief gets plain git only while no goal has work in flight.
+
+**No goal and goal.** With no goal the chief is a normal coding agent. `propose_goal` fills a scope and branch overlay and only the user's y sets it; `propose_git_init` only proposes and only the user's y runs it. The next goal's y cleans up the last one (worktrees, ultra branches, tasks, team context and shelf). The chief prompt gets `chief_no_goal.md` or `chief_goal.md` appended by goal state.
 
 ## 7. Ultracode
 
 `UltracodePolicy` (`policy/ultracode/mod.rs`) and the engine in `room/ultra/`.
 
-State lives in `room.sqlite` (`room/ultra/store.rs`): `ultra_tasks` (the plan and each task's phase), `ultra_votes` (review verdicts per round), `ultra_merge_queue` (created, used by M12), `ultra_git_ops` (the write-ahead journal) and `ultra_meta` (the frozen base and repo).
+State lives in `room.sqlite` (`room/ultra/store.rs`): `ultra_tasks` (the plan and each task's phase), `ultra_votes` (review verdicts per round), `ultra_merge_queue` (created, used by M12), `ultra_git_ops` (the write-ahead journal) and `ultra_meta` (per repo: base commit, integration head, test command, landed) and a repo column on tasks, queue and journal rows.
 
 Task phases: `queued`, `coding`, `review`, `rework`, `review_passed`, `testing`, `merge_ready`, `merging`, `conflict`, `integrated`, `dropped`, `blocked`. A coder holds its worktree in every phase except `queued`, `merge_ready`, `integrated` and `dropped`.
 
 ### 7.1 Plan
 
-The chief calls `put_plan` (`ultra/plan.rs`). Everything is validated before anything is written, and the target-branch gate is the first check. A plan is any number of tasks, each with a spec, `owned_paths` and `depends_on` (acyclic). Overlap between concurrent tasks is a warning. Recording a plan freezes the base (the target tip), creates `ultra/<room8>/integration` through the journal and opens the goal. ClaudeAI (Plan) is never used in a room: a Plan route is refused when it is chosen and again at lane start.
+The chief calls `put_plan` (`ultra/plan.rs`). Everything is validated before anything is written, and the goal gate is the first check (no confirmed goal: refused, and the chief is told to `propose_goal`). Each task must sit in exactly one repo in scope. A plan is any number of tasks, each with a spec, `owned_paths` and `depends_on` (acyclic). Overlap between concurrent tasks is a warning. Recording a plan freezes each repo's base commit, creates `ultra/<room8>/integration` in every repo in scope through the journal and opens the goal. ClaudeAI (Plan) is never used in a room: a Plan route is refused when it is chosen and again at lane start.
 
 ### 7.2 The stepper
 
@@ -102,7 +104,7 @@ The chief calls `put_plan` (`ultra/plan.rs`). Everything is validated before any
 
 ### 7.3 Daemon-owned git
 
-`room/git/` runs every git operation. The models never get git (`NO_GIT` stays in force for bash, background jobs and `git_operator`). Ops (`GitKind`) are `CreateBranch`, `PrepareLane`, `CommitLane`, `SyncIntWorktree`, `RemoveWorktree`, `DeleteBranch`; M12 adds `BuildCandidate`, `RunTests` (not a git op, so it runs without the repo lock), `FastForward`, `StartConflict`, `CommitConflict` and `Land`. `ReleaseLane` frees a lane's worktree and task branch once the task integrates or is dropped.
+`room/git/` runs every git operation. The coders, reviewer and tester never get git (`NO_GIT` stays in force for their bash, background jobs and `git_operator`); the chief runs plain git only while no goal has work in flight. Ops (`GitKind`) are `CreateBranch`, `PrepareLane`, `CommitLane`, `SyncIntWorktree`, `RemoveWorktree`, `DeleteBranch`; M12 adds `BuildCandidate`, `RunTests` (not a git op, so it runs without the repo lock), `FastForward`, `StartConflict`, `CommitConflict` and `Land`. `ReleaseLane` frees a lane's worktree and task branch once the task integrates or is dropped.
 
 - One op at a time per room, under the per-repo cross-process lock `<git-common-dir>/koma-ultra.lock` (`git/lock.rs`).
 - Each op is written to the journal (`ultra_git_ops`, `state = intent`) in the same transaction that emits its Effect (`git/journal.rs`). The actor runs it off the transaction and posts `GitDone`, which `ultra/apply.rs` records while advancing the task in one transaction.
@@ -116,16 +118,16 @@ A `code-reviewer` who is not the author gets a read-only `review` assignment roo
 ### 7.5 Test gate, merge queue, conflicts, finish, land (M12, checked at M15)
 
 - **Candidate.** A task that passed review waits in `review_passed`. One task at a time holds the test lease (`testing`), first in first out. `BuildCandidate` merges the task branch with `--no-ff` onto the integration head, in the one detached test worktree. A conflict there aborts the merge cleanly and sends the task to `conflict`.
-- **Tests.** `RunTests` runs the test command with a timeout (`timeout_s`). The command is the plan's `test_command` (the soft checklist slot) or one detected from the repository's marker files. A failed or timed-out run sends the task back to its coder. With no command at all, nothing runs and the finish rule says so.
+- **Tests.** `RunTests` runs the test command with a timeout (`timeout_s`). The command is the plan's `test_command` (the soft checklist slot) or one detected from each repo's marker files. A failed or timed-out run sends the task back to its coder. With no command at all, nothing runs and the finish rule says so.
 - **Tester.** The `code-tester` gives a verdict and may add tests. Its tests are committed in the author's still-held worktree, and the candidate is built and tested again. Each infrastructure step (build, test run, commit) gets two tries; the tester gets three runs without a report.
 - **Merge queue.** `merge_ready` tasks wait in one serial FIFO queue, one item at a time. The integration ref moves by compare-and-swap, and only for a candidate tested on the head it is about to move. If the head has moved, the task goes back to `review_passed`, is rebuilt and retested. Only a commit that was tested as merged integrates.
 - **Conflicts.** `StartConflict` merges the integration head into the author's branch and leaves the markers in the author's worktree. The author resolves them. `CommitConflict` checks the markers are gone and commits the resolution. Past `max_conflict_rounds` (3 in ultracode) the task is `blocked`.
 - **Limits.** Past `max_review_rounds` (2 in ultracode) a task is `blocked`. The limits come from the manifest `[limits]`.
 - **Finish rule.** The `group_finish` tool runs the ultracode `assert_finishable` (`policy/ultracode/mod.rs`). It needs, in this order: every task `integrated` or `dropped` (a dropped task has a reason), at least one task `integrated`, an empty merge queue with no git op in flight, a passing latest test run on the current integration head (with `final_full_test`), no lane worktree with uncommitted work (a dropped task's worktree is not checked), and the clerk's open flags acknowledged. A held task never counts as finished.
-- **Land.** `/land` first opens a dry run (`LandDryRun`, `ultra/land.rs::dry_run`). It shows the target and its tip, whether a fast-forward is possible, the tasks, commits, lines and files, whether a passing test run covers the integration head, whether the primary tree is clean, the unfinished tasks, and whether the target is the default branch. It ends in "would land" or "would refuse: <reason>".
+- **Land.** `/land` first opens a dry run (`LandDryRun`, `ultra/land.rs::dry_run`). It lists every repo in scope with a tick or cross (clean tree, fresh tests, fast-forward possible, branch not checked out elsewhere), the tasks, commits, lines and files, and the unfinished tasks. Any cross means no Yes button and nothing lands. It ends in "would land" or "would refuse: <reason>"; with no confirmed goal it refuses with "no goal".
   The confirm defaults to No. A yes sends `Land` with the single-use token the dry run issued.
-  The real land is two checks in order. `land::start` refuses on the room's own state: already landed, nothing integrated, unfinished tasks, a git op or the queue still busy, an empty hard target slot, or a target that is not a branch. Then `merge::land_blocker` checks git: the integration branch exists, the default branch has its own confirm, the primary tree is clean, the target is an ancestor of the integration branch, and the target is not checked out in another worktree.
-  `merge::land` then moves the target. A target that does not exist is created from the base commit (the only time the land writes a new branch). A checked-out target moves with `merge --ff-only`; any other target moves with a compare-and-swap `update-ref`. Nothing is pushed.
+  The real land is two checks in order. `land::start` refuses on the room's own state: already landed, nothing integrated, unfinished tasks, a git op or the queue still busy, no confirmed goal, or a goal that is not a branch. Then `merge::land_blocker` checks git: the integration branch exists, the default branch has its own confirm, the primary tree is clean, the target is an ancestor of the integration branch, and the target is not checked out in another worktree.
+  `merge::land` then moves the goal's branch. One yes fast-forwards every repo in one journaled op. A goal branch that does not exist is created from each repo's base commit (the only time the land writes a new branch). A checked-out target moves with `merge --ff-only`; any other target moves with a compare-and-swap `update-ref`. Nothing is pushed.
   The dry run and the real land both call `merge::land_blocker`, and a test checks that they agree.
   Land does not itself require a fresh test run. The dry run reports whether one covers the head; the finish rule is what requires it.
 
@@ -173,7 +175,7 @@ The global store (`<data>/ultra/`) is never touched by a wipe. Security and casu
 | Entry, gate, remembered preset | `src-agent/src/room/ultra/entry.rs` |
 | Store, layers, budget, proposer | `src-agent/src/room/ultra/{preset_store,layer,budget,proposer}.rs` |
 | Policies | `src-agent/src/room/policy/` |
-| Checklist and target | `src-agent/src/room/policy/{checklist,target,paths}.rs` |
+| Checklist and goal gate | `src-agent/src/room/policy/{checklist,target,paths}.rs` |
 | Admission | `src-agent/src/room/actor/admission.rs` |
 | Ultracode engine | `src-agent/src/room/ultra/{plan,stepper,apply,recover,store}.rs` |
 | Test gate, merge queue, conflicts | `src-agent/src/room/ultra/{gate,swarm}.rs` |

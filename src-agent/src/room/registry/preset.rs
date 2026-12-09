@@ -164,7 +164,7 @@ fn check_standalone(dir: &str, m: &PresetMeta) -> Result<(), String> {
         && m.host.git == "daemon"
         && !m.checklist.iter().any(|s| s.slot == "target_branch" && s.hard)
     {
-        return err("a preset whose daemon runs git must declare checklist slot 'target_branch' with hard = true".into());
+        return err("a preset whose daemon runs git must declare the goal slot 'target_branch' as hard".into());
     }
     if let Some(k) = m.routing.keys().find(|k| !ROUTING_KINDS.contains(&k.as_str())) {
         return err(format!("unknown routing kind '{k}'"));

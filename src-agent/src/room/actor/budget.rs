@@ -305,7 +305,7 @@ impl RoomActor {
             return self.emit(RoomEvent::Notice("This goal has no spend limit.".into()));
         };
         if self.coordinator.active_brief().is_none() {
-            return self.emit(RoomEvent::Notice("There is no goal yet; the raise is for a goal.".into()));
+            return self.emit(RoomEvent::Notice("No goal yet, so there is nothing to raise. Tell the chief what to build first.".into()));
         }
         let id = format!("gb-{:x}", now_ms());
         let to = limit + extra + delta;

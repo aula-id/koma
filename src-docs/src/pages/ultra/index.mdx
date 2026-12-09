@@ -16,7 +16,7 @@ Type `/ultra`. The first time, koma asks which team this chat should use:
 | Team | What it is |
 |---|---|
 | Casual | A small team that works in your own folder, next to your chat. |
-| Ultracode | A swarm of coders. Each works in its own copy of the repository. Reviewers and testers check the work before it is merged. |
+| Ultracode | A swarm of coders. Each works in its own copy of your repo, or of each repo in your folder. With no goal the chief just codes with you like a normal chat. Reviewers and testers check the work before it is merged. |
 | Security | The security lab: probe, verify, report. |
 
 Each chat remembers its team. Later, `/ultra` opens that room straight away. Type `/ultra` again, or `/leave`, to go back to the chat.
@@ -36,7 +36,7 @@ The chief can suggest a helper or a model. A suggestion is only a question. Noth
 
 ## Starting over
 
-`/clear` deletes the current room, in every team. The chat, the tasks and the shelf go, and in the ultracode team so do its worktrees and `ultra/<id>/*` branches. It cannot be undone, so koma lists what would be deleted and asks first. The answer starts as No. Work already landed on the target branch is not touched, and your helpers, models and limits are kept. After a yes, the team picker opens: pick the same team or another one for a fresh room. Esc there goes back to the coding chat, and the next `/ultra` shows the picker.
+`/clear` deletes the current room, in every team. The chat, the tasks and the shelf go, and in the ultracode team so do its worktrees and `ultra/<id>/*` branches. It cannot be undone, so koma lists what would be deleted and asks first. The answer starts as No. Work already landed on the goal's branch is not touched, and your helpers, models and limits are kept. After a yes, the team picker opens: pick the same team or another one for a fresh room. Esc there goes back to the coding chat, and the next `/ultra` shows the picker.
 
 ## More
 

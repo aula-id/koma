@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, test, beforeEach, afterEach } from "bun:test"
 import { act, useMemo, useState } from "react"
 import { SyntaxStyle } from "@opentui/core"
 import { useRenderer } from "@opentui/react"
@@ -6,6 +6,12 @@ import { testRender } from "@opentui/react/test-utils"
 import { Chat, chipLayout, fitHeader, fitReadout, fitTip, shortModel, steerHeader, steerLine, steerRows, STEER_ROWS, tipReveal, TRANSCRIPT_MIN, usageParts } from "./chat.tsx"
 import { fold, type ChatMessage, type Snapshot } from "./protocol.ts"
 import { themeFor } from "./theme.ts"
+import { withTips } from "./tips-test-helper.ts"
+
+// These tests look at the tips line, which is off unless /tips turned it on.
+let restoreTips = () => {}
+beforeEach(() => { restoreTips = withTips(true) })
+afterEach(() => restoreTips())
 
 type Request = Record<string, any>
 

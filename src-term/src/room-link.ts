@@ -9,7 +9,6 @@ const audienceOf = (value: unknown): Audience | undefined => value === "user" ||
 export type RoomFrame =
   | ({ type: "hello"; kind: string } & Partial<HelloInfo>)
   | { type: "checklist"; slots: ChecklistSlot[] }
-  | { type: "target_ask"; ask: TargetAsk }
   | { type: "chief"; text: string }
   | { type: "lane"; avatar: string; text: string }
   | { type: "visible"; author: string; text: string; audience?: Audience }
@@ -81,8 +80,6 @@ export type HelloInfo = { preset: string; layout: string; commands: string[]; li
 /** What a checklist slot holds: a branch, a branch to create, or the workspace itself. */
 export type TargetValue = { kind: string; name?: string; from?: string; scope?: string[] }
 export type ChecklistSlot = { slot: string; hard: boolean; value?: TargetValue; set_by?: string; locked_by?: string }
-/** The target card's facts: where the user is and what they may pick. */
-export type TargetAsk = { reason: string; current: string; default_branch: string; candidates: string[]; repo: boolean; detached?: string }
 
 /**
  * One task of the swarm, as the dashboard rows need it. Specs, diffs and test output are never here (design §11.5).
@@ -118,7 +115,13 @@ export type SwarmStatus = {
   goal_held?: boolean
   /** Every repo of the goal. Only sent when there are several. */
   repos?: RepoStatus[]
+  /** Scouting runs (read-only investigations), newest first, at most 20. Absent when there are none. */
+  scouts?: ScoutRun[]
+  /** Something is integrated and not landed yet. False hides the Land row. Older daemons say nothing (read as true). */
+  landable?: boolean
 }
+/** One scouting run: who, what (first line of the ask) and how it stands. */
+export type ScoutRun = { avatar: string; summary: string; status: "running" | "done" | "failed" }
 
 /** What a hold, resume, drop or retry did (`task_action`). `task` is empty for a goal-level action. */
 export type TaskAction = {
@@ -198,6 +201,10 @@ export function swarmOf(v: unknown): SwarmStatus | undefined {
     const integ = x.integration && typeof x.integration === "object" ? x.integration as Record<string, unknown> : {}
     return { repo: String(x.repo ?? ""), short: String(x.short ?? ""), branch: String(integ.branch ?? ""), head: String(integ.head ?? ""), queue: num(x.queue), test_command: String(x.test_command ?? "") }
   })
+  const scouts = rows(r.scouts).slice(0, 20).map((x): ScoutRun => ({
+    avatar: String(x.avatar ?? ""), summary: String(x.summary ?? "").slice(0, 80),
+    status: x.status === "done" ? "done" : x.status === "failed" ? "failed" : "running",
+  }))
   return {
     phase: String(r.phase ?? "plan"),
     counts: { total: num(c.total), queued: num(c.queued), coding: num(c.coding), review: num(c.review), test: num(c.test), merge: num(c.merge), integrated: num(c.integrated), dropped: num(c.dropped), held: num(c.held) },
@@ -209,6 +216,8 @@ export function swarmOf(v: unknown): SwarmStatus | undefined {
     test_command: String(r.test_command ?? ""),
     goal_held: r.goal_held === true,
     ...(repos.length ? { repos } : {}),
+    ...(scouts.length ? { scouts } : {}),
+    landable: r.landable !== false,
   }
 }
 
@@ -494,20 +503,6 @@ export function parseRoomFrame(value: unknown): RoomFrame | null {
     const slots = Array.isArray(checklist.slots) ? checklist.slots as Record<string, unknown>[] : []
     return { type: "checklist", slots: slots.map(slotOf) }
   }
-  const ask = body("target_ask")
-  if (ask) {
-    return {
-      type: "target_ask",
-      ask: {
-        reason: String(ask.reason ?? ""),
-        current: String(ask.current ?? ""),
-        default_branch: String(ask.default_branch ?? ""),
-        candidates: Array.isArray(ask.candidates) ? (ask.candidates as unknown[]).map(String).slice(0, 64) : [],
-        repo: ask.repo !== false,
-        detached: typeof ask.detached === "string" ? ask.detached : undefined,
-      },
-    }
-  }
   const chief = body("chief")
   if (chief) return { type: "chief", text: String(chief.text ?? "") }
   const lane = body("lane_chat")
@@ -785,16 +780,6 @@ export class RoomLink {
     this.send({ set_model: { avatar, lane, model } })
   }
 
-  /** The user's answer to the target card. Only a user frame fills the slot. */
-  setTarget(target: TargetValue, confirmDefaultBranch = false): void {
-    this.send({ set_target: { target, confirm_default_branch: confirmDefaultBranch } })
-  }
-
-  /** Empty the target slot, or decline to set one ("not now"). */
-  clearTarget(): void {
-    this.send("clear_target")
-  }
-
   getChecklist(): void {
     this.send("get_checklist")
   }
@@ -819,8 +804,8 @@ export class RoomLink {
     this.send({ git_init: { token, yes } })
   }
 
-  /** `/target`: ask the daemon to open the target card. */
-  askTarget(): void {
+  /** `/target` (optional): ask the daemon to open the goal overlay. */
+  askGoal(): void {
     this.send("ask_target")
   }
 

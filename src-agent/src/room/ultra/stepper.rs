@@ -54,6 +54,25 @@ pub fn start(registry: &Registry, work: &Work, assignment: Assignment) -> Vec<Ef
     ]
 }
 
+/// ` (repo)` when the goal spans more than one repo, so a note says where the task lives; empty otherwise.
+pub fn repo_tag(conn: &Connection, t: &Task) -> String {
+    let rows = store::repo_rows(conn).unwrap_or_default();
+    if rows.len() < 2 {
+        return String::new();
+    }
+    let last = |s: &str| s.rsplit('/').next().unwrap_or(s).to_string();
+    let name = match rows.iter().find(|r| r.repo == t.repo) {
+        Some(r) if r.repo == crate::room::git::DOT => last(&r.path),
+        _ => last(&t.repo),
+    };
+    format!(" ({name})")
+}
+
+/// A progress line for one task: posted once per `step` and `round` of that task.
+pub fn task_note(t: &Task, step: &str, round: &str, text: String) -> Effect {
+    Effect::note(&t.work_id, format!("ultra-note:{step}:{}:{round}", t.id), text)
+}
+
 /// Insert a new assignment for `avatar`.
 pub fn new_assignment(conn: &Connection, work: &Work, avatar: &str, kind: AssignmentKind, key: &str, prompt: String) -> R<Assignment> {
     let a = Assignment {
@@ -211,7 +230,9 @@ fn review(c: &StepCtx<'_>, t: &Task, cfg: &super::Cfg, used: &mut HashSet<String
     let rejects: Vec<&(String, String, String)> = votes.iter().filter(|v| v.1 == "reject").collect();
     if !rejects.is_empty() {
         let must_fix = must_fix_of(c, &t.id, &rejects);
-        return rework(c, t, cfg, must_fix);
+        let mut fx = vec![task_note(t, "review-failed", &round.to_string(), format!("{} needs changes from review", t.id))];
+        fx.extend(rework(c, t, cfg, must_fix)?);
+        return Ok(fx);
     }
     let reviews = reviews_of(c.work, &t.id, round);
     if reviews.iter().any(|a| a.status.is_pending()) {
@@ -220,13 +241,7 @@ fn review(c: &StepCtx<'_>, t: &Task, cfg: &super::Cfg, used: &mut HashSet<String
     let approvals = votes.iter().filter(|v| v.1 == "approve").count();
     if approvals >= cfg.quorum {
         store::set_phase(c.conn, &t.id, phase::REVIEW_PASSED)?;
-        return Ok(vec![Effect::Visible {
-            author: "chief".to_string(),
-            text: format!("Task {} passed review.", t.id),
-            nonce: format!("ultra-reviewed:{}:{}:{}", c.work.id, t.id, t.head12()),
-            work_id: c.work.id.clone(),
-            audience: Audience::Team,
-        }]);
+        return Ok(vec![task_note(t, "reviewed", &t.head12(), format!("{} passed review", t.id))]);
     }
     if reviews.len() >= 4 {
         let why = format!("reviewers ended {} times on task {} without a verdict.", reviews.len(), t.id);

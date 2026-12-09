@@ -7,7 +7,7 @@
 use rusqlite::Connection;
 use serde_json::Value;
 
-use super::stepper::{code_prompt, new_assignment, start};
+use super::stepper::{code_prompt, new_assignment, repo_tag, start, task_note};
 use super::{env_for, gate, task_env};
 use super::store::{self, phase};
 use super::{code_key, latest_code, R};
@@ -120,7 +120,11 @@ fn prepared(conn: &Connection, registry: &Registry, task_id: &str, v: &Value) ->
     let n = latest_code(&work, task_id).map_or(0, |(n, _)| n) + 1;
     let branch = t.branch.clone().unwrap_or_default();
     let a = new_assignment(conn, &work, &owner, AssignmentKind::Code, &code_key(task_id, n), code_prompt(&t, &branch))?;
-    Ok(start(registry, &work, a))
+    let mut fx = start(registry, &work, a);
+    if n == 1 {
+        fx.push(task_note(&t, "started", "1", format!("{} started {}{}", registry.display_of(&owner), t.id, repo_tag(conn, &t))));
+    }
+    Ok(fx)
 }
 
 fn committed(conn: &Connection, _shelf: &Shelf, task_id: &str, v: &Value) -> R<Vec<Effect>> {
@@ -141,7 +145,7 @@ fn committed(conn: &Connection, _shelf: &Shelf, task_id: &str, v: &Value) -> R<V
         let finding = format!("edits outside owned_paths ({}): {}. Revert them; ask the Chief if another task should own that file.", t.local_paths().join(", "), outside.join(", "));
         store::put_vote(conn, task_id, t.review_round, "daemon", "reject", &format!("auto:{finding}"))?;
     }
-    Ok(Vec::new())
+    Ok(vec![task_note(&t, "committed", &head12, format!("{task_id} committed, now in review"))])
 }
 
 fn commit_failed(conn: &Connection, registry: &Registry, task_id: &str, error: &str, kind: &str) -> R<Vec<Effect>> {
@@ -200,14 +204,14 @@ fn integrated(conn: &Connection, registry: &Registry, task_id: &str, v: &Value) 
             fx.push(Effect::Git(op));
         }
     }
-    if let Some(work) = work_store::work_by_id(conn, &t.work_id)? {
-        fx.push(Effect::Visible {
-            author: "chief".to_string(),
-            text: format!("Task {} is integrated at {}.", t.id, head.chars().take(8).collect::<String>()),
-            nonce: format!("ultra-integrated:{}:{}", work.id, t.id),
-            work_id: work.id,
-            audience: Audience::Team,
-        });
+    // The goal's own count: tasks integrated over the tasks that were not dropped.
+    let all = store::tasks_of(conn, &t.work_id)?;
+    let live = all.iter().filter(|o| o.phase != phase::DROPPED).count();
+    let done = all.iter().filter(|o| o.phase == phase::INTEGRATED).count();
+    fx.push(task_note(&t, "integrated", "1", format!("{} integrated · {done}/{live}", t.id)));
+    if live > 0 && done == live {
+        let text = if live == 1 { "The task is integrated. /land when you're ready.".to_string() } else { format!("All {live} tasks integrated. /land when you're ready.") };
+        fx.push(Effect::note(&t.work_id, format!("ultra-note:all-integrated:{}:{live}", t.work_id), text));
     }
     Ok(fx)
 }

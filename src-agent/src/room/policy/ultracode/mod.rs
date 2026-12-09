@@ -29,7 +29,7 @@ const SPECIALISTS: [&str; 3] = ["coder", "code-reviewer", "code-tester"];
 /// What a reviewer or an investigation gets when it tries to change a file or run a command.
 pub const READ_ONLY_REFUSAL: &str = "Refused: this lane only reads. Use read, grep, glob and dir_list, and report what you found.";
 /// What a chat lane gets: ultracode never edits the user's own branch from a conversation.
-pub const CHAT_REFUSAL: &str = "Refused: chat lanes in /ultra only read. Code changes are made by coders in their own worktrees, from the Chief's plan.";
+pub const CHAT_REFUSAL: &str = "Refused: this side chat only reads. Ask the chief to make the change (it edits directly, or hands it to the team once a goal is confirmed).";
 
 pub struct UltracodePolicy;
 

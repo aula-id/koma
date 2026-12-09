@@ -7,7 +7,7 @@
 schema = 1
 id = "ultracode"
 display = "Ultracode"
-summary = "A coder swarm: plan, parallel worktrees, review, test, merge queue."
+summary = "A coder swarm for one repo or many: plan, parallel worktrees, review, test, merge queue."
 layout = "swarm"
 workflow = "ultracode"
 order = 2
@@ -22,7 +22,7 @@ kind = "coder"
 prefix = "coder-"
 role = "coder"
 
-# Code work waits for the target branch, and the plan freezes its base from it.
+# The goal's branch. Only the user's yes fills it. Empty means no goal: the chief is a normal coding agent, and only the team machinery (coders, put_plan, land) waits for a goal.
 [[checklist]]
 slot = "target_branch"
 hard = true

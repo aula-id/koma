@@ -70,6 +70,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "/notification",
         "Search saved session and App notifications",
     ),
+    ("/tips", "Show or hide the tips line (saved for every chat)"),
     ("/help", "List the available commands"),
     ("/update", "Install the latest koma and reopen this session"),
     ("/quit", "Quit koma"),
@@ -200,6 +201,9 @@ pub enum Command {
     Bash,
     /// Open the `/todo` task-panel (read-only view of session todos). Takes no args.
     Todo,
+    /// `/tips`: the OpenTUI terminal flips the tips line itself when it sees the line typed. A daemon that
+    /// still gets it (run from `/help`) only says where to type it.
+    Tips,
     /// Change the session's working directory to the held path (Phase 8). The
     /// USER path is UNRESTRICTED — no workspace allow-list check (the user is
     /// trusted); resolution is shell-like (`[N]` / absolute / relative-to-cwd).
@@ -312,6 +316,7 @@ pub fn parse_with(line: &str, gate: bool) -> Command {
         "skill" => Command::Skill(rest.to_string()),
         "bash" => Command::Bash,
         "todo" => Command::Todo,
+        "tips" => Command::Tips,
         "cd" => Command::Cd(rest.to_string()),
         "adddir" => Command::AddDir(rest.to_string()),
         "internet" => Command::Internet(InternetMode::from_token(rest)),

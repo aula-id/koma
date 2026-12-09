@@ -1,6 +1,6 @@
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { expect, test } from "bun:test"
+import { expect, test, beforeEach, afterEach } from "bun:test"
 import { act, useMemo, type ReactNode } from "react"
 import { useRenderer } from "@opentui/react"
 import { SyntaxStyle } from "@opentui/core"
@@ -12,6 +12,12 @@ import { QuitScreen } from "./quit.tsx"
 import { fold } from "./protocol.ts"
 import { themeFor } from "./theme.ts"
 import { writeFileSync } from "node:fs"
+import { withTips } from "./tips-test-helper.ts"
+
+// The overlay order is measured from the Koma row; the tips row is off unless /tips turned it on.
+let restoreTips = () => {}
+beforeEach(() => { restoreTips = withTips(true) })
+afterEach(() => restoreTips())
 
 const menuModes = [
  {Effort:{options:["default","xhigh","high","medium","low"],selected:1,note:"Reasoning stays on"}},

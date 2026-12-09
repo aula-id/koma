@@ -122,3 +122,10 @@ fn up_down_recalls_and_pages_scroll_in_the_keybinding_list() {
     assert_eq!(find("PgUp/PgDn, wheel"), Some("Scroll the transcript"));
     assert_eq!(find("Up/Down/wheel"), None);
 }
+
+#[test]
+fn tips_is_a_listed_command_that_parses() {
+    assert_eq!(parse("/tips"), Command::Tips);
+    assert!(COMMANDS.iter().any(|(n, _)| *n == "/tips"));
+    assert!(palette_matches("/ti").iter().any(|(n, _)| *n == "/tips"));
+}

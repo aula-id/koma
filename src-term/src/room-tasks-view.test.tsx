@@ -280,7 +280,7 @@ test("land in the list asks for the dry run and shows its report above the defau
   const r = await dashboard({ dry }, calls)
   await r.down(6)
   await r.enter()
-  const text = await r.shows("Land Ultracode's work onto feat/login?")
+  const text = await r.shows("Land the work onto feat/login?")
   expect(calls).toEqual([["land_dry"]])
   expect(text).toContain("Moves    2 tasks, 3 commits, +50 −4 in 6 files")
   expect(text).toContain("Tests    not fresh: tests ran on an older head")
@@ -368,4 +368,89 @@ test("a confirm over /tasks keeps the page on screen with the confirm at the bot
   await settle()
   await act(async () => { await view.dispose() })
   expect(calls).toEqual([])
+})
+
+const scouting: SwarmStatus = { ...swarm, counts: { ...swarm.counts, total: 0, queued: 0, coding: 0 }, tasks: [], task_count: 0, scouts: [{ avatar: "coder-alice", summary: "map the player service", status: "running" }, { avatar: "coder-bob", summary: "read the gateway", status: "done" }] }
+
+test("a Scouting section sits above the tasks with avatar, summary and state, and the empty list says what is happening", async () => {
+  const r = await open("/tasks", {}, [], undefined, { swarm: scouting })
+  await r.enter()
+  const text = await r.shows("Scouting")
+  await r.close()
+  expect(text).toContain("Scouting · 1 running")
+  expect(text).toContain("◐ coder-alice ·")
+  expect(text).toContain("map the player service · scouting")
+  expect(text).toContain("✓ Bob")
+  expect(text).toContain("read the gateway · done")
+  expect(text).toContain("A coder is scouting. The tasks show up here once the chief plans them.")
+  expect(text).not.toContain("No tasks yet")
+  const rows = text.split("\n")
+  expect(rows.findIndex((l) => l.includes("Scouting ·"))).toBeLessThan(rows.findIndex((l) => l.includes("A coder is scouting")))
+})
+
+test("with no scouts and no tasks the list still asks for a goal", async () => {
+  const r = await open("/tasks", {}, [], undefined, { swarm: { ...scouting, scouts: undefined } })
+  await r.enter()
+  const text = await r.shows("No tasks yet")
+  await r.close()
+  expect(text).not.toContain("Scouting")
+})
+
+test("the Scouting section goes above the task table when both exist", async () => {
+  const r = await open("/tasks", {}, [], undefined, { swarm: { ...swarm, scouts: scouting.scouts } })
+  await r.enter()
+  const text = await r.shows("Scouting")
+  await r.close()
+  const rows = text.split("\n")
+  expect(rows.findIndex((l) => l.includes("Scouting ·"))).toBeLessThan(rows.findIndex((l) => l.includes("token refresh")))
+  expect(rows.findIndex((l) => /task +title +coder +state/.test(l))).toBeLessThan(rows.findIndex((l) => l.includes("token refresh")))
+})
+
+test("the Land row is shown only when something is landable", async () => {
+  for (const [landable, shown] of [[true, true], [false, false]] as const) {
+    const r = await open("/tasks", {}, [], undefined, { swarm: { ...swarm, landable } })
+    await r.enter()
+    const text = await r.shows("Drop the goal")
+    await r.close()
+    expect(text.includes("Land onto feat/login")).toBe(shown)
+  }
+})
+
+test("tasks update live through the phases and the cost stays on the row after the goal is done", async () => {
+  let set!: (next: SwarmStatus) => void
+  function Live() {
+    const [s, setS] = useState<SwarmStatus>(swarm)
+    set = setS
+    return <Harness initial="/tasks" over={{ tasks: { data: none, io: recorder([]) }, swarm: s }} />
+  }
+  let view!: Awaited<ReturnType<typeof testRender>>
+  await act(async () => { view = await testRender(<Live />, { width: 120, height: 40 }) })
+  const settle = async () => { await act(async () => { await new Promise((r) => setTimeout(r, 60)); await view.renderOnce(); await new Promise((r) => setTimeout(r, 30)); await view.renderOnce() }) }
+  await settle()
+  await act(async () => { await view.mockInput.pressEnter() })
+  await settle()
+  expect(view.captureCharFrame()).toMatch(/t2 +token refresh +alice +code/)
+  const next = (phase: string, over: Partial<SwarmTask> = {}): SwarmStatus => ({ ...swarm, tasks: swarm.tasks.map((t) => (t.id === "t2" ? { ...t, phase, ...over } : t)) })
+  await act(async () => { set(next("review")) })
+  await settle()
+  expect(view.captureCharFrame()).toMatch(/t2 +token refresh +alice +review/)
+  await act(async () => { set(next("integrated", { spend_usd: 2.5 })) })
+  await settle()
+  const done = view.captureCharFrame()
+  await act(async () => { await view.dispose() })
+  expect(done).toMatch(/✓ t2 +token refresh +alice +done +\+120 −4 +5f +\$2\.50/)
+})
+
+test("with several repos the repo column shows and the id never touches it", async () => {
+  const repos = [{ repo: "dsm5", short: "kantara-dsm5", branch: "", head: "", queue: 0, test_command: "" }, { repo: "rpx/kantara-player", short: "kantara-player", branch: "", head: "", queue: 0, test_command: "" }]
+  const several: SwarmStatus = { ...swarm, repos, tasks: [task("map-dsm5", "map the dsm5 service", "coding", "coder-alice", { repo: "dsm5", spend_usd: 0.4 }), task("map-player", "map the player", "review", "coder-bob", { repo: "rpx/kantara-player", spend_usd: 1.2 })] }
+  const r = await open("/tasks", {}, [], undefined, { swarm: several })
+  await r.enter()
+  const text = await r.shows("map-player")
+  await r.close()
+  expect(text).toMatch(/task +repo +title +coder +state/)
+  expect(text).toMatch(/map-dsm5 +kantara-dsm5 +map the dsm5 service/)
+  expect(text).toMatch(/map-player +kantara-player +map the player/)
+  expect(text).not.toContain("map-dsm5kantara")
+  expect(text).toContain("$1.20")
 })

@@ -260,3 +260,26 @@ test("the security layout never shows the running line, even with a lane busy", 
   expect(text).toContain("Koma | secure room")
   expect(text).not.toMatch(RUNNING)
 })
+
+test("the agents box has one row per coder: no blank line under a coder with nothing to say", async () => {
+  const hello: HelloInfo = { ...casual, lineup: [...casual.lineup, member("coder-alice", "coder", "success", "Alice", "AL"), member("coder-bob", "coder", "success", "Bob", "BO"), member("coder-carol", "coder", "success", "Carol", "CA")], lineup_total: 6 }
+  const view = await mount({ hello, panes: { ...panes, table: [lane("coder-alice", "idle"), lane("coder-bob", "idle"), lane("coder-carol", "idle")], events: [], nowMs: 0 } as any }, { width: 120, height: 30 })
+  const text = await shot(view, "carol")
+  await end(view)
+  const at = (name: string) => text.split("\n").findIndex((l) => new RegExp(`· ${name} `).test(l))
+  expect(at("alice")).toBeGreaterThan(0)
+  // The next coder is on the very next row.
+  expect(at("bob")).toBe(at("alice") + 1)
+  expect(at("carol")).toBe(at("bob") + 1)
+})
+
+test("a coder with a task keeps its second line under the name", async () => {
+  const hello: HelloInfo = { ...casual, lineup: [...casual.lineup, member("coder-alice", "coder", "success", "Alice", "AL"), member("coder-bob", "coder", "success", "Bob", "BO")], lineup_total: 5 }
+  const view = await mount({ hello, panes: { ...panes, table: [lane("coder-alice", "running", "code: fix the login form"), lane("coder-bob", "idle")], events: [], nowMs: 0 } as any }, { width: 120, height: 30 })
+  const text = await shot(view, "fix the login form")
+  await end(view)
+  const rows = text.split("\n")
+  const alice = rows.findIndex((l) => /alice/.test(l))
+  expect(rows[alice + 1]).toContain("fix the login form")
+  expect(rows.findIndex((l) => /· bob /.test(l))).toBe(alice + 2)
+})
