@@ -204,7 +204,7 @@ pub fn typed_tool(kind: &str) -> Option<(String, Value)> {
                     "properties": { "id": { "type": "string" }, "reason": { "type": "string", "description": "At least 20 characters" } } } }),
                 false,
             );
-            "Record the plan: the tasks, the paths each owns, and what each waits for. Needs the user's target branch."
+            "Record the plan: the tasks, the paths each owns, and what each waits for. Needs a goal the user has confirmed."
         }
         "review" => {
             f.add("verdict", choice(REVIEW_VERDICTS, "approve to let it merge, reject to send it back"), true);

@@ -29,7 +29,7 @@ export function goalCanSet(preview: GoalPreview): boolean {
 export function cleanupLines(preview: GoalPreview): OverlayLine[] {
   const c = preview.cleanup
   if (!c) return []
-  const out: OverlayLine[] = [{ text: "" }, { text: "The previous goal will be cleaned up first. This deletes:", tone: "warn" }]
+  const out: OverlayLine[] = [{ text: "" }, { text: "Starting this goal first cleans up the last one. This deletes:", tone: "warn" }]
   for (const repo of c.repos) {
     const parts = [
       repo.worktrees.length ? plural(repo.worktrees.length, "worktree") : "",
@@ -37,8 +37,8 @@ export function cleanupLines(preview: GoalPreview): OverlayLine[] {
     ].filter(Boolean)
     if (parts.length) out.push({ text: `  ${repo.short}: ${parts.join(" and ")}` })
   }
-  if (c.tasks || c.queue) out.push({ text: `  ${plural(c.tasks, "task")} and ${plural(c.queue, "merge queue entry", "merge queue entries")}` })
-  if (c.lanes_with_context) out.push({ text: `  what ${plural(c.lanes_with_context, "agent")} remember${c.lanes_with_context === 1 ? "s" : ""} of it (the screen keeps its scrollback)` })
+  if (c.tasks || c.queue) out.push({ text: `  ${plural(c.tasks, "task")} and ${plural(c.queue, "merge slot")}` })
+  if (c.lanes_with_context) out.push({ text: `  the team's memory of it (the screen keeps its scrollback)` })
   if (c.shelf_items) out.push({ text: `  ${plural(c.shelf_items, "shelf item")}` })
   if (c.unmerged.length) {
     out.push({ text: `⚠ Unmerged work will be deleted: ${c.unmerged.join(", ")}`, tone: "warn" })
@@ -52,7 +52,7 @@ export function goalSpec(preview: GoalPreview): OverlaySpec {
   const width = Math.min(SHORT_MAX, Math.max(4, ...preview.rows.map((r) => r.short.length)))
   const lines: OverlayLine[] = []
   if (preview.reason) lines.push({ text: preview.reason })
-  lines.push({ text: `Branch  ${preview.branch || "(not set)"}` })
+  lines.push({ text: `Branch  ${preview.branch || "(pick a name)"}` })
   if (preview.rows.length === 0) lines.push({ text: "No repo picked yet. Press e to pick.", tone: "warn" })
   for (const row of preview.rows) lines.push({ text: goalRowText(row, width), tone: row.ok ? "fg" : "error" })
   for (const row of preview.rows) {
@@ -111,7 +111,7 @@ export function gitInitSpec(ask: GitInitAsk): OverlaySpec {
       { text: "This makes the folder a git repository. It changes nothing else.", tone: "dim" as const },
     ],
     no: "No, not now",
-    yes: "Yes, git init",
+    yes: "Yes, set up git",
   }
 }
 

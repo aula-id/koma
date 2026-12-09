@@ -553,8 +553,8 @@ impl RoomActor {
                 self.invalidate_goal_overlay();
                 self.emit_checklist();
                 let said = match (set.kind.as_str(), set.name) {
-                    ("workspace", _) => "user set target workspace (edit in place)".to_string(),
-                    (_, name) => format!("user set target {}", name.unwrap_or_default()),
+                    ("workspace", _) => "user set the workspace as the goal".to_string(),
+                    (_, name) => format!("user confirmed the goal on {}", name.unwrap_or_default()),
                 };
                 self.tell_chief_of(said);
             }
@@ -574,7 +574,7 @@ impl RoomActor {
                 self.coordinator.cancel_queued_code(&|id| started.contains(id));
                 self.purge_unpending();
                 self.emit_checklist();
-                self.tell_chief_of("user declined to set a target; stay read-only".to_string());
+                self.tell_chief_of("user declined the goal. Nothing changed; keep working on your own, or ask what they want.".to_string());
             }
             Err(text) => self.emit(RoomEvent::Notice(text)),
         }

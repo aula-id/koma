@@ -84,7 +84,7 @@ function ListStage({ swarm, spend, target, result, theme, cursor, onPick, onBack
     <Frame title="tasks" theme={theme} hint="↑↓ choose · Enter open · Esc back">
       <text fg={theme.accent} wrapMode="none">{clip(goalLine(swarm, spend), inner)}</text>
       <text> </text>
-      {!swarm || tasks === 0 ? <text fg={theme.dim} wrapMode="none">No tasks yet. Ask the chief for a plan.</text> : null}
+      {!swarm || tasks === 0 ? <text fg={theme.dim} wrapMode="none">No tasks yet. Tell the chief a goal and it will plan them.</text> : null}
       {items.slice(first, first + room).map((item, n) => {
         const i = first + n
         const mark = i === at ? "▸ " : "  "
@@ -184,7 +184,7 @@ function ConfirmStage({ confirm, theme, onAnswer }: { confirm: Confirm; theme: T
   return <PanelOverlay theme={theme}><ConfirmOverlay theme={theme} spec={spec} onAnswer={onAnswer} tone="warn" /></PanelOverlay>
 }
 
-/** The dashboard. `lanes` tells which owners failed (a retry is offered for them), `target` names the land row. */
+/** The dashboard. `lanes` tells which owners failed (a retry is offered for them), `target` is the goal branch that names the land row. */
 export function TasksView({ theme, swarm, spend, lanes, target, data, io, onBack }: {
   theme: Theme; swarm?: SwarmStatus; spend?: SpendInfo | null; lanes: LaneInfo[]; target: string; data: TasksData; io: TasksIo; onBack: () => void
 }) {

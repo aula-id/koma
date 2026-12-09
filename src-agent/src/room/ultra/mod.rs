@@ -25,7 +25,7 @@
 //! - [`recover`]: settling the write-ahead journal after a crash;
 //! - [`gate`]: the test gate (a lease on the one test worktree, the daemon's own test run, the
 //!   tester), the serial merge queue, and merge conflicts handed back to the author;
-//! - [`land`]: landing the integrated work on the user's target branch.
+//! - [`land`]: landing the integrated work on the goal's branch.
 
 pub mod apply;
 pub mod entry;
@@ -83,7 +83,7 @@ pub const META_GOAL_SEQ: &str = "goal_seq";
 
 /// Said by `put_plan` and `/land` when the room has no git repository to work in.
 pub const NO_REPOS: &str =
-    "No git repository was found in this folder or the two levels below it. Ask the chief to set one up (it can propose `git init`), or open koma inside a repository.";
+    "There is no git repo here yet. Tell the chief what you want to build and it can set one up.";
 
 /// Record where the room works. Idempotent; written when the room opens. The first recorded
 /// root, room id and worktrees folder win (rewriting them would orphan this room's worktrees and

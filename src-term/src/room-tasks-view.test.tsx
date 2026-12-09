@@ -280,7 +280,7 @@ test("land in the list asks for the dry run and shows its report above the defau
   const r = await dashboard({ dry }, calls)
   await r.down(6)
   await r.enter()
-  const text = await r.shows("Land Ultracode's work onto feat/login?")
+  const text = await r.shows("Land the work onto feat/login?")
   expect(calls).toEqual([["land_dry"]])
   expect(text).toContain("Moves    2 tasks, 3 commits, +50 −4 in 6 files")
   expect(text).toContain("Tests    not fresh: tests ran on an older head")

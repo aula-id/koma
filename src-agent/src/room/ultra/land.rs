@@ -1,4 +1,4 @@
-//! Landing the integrated work on the user's target branch (design §8.7).
+//! Landing the integrated work on the goal's branch (design §8.7).
 //!
 //! The target is always the checklist's `target_branch`. `Land` fast-forwards it to the integration
 //! branch and nothing else: it never merges, rebases or pushes. `main` and `master` are allowed when
@@ -95,6 +95,9 @@ fn integrated_count(conn: &Connection) -> R<(usize, bool)> {
 
 /// Why landing is not possible now, or `None`.
 pub fn refusal(conn: &Connection) -> R<Option<String>> {
+    if crate::room::policy::checklist::slot_empty(conn, target::SLOT) {
+        return Ok(Some(crate::room::policy::checklist::NO_GOAL_LAND.to_string()));
+    }
     if landed_of(conn).is_some() {
         return Ok(Some("This work is already landed.".to_string()));
     }
@@ -107,9 +110,6 @@ pub fn refusal(conn: &Connection) -> R<Option<String>> {
     }
     if !store::queue(conn)?.is_empty() || journal::open_intents(conn) > 0 {
         return Ok(Some("A git operation or the merge queue is still busy: land once they are done.".to_string()));
-    }
-    if crate::room::policy::checklist::slot_empty(conn, target::SLOT) {
-        return Ok(Some(crate::room::policy::checklist::REFUSAL.to_string()));
     }
     Ok(None)
 }
@@ -134,9 +134,9 @@ fn room_level(conn: &Connection) -> R<Option<String>> {
     if let Some(why) = refusal(conn)? {
         return Ok(Some(why));
     }
-    let Some(t) = target::value(conn) else { return Ok(Some(crate::room::policy::checklist::REFUSAL.to_string())) };
+    let Some(t) = target::value(conn) else { return Ok(Some(crate::room::policy::checklist::NO_GOAL_LAND.to_string())) };
     if !matches!(t.kind.as_str(), "branch" | "new" | "goal") {
-        return Ok(Some("Ultracode lands on a git branch: this target is not one.".to_string()));
+        return Ok(Some("This goal is not on a git branch, so there is nothing to land.".to_string()));
     }
     Ok(None)
 }
@@ -307,7 +307,7 @@ pub fn start(conn: &Connection, env: &GitEnv, confirm_default: bool) -> R<Vec<Ef
     if let Some(why) = room_refusal(conn)? {
         return Err(why);
     }
-    let Some(t) = target::value(conn) else { return Err(crate::room::policy::checklist::REFUSAL.to_string()) };
+    let Some(t) = target::value(conn) else { return Err(crate::room::policy::checklist::NO_GOAL_LAND.to_string()) };
     let n = journal::with_prefix(conn, "land:")?.len() + 1;
     let op = GitOp {
         op_id: format!("land:{n}"),
@@ -416,7 +416,7 @@ pub fn preflight(conn: &Connection, room: &RoomGit, confirm_default: bool) -> R<
             continue;
         }
         if !gitx::is_repo(&env.repo) {
-            row.problems.push("this folder is not a git repository any more".to_string());
+            row.problems.push(format!("{} is not a git repo any more, so /land cannot include it. Nothing was landed anywhere.", row.short));
             rows.push(row);
             continue;
         }

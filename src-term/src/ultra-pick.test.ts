@@ -8,8 +8,10 @@ const info = (over: Partial<WipeInfo> = {}): WipeInfo => ({ token: "t", lanes_ru
 test("the picker starts on the remembered preset, else the default, and skips what cannot be picked", () => {
   expect(firstRow(FALLBACK_CARDS, null)).toBe(0)
   expect(firstRow(FALLBACK_CARDS, "security")).toBe(2)
-  expect(firstRow(FALLBACK_CARDS, "ultracode")).toBe(0)
-  expect(pickKey(FALLBACK_CARDS, 0, { name: "down" }).selected).toBe(2)
+  // Ultracode opens anywhere, so the fallback card can be picked.
+  expect(firstRow(FALLBACK_CARDS, "ultracode")).toBe(1)
+  expect(FALLBACK_CARDS[1]).toMatchObject({ requires_git: false, available: true })
+  expect(pickKey(FALLBACK_CARDS, 0, { name: "down" }).selected).toBe(1)
   expect(pickKey(FALLBACK_CARDS, 2, { name: "return" })).toEqual({ selected: 2, pick: "security" })
   expect(pickKey(FALLBACK_CARDS, 0, { name: "escape" }).cancel).toBe(true)
 })
@@ -22,7 +24,7 @@ test("the clear confirm lists what is deleted and what stays, with worktrees and
   expect(text).toContain("the chat with the team")
   expect(text).toContain("the tasks")
   expect(text).toContain("the shelf: 14 items")
-  expect(text).toContain("Work already landed on the target is not touched")
+  expect(text).toContain("Work already landed is not touched")
   expect(text).toContain("saved minions and models stay")
   expect(casual.lines).toContain("This cannot be undone.")
   expect(text).not.toContain("worktrees")

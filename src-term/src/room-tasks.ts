@@ -18,6 +18,7 @@ export type ReadRow = { text: string; tone: Tone | "fg" }
 
 /** The goal line: the phases in one row, then what the goal has cost and whether it is paused. */
 export function goalLine(swarm: SwarmStatus | undefined, spend: SpendInfo | null | undefined): string {
+  if (!swarm) return "Goal  none yet · tell the chief what to build"
   const phases = phaseRows(swarm).map((p) => `${p.label} ${p.value}`).join(" · ")
   const cost = spend ? ` · ${money(spend.total.usd)}` : ""
   return `Goal  ${phases}${cost}${swarm?.goal_held ? " · paused" : ""}`
@@ -54,11 +55,14 @@ export type GoalAction = "hold" | "resume" | "drop" | "land"
 export type ListItem = { kind: "task"; task: SwarmTask } | { kind: "goal"; action: GoalAction; label: string }
 
 /** The selectable rows: every task of the window, then the goal rows. */
-export function listItems(swarm: SwarmStatus | undefined, target: string): ListItem[] {
+export function listItems(swarm: SwarmStatus | undefined, branch: string): ListItem[] {
   const items: ListItem[] = (swarm?.tasks ?? []).map((task) => ({ kind: "task" as const, task }))
-  items.push({ kind: "goal", action: swarm?.goal_held ? "resume" : "hold", label: swarm?.goal_held ? "Resume everything" : "Pause everything" })
-  items.push({ kind: "goal", action: "drop", label: "Drop the goal" })
-  items.push({ kind: "goal", action: "land", label: target ? `Land onto ${target}` : "Land (no target branch set)" })
+  // With no goal there is nothing to pause or drop, so only the (inert) land row stays.
+  if (swarm) {
+    items.push({ kind: "goal", action: swarm.goal_held ? "resume" : "hold", label: swarm.goal_held ? "Resume everything" : "Pause everything" })
+    items.push({ kind: "goal", action: "drop", label: "Drop the goal" })
+  }
+  items.push({ kind: "goal", action: "land", label: branch ? `Land onto ${branch}` : "Land (no goal yet)" })
   return items
 }
 

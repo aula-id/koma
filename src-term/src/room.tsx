@@ -37,7 +37,7 @@ import { InertContext, useKeyboard as usePageKeys } from "./room-inert.ts"
 import { ChatBody, ChecklistCard, ChecklistRows, useSpinner } from "./room-chat.tsx"
 import { BudgetPanel } from "./room-budget.tsx"
 import { parseRaise, spendLabel, spendRows } from "./room-budget.ts"
-import { headerTarget, repoCountOf, targetName, targetSlot, targetStrip } from "./room-checklist.ts"
+import { goalBranch, headerTarget, repoCountOf, targetSlot, targetStrip } from "./room-checklist.ts"
 import { vocabFor } from "./room-vocab.ts"
 import { prettyText, toolDigest } from "./room-pretty.ts"
 import { OpeningSplash } from "./loading.tsx"
@@ -372,7 +372,7 @@ export function RoomScreen({
       gitInit={gitAsk ? { ask: gitAsk, onAnswer: (yes) => { setGitAsk(null); link.current?.gitInit(gitAsk.token, yes) } } : null}
       repos={repoCountOf(swarm, repoCount)}
       noRepo={noRepo && repoCountOf(swarm, repoCount) === 0}
-      onAskTarget={() => link.current?.askTarget()}
+      onAskTarget={() => link.current?.askGoal()}
       onGetChecklist={() => link.current?.getChecklist()}
       ultra={ultra}
       proposal={proposal}
@@ -766,7 +766,7 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
     return over(<BrowseScreen view={view} theme={theme} syntaxStyle={ownStyle} data={browse} item={item} onOpenItem={onOpenItem} onRefresh={onBrowse} onBack={() => setFull(null)} />)
   }
   if (view === "tasks" && swarmLayout && tasks) {
-    return over(<TasksView theme={theme} swarm={swarm} spend={spend} lanes={panes.table ?? []} target={targetName(checklist)} data={tasks.data} io={tasks.io} onBack={() => setFull(null)} />)
+    return over(<TasksView theme={theme} swarm={swarm} spend={spend} lanes={panes.table ?? []} target={goalBranch(checklist)} data={tasks.data} io={tasks.io} onBack={() => setFull(null)} />)
   }
   if (view === "lane" && swarmLayout) {
     const tile = laneCard(panes.table ?? [], hello?.lineup, swarm, laneOpen, true)
@@ -807,7 +807,7 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
             changes={changes}
             lineup={hello?.lineup}
             tick={tick}
-            strip={targetStrip(checklist, repos)}
+            strip={targetStrip(checklist, repos, noRepo)}
             banner={banner}
             transcript={<Transcript lines={chiefLines} theme={theme} syntaxStyle={ownStyle} reduced={pressure.reduced} empty={vocab.empty} scrollers={scrollers.current} ink={vocab.ink} />}
           />
@@ -819,7 +819,7 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
             spend={spend}
             changes={changes}
             tick={tick}
-            strip={targetStrip(checklist, repos)}
+            strip={targetStrip(checklist, repos, noRepo)}
             banner={banner}
             transcript={<Transcript lines={lines} theme={theme} syntaxStyle={ownStyle} reduced={pressure.reduced} empty={vocab.empty} scrollers={scrollers.current} ink={vocab.ink} />}
           />
@@ -861,7 +861,7 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
           </box>
         }
         hint={hint ? { text: hint, color: theme.warn } : flash ? { text: flash, color: theme.warn } : banner && !coded ? { text: banner.text, color: spendInk } : null}
-        status={escNotice ? { text: "Esc again clears the draft", color: theme.warn } : ready ? withSpend(coded ? chatStatus(checklist, theme, repos) : { text: `${tally(counts, width - 4 >= 70)}${mark}`, color: theme.success }) : { text: phase, color: phase === "the room closed" ? theme.warn : theme.dim }}
+        status={escNotice ? { text: "Esc again clears the draft", color: theme.warn } : ready ? withSpend(coded ? chatStatus(checklist, theme) : { text: `${tally(counts, width - 4 >= 70)}${mark}`, color: theme.success }) : { text: phase, color: phase === "the room closed" ? theme.warn : theme.dim }}
         popupOpen={options.open && !overlayNode}
         popup={options.open && !overlayNode ? (
           <SuggestPopup
@@ -1211,10 +1211,10 @@ export function inkFor(author: string, theme: Theme, ink?: Record<string, string
   return authorInk(author, theme)
 }
 
-/** The right of the Koma row in the chat layout: the target, red while it is empty. */
-function chatStatus(slots: ChecklistSlot[], theme: Theme, repos = 0): { text: string; color: string } {
-  const head = headerTarget(slots, repos)
-  return head ? { text: head.text, color: head.tone === "error" ? theme.error : theme.success } : { text: "", color: theme.dim }
+/** The right of the Koma row in the chat layout: the goal, dim while there is none. */
+function chatStatus(slots: ChecklistSlot[], theme: Theme): { text: string; color: string } {
+  const head = headerTarget(slots)
+  return head ? { text: head.text, color: head.tone === "dim" ? theme.dim : theme.success } : { text: "", color: theme.dim }
 }
 
 /** The line under the picker once a proposal is over. A refusal arrives as its own notice frame. */

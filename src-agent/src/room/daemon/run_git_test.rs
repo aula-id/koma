@@ -60,7 +60,7 @@ async fn a_plain_folder_opens_with_zero_repos_and_says_no_repos() {
         Arc::clone(&session.registry),
     );
     let said = coordinator.land_prompt().unwrap_err();
-    assert!(said.contains("No git repository was found") && said.contains("open koma inside"), "{said}");
+    assert!(said.contains("no git repo here yet") && said.contains("it can set one up"), "{said}");
     assert!(!said.contains("bind") && !said.contains("reconnect"), "{said}");
 }
 
@@ -103,7 +103,9 @@ async fn a_repo_with_nothing_integrated_says_nothing_is_integrated_not_a_repo_er
     .with_policy(crate::room::policy::resolve(&session.registry.current().preset.workflow).unwrap())
     .with_room_git(config.git);
     let said = coordinator.land_prompt().unwrap_err();
-    assert!(said.starts_with("Nothing is integrated yet"), "{said}");
+    // With no goal, /land says so first; it is not the no-repo text.
+    assert!(said.starts_with("There is no goal to land yet"), "{said}");
+    assert!(!said.contains("no git repo here"), "{said}");
 }
 
 #[tokio::test]

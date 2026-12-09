@@ -85,7 +85,7 @@ test("the ultracode layout is the chat, the agents box, the goal box and the lat
   expect(text).toMatch(/alice +t2 +src\/auth\/refresh\.ts +\+3 −1/)
   const at = (re: RegExp) => text.split("\n").findIndex((l) => re.test(l))
   expect(at(/bob +t1 +src\/login\.tsx/)).toBeLessThan(at(/alice +t2 +src\/auth\/refresh\.ts/))
-  expect(text).toContain("✓ target feat/login")
+  expect(text).toContain("✓ goal feat/login")
   expect(text).toContain("Ask the chief…")
   expect(text).toContain("/tasks · /land · /budget")
 })
@@ -212,7 +212,7 @@ test("/land asks the daemon for the dry run; the report is above a confirm where
   for (const key of ["enter", "n", "esc"]) {
     const answers: boolean[] = []
     r = await open(110, 30, "", { dry: dry(), onLandAnswer: (yes: boolean) => answers.push(yes) })
-    const text = await r.shows("Land Ultracode's work onto feat/login?")
+    const text = await r.shows("Land the work onto feat/login?")
     expect(text).toContain("Moves    5 tasks, 9 commits, +312 −40 in 14 files")
     expect(text).toContain("Tests    fresh on the integration head")
     expect(text).toContain("Tree     clean")
@@ -231,12 +231,12 @@ test("/land asks the daemon for the dry run; the report is above a confirm where
 test("y lands, an arrow then Enter lands, and the default branch shows its warning", async () => {
   const answers: boolean[] = []
   let r = await open(110, 30, "", { dry: dry({ target: "main", default_branch: true }), onLandAnswer: (yes: boolean) => answers.push(yes) })
-  const text = await r.shows("Land Ultracode's work onto main?")
-  expect(text).toContain("⚠ This fast-forwards main, your default branch. Nothing is pushed.")
+  const text = await r.shows("Land the work onto main?")
+  expect(text).toContain("⚠ main is your default branch. Landing moves it. Nothing is pushed.")
   await r.press(() => r.view.mockInput.pressKeys(["y"]))
   await r.close()
   r = await open(110, 30, "", { dry: dry(), onLandAnswer: (yes: boolean) => answers.push(yes) })
-  await r.shows("Land Ultracode")
+  await r.shows("Land the work")
   await r.press(() => r.view.mockInput.pressArrow("right"))
   expect(r.frame()).toContain("▸ [ Yes, land it ]")
   await r.press(() => r.view.mockInput.pressEnter())
@@ -258,16 +258,16 @@ test("a dry run that would refuse shows why and offers only a way back", async (
   expect(answers).toEqual([false])
 })
 
-test("an empty target shows the red strip and header, and says goal when there are several repos", async () => {
+test("no goal shows the dim header and strip, and adds the repo count with several repos", async () => {
   let r = await open(110, 30, "", { checklist: [{ slot: "target_branch", hard: true }] })
-  let text = await r.shows("✗ no target · /target")
+  let text = await r.shows("· no goal")
   await r.close()
-  expect(text).toContain("✗ target branch not set · code work waits · /target")
-  // With several repos the same words say goal, so the user is not told to pick a branch.
+  expect(text).toContain("no goal yet · tell the chief what to build")
+  expect(text).not.toContain("code work waits")
   r = await open(110, 30, "", { checklist: [{ slot: "target_branch", hard: true }], repos: 3 })
-  text = await r.shows("✗ no goal · /target")
+  text = await r.shows("· no goal")
   await r.close()
-  expect(text).toContain("✗ goal not set · team work waits · /target")
+  expect(text).toContain("no goal yet · tell the chief what to build · 3 repos")
 })
 
 test("/status in the swarm layout shows the checklist rows first", async () => {
@@ -275,7 +275,7 @@ test("/status in the swarm layout shows the checklist rows first", async () => {
   await r.press(() => r.view.mockInput.pressEnter())
   const text = await r.shows("Before code work")
   await r.close()
-  expect(text).toContain("✓ Target branch")
+  expect(text).toContain("✓ Goal branch")
 })
 
 test("the ultracode composer says running with a spinner while a lane runs, and the row is gone when idle", async () => {

@@ -375,7 +375,7 @@ fn a_plan_freezes_the_base_and_creates_the_integration_branch_through_the_journa
     assert_eq!(rows.len(), 1);
     assert_eq!((rows[0].op.kind, rows[0].state.as_str()), (GitKind::CreateBranch, "done"));
     // The goal holds code work now: the target is locked.
-    assert!(r.co.set_target(branch("main"), true).unwrap_err().starts_with("TargetLocked"));
+    assert!(r.co.set_target(branch("main"), true).unwrap_err().starts_with("GOAL_LOCKED"));
     // The shelf holds the plan record.
     assert!(r.co.shelf_for_tests().peek("plan/g1").expect("peek").is_some());
 }

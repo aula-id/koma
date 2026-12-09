@@ -73,7 +73,7 @@ test("a hello from an older daemon is the bare kind; a newer one names its layou
   expect(parseRoomFrame({ hello: { kind: "secure", layout: "security" } })).toMatchObject({ layout: "security", commands: [], lineup: [], lineup_total: 0 })
 })
 
-test("checklist and target-ask frames parse with defaults", () => {
+test("checklist frames parse with defaults", () => {
   expect(parseRoomFrame({ checklist: { slots: [{ slot: "target_branch", hard: true }, { slot: "target_branch", hard: true, value: { kind: "branch", name: "feat/login" }, set_by: "user", locked_by: "w1" }] } })).toEqual({
     type: "checklist",
     slots: [
@@ -81,10 +81,6 @@ test("checklist and target-ask frames parse with defaults", () => {
       { slot: "target_branch", hard: true, value: { kind: "branch", name: "feat/login", from: undefined }, set_by: "user", locked_by: "w1" },
     ],
   })
-  expect(parseRoomFrame({ target_ask: { reason: "r", current: "feat/login", default_branch: "main", candidates: ["a", "b"] } })).toEqual({
-    type: "target_ask", ask: { reason: "r", current: "feat/login", default_branch: "main", candidates: ["a", "b"], repo: true, detached: undefined },
-  })
-  expect(parseRoomFrame({ target_ask: { repo: false, detached: "3f2a91c" } })).toMatchObject({ ask: { repo: false, detached: "3f2a91c", candidates: [] } })
 })
 
 test("an ultra room's proposal and its close parse, and a Plan row says why it is off", () => {

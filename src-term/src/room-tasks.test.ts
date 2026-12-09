@@ -15,7 +15,7 @@ test("the goal line is the phases and the spend in one row, and says when the go
   const s = swarm([task("t1", "coding", "coder-a")], { counts: { total: 5, queued: 2, coding: 1, review: 1, test: 0, merge: 0, integrated: 1, dropped: 0 } })
   expect(goalLine(s, spend(3.12))).toBe("Goal  plan ✓ · fan-out 3/5 · review 1 · test ○ · integrate 1/5 · $3.12")
   expect(goalLine({ ...s, goal_held: true }, null)).toContain(" · paused")
-  expect(goalLine(undefined, null)).toBe("Goal  plan ○ · fan-out ○ · review ○ · test ○ · integrate ○")
+  expect(goalLine(undefined, null)).toBe("Goal  none yet · tell the chief what to build")
 })
 
 test("a task row names the id, title, owner, state, delta, files and cost within its width", () => {
@@ -31,8 +31,10 @@ test("a task row names the id, title, owner, state, delta, files and cost within
 test("the list is every task, then pause or resume everything, drop the goal, and land onto the target", () => {
   const items = listItems(swarm([task("t1", "coding"), task("t2", "queued")]), "feat/login")
   expect(items.map((i) => (i.kind === "task" ? i.task.id : i.label))).toEqual(["t1", "t2", "Pause everything", "Drop the goal", "Land onto feat/login"])
-  expect(listItems(swarm([], { goal_held: true }), "").map((i) => (i.kind === "goal" ? [i.action, i.label] : "task"))).toEqual([["resume", "Resume everything"], ["drop", "Drop the goal"], ["land", "Land (no target branch set)"]])
+  expect(listItems(swarm([], { goal_held: true }), "").map((i) => (i.kind === "goal" ? [i.action, i.label] : "task"))).toEqual([["resume", "Resume everything"], ["drop", "Drop the goal"], ["land", "Land (no goal yet)"]])
   expect(listItems(undefined, "main").filter((i) => i.kind === "task")).toHaveLength(0)
+  // No goal: nothing to pause or drop.
+  expect(listItems(undefined, "").map((i) => (i.kind === "goal" ? i.label : "task"))).toEqual(["Land (no goal yet)"])
 })
 
 test("the menu is filtered by the task's state", () => {

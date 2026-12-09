@@ -171,6 +171,10 @@ const renderer = await createCliRenderer({
   debounceDelay: 0,
   targetFps: 30,
 })
+// Every screen, panel and overlay hooks the one key handler while mounted (opentui
+// removes each on unmount). /ultra stacks more than the default warning limit of 10,
+// and the runtime's warning is written to stderr straight over the TUI.
+renderer.keyInput.setMaxListeners(128)
 // Keep painting through a drag. The signal path still coalesces; this follows
 // the real tty size at 24fps and redraws the cells the emulator just exposed.
 let followSize = true

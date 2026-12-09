@@ -275,7 +275,7 @@ impl Coordinator {
     fn cancel_unstarted_code(&self, conn: &Connection, started: &dyn Fn(&str) -> bool) -> R<()> {
         if let Some(work) = store::active_work(conn)? {
             for a in work.assignments.iter().filter(|a| self.policy.writes_code(a.kind) && a.status == AssignmentStatus::Queued && !started(&a.id)) {
-                store::cancel_assignment(conn, &a.id, policy::checklist::REFUSAL)?;
+                store::cancel_assignment(conn, &a.id, policy::checklist::GOAL_CLEARED)?;
             }
         }
         Ok(())
@@ -361,7 +361,7 @@ impl Coordinator {
         self.store.with_tx(|conn| {
             if policy::target::locked_by(conn).is_some() {
                 let holding = policy::target::value(conn).and_then(|v| v.name).unwrap_or_else(|| "the workspace".to_string());
-                return Err(format!("TargetLocked: The target is locked to {holding} for this goal. Finish the goal or /clear to start over."));
+                return Err(crate::room::ultra::goal::goal_locked(&holding));
             }
             policy::target::set(conn, &target, base_sha.as_deref(), now)?;
             // A new goal starts not settled: an old land or drop does not carry over.
@@ -379,7 +379,7 @@ impl Coordinator {
         self.store.with_tx(|conn| {
             if policy::target::locked_by(conn).is_some() {
                 let holding = policy::target::value(conn).and_then(|v| v.name).unwrap_or_else(|| "the workspace".to_string());
-                return Err(format!("TargetLocked: The target is locked to {holding} for this goal. Finish the goal or /clear to start over."));
+                return Err(crate::room::ultra::goal::goal_locked(&holding));
             }
             policy::target::clear(conn)
         })
@@ -425,7 +425,7 @@ impl Coordinator {
     /// transaction, keep it as `pending_new_goal` and hold the team. Nothing is deleted yet.
     pub fn new_goal_begin(&self, draft: &crate::room::ultra::goal::GoalDraft, confirm_default_branch: bool) -> Result<(), String> {
         if !self.policy.checklist().iter().any(|s| s.id == policy::target::SLOT && s.hard) {
-            return Err("This room has no target branch.".to_string());
+            return Err("This room has no goals.".to_string());
         }
         let room = self.room_now().ok_or_else(|| crate::room::ultra::NO_REPOS.to_string())?;
         self.store.with_tx(|conn| {
@@ -533,7 +533,7 @@ impl Coordinator {
     /// what the daemon saw now. `Err` is the refusal, in the user's words, with nothing written.
     pub fn set_goal(&self, draft: &crate::room::ultra::goal::GoalDraft, confirm_default_branch: bool) -> Result<policy::target::GoalTarget, String> {
         if !self.policy.checklist().iter().any(|s| s.id == policy::target::SLOT && s.hard) {
-            return Err("This room has no target branch.".to_string());
+            return Err("This room has no goals.".to_string());
         }
         let room = self.room_now().ok_or_else(|| crate::room::ultra::NO_REPOS.to_string())?;
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
@@ -548,7 +548,7 @@ impl Coordinator {
     /// The chief empties the slot. Allowed whenever no goal work is in flight; nothing is cleaned.
     pub fn clear_goal_by_chief(&self) -> Result<(), String> {
         if self.policy.checklist().is_empty() {
-            return Err("This room has no target branch.".to_string());
+            return Err("This room has no goals.".to_string());
         }
         self.store.with_tx(|conn| {
             if crate::room::ultra::goal::state(conn) == crate::room::ultra::goal::GoalState::InFlight {

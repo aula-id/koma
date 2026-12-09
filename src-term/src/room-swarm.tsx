@@ -13,7 +13,7 @@ import { AgentsBox, ChangesBox, GoalBox, SmallNote } from "./room-agents.tsx"
 
 /**
  * The ultracode body (approved layout): the chief's chat (about 55%), the agents box and the goal
- * box, with the six-row `latest changes` box under the two. The target strip and the budget banner
+ * box, with the six-row `latest changes` box under the two. The goal strip and the budget banner
  * stay above the composer, full width. Memory rules (§11.5): every box is plain text rows, the one
  * spinner tick comes from the room, and the boxes are built from stable arrays (`useMemo`).
  */
@@ -41,7 +41,7 @@ export function SwarmBody({ transcript, table, swarm, lineup, spend, changes, ti
           </box>
         </box>
       )}
-      {strip ? <box height={1} flexShrink={0} paddingLeft={1}><text fg={theme.error} wrapMode="none">{clip(strip, Math.max(1, width - 6))}</text></box> : null}
+      {strip ? <box height={1} flexShrink={0} paddingLeft={1}><text fg={theme.dim} wrapMode="none">{clip(strip, Math.max(1, width - 6))}</text></box> : null}
       {banner ? <box height={1} flexShrink={0} paddingLeft={1}><text fg={banner.tone === "hard" ? theme.error : theme.warn} wrapMode="none">{clip(banner.text, Math.max(1, width - 6))}</text></box> : null}
     </box>
   )

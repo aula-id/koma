@@ -21,7 +21,13 @@ pub const DDL: &str = "CREATE TABLE IF NOT EXISTS ultra_checklist(
   locked_by  TEXT)";
 
 /// What a code-writing action gets while a hard slot is empty.
-pub const REFUSAL: &str = "Refused: no goal is set. Team work (put_plan, coders, worktrees, the merge queue, land) waits until the user confirms a goal. Call propose_goal with the repos and the branch. Meanwhile you can read, edit and run things yourself.";
+pub const REFUSAL: &str = "No goal yet. The team starts once the user says yes to a goal: call propose_goal with the repos and one branch name. Until then you can read, edit and run commands yourself.";
+
+/// What the user reads on `/land` while there is no goal.
+pub const NO_GOAL_LAND: &str = "There is no goal to land yet. Tell the chief what to build first.";
+
+/// Why queued code work was cancelled when the goal went away.
+pub const GOAL_CLEARED: &str = "The goal was cleared before this started.";
 
 /// The built-in tools that change files or run commands. A lane that is not
 /// the Chief may not call these while a hard slot is empty.

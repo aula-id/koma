@@ -139,7 +139,7 @@ async fn chief_edits_and_runs_with_no_goal() {
     // A coder's chat lane stays read-only, goal or none.
     let (coder, _rx) = router(&r, "coder-alice", LaneKind::Chat, false);
     let refused = coder.run(&tool("write", json!({}))).result;
-    assert!(refused.starts_with("Refused"), "{refused}");
+    assert!(refused.starts_with("Refused") || refused.starts_with("No goal yet"), "{refused}");
     // The chief's own tools never ask for a plan, so nothing was written.
     assert!(slot(&r).is_none() && r.tasks().is_empty() && r.rows().is_empty());
 }
@@ -150,7 +150,7 @@ fn team_tools_are_refused_until_the_users_yes() {
     let tasks = json!([{ "id": "t1", "title": "t", "spec": "s", "owned_paths": ["src/a.txt"] }]);
     let out = r.plan(tasks.clone());
     let e = out["error"].as_str().expect("refused");
-    assert!(e.contains("no goal is set") && e.contains("propose_goal") && e.contains("you can read, edit and run things yourself"), "{e}");
+    assert!(e.contains("No goal yet") && e.contains("propose_goal") && e.contains("you can read, edit and run commands yourself"), "{e}");
     // The stepper and the journal stay inert: no task, no git op, no orphan intent.
     r.settle();
     assert!(r.tasks().is_empty() && r.rows().is_empty() && r.started.is_empty() && r.ran.is_empty());
@@ -395,14 +395,14 @@ async fn the_chief_prompt_swaps_add_on_with_the_goal_state() {
     let mut r = rig_multi("goal-addon", &["alpha", "beta"]);
     // No goal: a normal agent, with the repos named.
     let none = r.co.chief_addon();
-    assert!(none.contains("No goal is set") && none.contains("alpha, beta") && none.contains("propose_goal"), "{none}");
+    assert!(none.contains("There is no goal yet") && none.contains("alpha, beta") && none.contains("propose_goal"), "{none}");
     r.set_target();
     let set = r.co.chief_addon();
     assert!(set.contains("branch main in alpha, beta") && set.contains("confirmed, no plan yet") && set.contains("no plan yet"), "{set}");
     ok(&r.plan(json!([{ "id": "ta", "title": "t", "spec": "s", "owned_paths": ["alpha/src/a"] }])));
     let flight = r.co.chief_addon();
     assert!(flight.contains("in flight (locked") && flight.contains("1 tasks, 0 integrated") && flight.contains("leave code changes to the coders") || flight.contains("Leave code changes to the coders"), "{flight}");
-    assert!(!flight.contains("No goal is set"));
+    assert!(!flight.contains("There is no goal yet"));
 
     // In a running room the system prompt carries it: the base prompt first, then the add-on of the moment.
     let r2 = rig_multi("goal-addon-live", &["alpha", "beta"]);
@@ -415,9 +415,9 @@ async fn the_chief_prompt_swaps_add_on_with_the_goal_state() {
     live.wait("told", |e| matches!(e, RoomEvent::Chief(_))).await;
     let systems = live.chief_systems.lock().unwrap().clone();
     assert!(systems.len() >= 2, "{}", systems.len());
-    assert!(systems[0].starts_with("You are the Chief") && systems[0].contains("No goal is set"), "{}", systems[0]);
+    assert!(systems[0].starts_with("You are the Chief") && systems[0].contains("There is no goal yet"), "{}", systems[0]);
     let last = systems.last().unwrap();
-    assert!(last.starts_with("You are the Chief") && last.contains("Goal: branch feat/x in alpha") && !last.contains("No goal is set"), "{last}");
+    assert!(last.starts_with("You are the Chief") && last.contains("Goal: branch feat/x in alpha") && !last.contains("There is no goal yet"), "{last}");
 }
 
 #[test]

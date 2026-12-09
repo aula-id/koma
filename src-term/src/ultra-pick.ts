@@ -5,7 +5,7 @@ import type { OverlayLine, OverlaySpec } from "./room-overlay.ts"
 /** The cards the picker shows when the daemon sent none (an older or ungated daemon): the three ids, casual first. */
 export const FALLBACK_CARDS: UltraCard[] = [
   { id: "casual", display: "Casual", summary: "A small team that works in your folder.", lineup_short: "", user_added: 0, requires_git: false, default: true, available: true },
-  { id: "ultracode", display: "Ultracode", summary: "A coding swarm on isolated branches.", lineup_short: "", user_added: 0, requires_git: true, default: false, available: false, blocked_reason: "Ultracode is not ready yet." },
+  { id: "ultracode", display: "Ultracode", summary: "A coding agent, plus a team of coders when you give it a goal.", lineup_short: "", user_added: 0, requires_git: false, default: false, available: true },
   { id: "security", display: "Security", summary: "A red team that hunts and verifies findings.", lineup_short: "", user_added: 0, requires_git: false, default: false, available: true },
 ]
 
@@ -49,6 +49,7 @@ export function clearCopy(current: string, info: WipeInfo): { title: string; lin
   const lines = ["This ends the room for this chat and deletes:"]
   lines.push("  • the chat with the team")
   lines.push("  • the tasks and the chief's plan")
+  if (current === "ultracode") lines.push("  • the team context")
   lines.push(`  • the shelf: ${info.shelf_items} ${info.shelf_items === 1 ? "item" : "items"} (plan, notes, results)`)
   if (current === "ultracode") {
     lines.push("  • its worktrees and the ultra/<id>/* branches")
@@ -56,7 +57,7 @@ export function clearCopy(current: string, info: WipeInfo): { title: string; lin
   }
   lines.push("This cannot be undone.")
   lines.push("")
-  lines.push("Work already landed on the target is not touched. Your coding chat, your branch, and your saved minions and models stay.")
+  lines.push("Work already landed is not touched. Your coding chat, your branches and your saved minions and models stay.")
   lines.push("Afterwards you pick a preset again; the same one is fine.")
   return { title: "Clear this /ultra room?", lines, no: "No, keep it", yes: "Yes, clear" }
 }

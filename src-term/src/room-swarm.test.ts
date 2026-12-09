@@ -59,13 +59,14 @@ const dry = (over: Partial<LandDryRun> = {}): LandDryRun => ({
 
 test("the land report names what moves, whether tests are fresh and the tree is clean, with No as the default", () => {
   const card = landCard(dry())
-  expect(card.title).toBe("Land Ultracode's work onto feat/login?")
+  expect(card.title).toBe("Land the work onto feat/login?")
   expect(card.lines).toEqual([
     "feat/login @ 9f8e7d6  ←  ultra/3f2a/integration @ a81c0e2",
     "Moves    5 tasks, 9 commits, +312 −40 in 14 files",
     "Fast-forward  possible",
     "Tests    fresh on the integration head",
     "Tree     clean",
+    "All repos land together, or none do.",
   ])
   expect(card.verdict).toBe("Would land.")
   expect(card.no).toBe("No, keep it on ultra/3f2a/integration")
@@ -76,7 +77,7 @@ test("the land report names what moves, whether tests are fresh and the tree is 
 })
 
 test("the land report warns for the default branch, notes a new branch and lists unfinished tasks", () => {
-  expect(landCard(dry({ target: "main", default_branch: true })).lines.at(-1)).toBe("⚠ This fast-forwards main, your default branch. Nothing is pushed.")
+  expect(landCard(dry({ target: "main", default_branch: true })).lines.at(-1)).toBe("⚠ main is your default branch. Landing moves it. Nothing is pushed.")
   expect(landCard(dry({ new_branch: true, target_tip: "" })).lines[0]).toContain("feat/login (new)")
   expect(landCard(dry({ unfinished: ["t3", "t5"] })).lines).toContain("Unfinished  t3, t5 will not be part of this land")
   expect(landCard(dry()).lines.some((l) => l.startsWith("⚠"))).toBe(false)

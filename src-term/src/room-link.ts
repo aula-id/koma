@@ -9,7 +9,6 @@ const audienceOf = (value: unknown): Audience | undefined => value === "user" ||
 export type RoomFrame =
   | ({ type: "hello"; kind: string } & Partial<HelloInfo>)
   | { type: "checklist"; slots: ChecklistSlot[] }
-  | { type: "target_ask"; ask: TargetAsk }
   | { type: "chief"; text: string }
   | { type: "lane"; avatar: string; text: string }
   | { type: "visible"; author: string; text: string; audience?: Audience }
@@ -81,8 +80,6 @@ export type HelloInfo = { preset: string; layout: string; commands: string[]; li
 /** What a checklist slot holds: a branch, a branch to create, or the workspace itself. */
 export type TargetValue = { kind: string; name?: string; from?: string; scope?: string[] }
 export type ChecklistSlot = { slot: string; hard: boolean; value?: TargetValue; set_by?: string; locked_by?: string }
-/** The target card's facts: where the user is and what they may pick. */
-export type TargetAsk = { reason: string; current: string; default_branch: string; candidates: string[]; repo: boolean; detached?: string }
 
 /**
  * One task of the swarm, as the dashboard rows need it. Specs, diffs and test output are never here (design §11.5).
@@ -494,20 +491,6 @@ export function parseRoomFrame(value: unknown): RoomFrame | null {
     const slots = Array.isArray(checklist.slots) ? checklist.slots as Record<string, unknown>[] : []
     return { type: "checklist", slots: slots.map(slotOf) }
   }
-  const ask = body("target_ask")
-  if (ask) {
-    return {
-      type: "target_ask",
-      ask: {
-        reason: String(ask.reason ?? ""),
-        current: String(ask.current ?? ""),
-        default_branch: String(ask.default_branch ?? ""),
-        candidates: Array.isArray(ask.candidates) ? (ask.candidates as unknown[]).map(String).slice(0, 64) : [],
-        repo: ask.repo !== false,
-        detached: typeof ask.detached === "string" ? ask.detached : undefined,
-      },
-    }
-  }
   const chief = body("chief")
   if (chief) return { type: "chief", text: String(chief.text ?? "") }
   const lane = body("lane_chat")
@@ -785,16 +768,6 @@ export class RoomLink {
     this.send({ set_model: { avatar, lane, model } })
   }
 
-  /** The user's answer to the target card. Only a user frame fills the slot. */
-  setTarget(target: TargetValue, confirmDefaultBranch = false): void {
-    this.send({ set_target: { target, confirm_default_branch: confirmDefaultBranch } })
-  }
-
-  /** Empty the target slot, or decline to set one ("not now"). */
-  clearTarget(): void {
-    this.send("clear_target")
-  }
-
   getChecklist(): void {
     this.send("get_checklist")
   }
@@ -819,8 +792,8 @@ export class RoomLink {
     this.send({ git_init: { token, yes } })
   }
 
-  /** `/target`: ask the daemon to open the target card. */
-  askTarget(): void {
+  /** `/target` (optional): ask the daemon to open the goal overlay. */
+  askGoal(): void {
     this.send("ask_target")
   }
 

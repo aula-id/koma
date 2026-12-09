@@ -225,7 +225,7 @@ pub fn preset_cards(ultra_dir: &Path, ctx: &CardCtx) -> Vec<PresetCard> {
         let mut blocked_reason = None;
         if meta.host.requires_git_repo && !ctx.in_git_repo {
             available = false;
-            blocked_reason = Some(format!("{} needs a git repository.", meta.display));
+            blocked_reason = Some(format!("{} can only open inside a git repository.", meta.display));
         } else if ctx.main_is_plan && !ctx.has_non_plan_model {
             available = false;
             blocked_reason = Some(super::no_default_refusal());

@@ -260,7 +260,7 @@ pub fn elsewhere_message(name: &str) -> String {
 
 /// The words the user reads when the target moved on.
 pub fn moved_message(target: &str, env: &GitEnv) -> String {
-    format!("{target} moved since the plan. Merge {} yourself, or /target a new branch. Nothing was pushed.", env.integration_branch())
+    format!("{target} moved since the plan, so nothing was landed in any repo. Merge {} into it yourself, or tell the chief to use a new branch. Nothing was pushed.", env.integration_branch())
 }
 
 /// `Land {kind, name, from_commit, confirm_default}`: fast-forward the target to the integration
@@ -289,7 +289,7 @@ pub fn land_blocker(env: &GitEnv, kind: &str, name: &str, confirm_default: bool)
         return Some(dirty_message(dirty.len()));
     }
     if !exists {
-        return (kind == "branch").then(|| format!("the branch {name} no longer exists. /target another branch."));
+        return (kind == "branch").then(|| format!("The branch {name} is gone, so nothing was landed. Tell the chief which branch to use instead."));
     }
     let tip = gitx::rev_parse(&env.repo, &target_ref).unwrap_or_default();
     if !gitx::is_ancestor(&env.repo, &tip, &int_sha) {
@@ -310,7 +310,7 @@ pub fn land(env: &GitEnv, op: &GitOp) -> R<Value> {
         return Err(format!("'{name}' is not a branch koma may land on"));
     }
     if !matches!(kind, "branch" | "new") {
-        return Err(format!("cannot land on a target of kind '{kind}'"));
+        return Err(format!("This goal is not on a branch (it is a '{kind}'), so it cannot be landed."));
     }
     let integration = head_ref(&env.integration_branch());
     let int_sha = gitx::rev_parse(&env.repo, &integration).ok_or("the integration branch does not exist")?;
@@ -328,7 +328,7 @@ pub fn land(env: &GitEnv, op: &GitOp) -> R<Value> {
         gitx::create_branch(&env.repo, name, &from)?;
         created = true;
     }
-    let tip = gitx::rev_parse(&env.repo, &target_ref).ok_or("the target has no tip")?;
+    let tip = gitx::rev_parse(&env.repo, &target_ref).ok_or("The branch has no commits yet, so there is nothing to land onto.")?;
     if !gitx::is_ancestor(&env.repo, &tip, &int_sha) {
         return Err(moved_message(name, env));
     }

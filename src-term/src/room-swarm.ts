@@ -107,14 +107,15 @@ export function landCard(dry: LandDryRun): { title: string; lines: string[]; ver
   const lines = [
     `${dry.target}${dry.new_branch ? " (new)" : dry.target_tip ? ` @ ${dry.target_tip.slice(0, 7)}` : ""}  ←  ${dry.integration_branch}${dry.integration_head ? ` @ ${dry.integration_head.slice(0, 7)}` : ""}`,
     `Moves    ${plural(dry.tasks, "task")}, ${plural(dry.commits, "commit")}, +${dry.adds} −${dry.dels} in ${plural(dry.files, "file")}`,
-    `Fast-forward  ${dry.ff_possible ? "possible" : "not possible: the target moved on"}`,
+    `Fast-forward  ${dry.ff_possible ? "possible" : "not possible: the branch moved on"}`,
     `Tests    ${dry.tests_fresh ? "fresh on the integration head" : `not fresh${dry.tests_note ? `: ${dry.tests_note}` : ""}`}`,
     `Tree     ${dry.tree_clean ? "clean" : "has uncommitted changes"}`,
+    "All repos land together, or none do.",
   ]
   if (dry.unfinished.length) lines.push(`Unfinished  ${dry.unfinished.join(", ")} will not be part of this land`)
-  if (dry.default_branch) lines.push(`⚠ This fast-forwards ${dry.target}, your default branch. Nothing is pushed.`)
+  if (dry.default_branch) lines.push(`⚠ ${dry.target} is your default branch. Landing moves it. Nothing is pushed.`)
   return {
-    title: `Land Ultracode's work onto ${dry.target}?`,
+    title: `Land the work onto ${dry.target}?`,
     lines,
     verdict: dry.would_land ? "Would land." : `Would refuse: ${dry.refusal || "nothing to land"}`,
     no: `No, keep it on ${dry.integration_branch}`,
@@ -163,13 +164,14 @@ function landSpecRepos(dry: LandDryRun, repos: RepoLandRow[]): OverlaySpec {
     ...repos.map((r): OverlayLine => ({ text: repoLandLine(r, width), tone: r.ok || r.landed ? "fg" : "error" })),
   ]
   if (dry.unfinished.length) lines.push({ text: `Unfinished  ${dry.unfinished.join(", ")} will not be part of this land` })
-  for (const r of repos) if (r.default_branch && r.ok) lines.push({ text: `⚠ This fast-forwards ${dry.target}, the default branch of ${r.short}. Nothing is pushed.`, tone: "warn" })
+  lines.push({ text: "All repos land together, or none do." })
+  for (const r of repos) if (r.default_branch && r.ok) lines.push({ text: `⚠ ${dry.target} is the default branch of ${r.short}. Landing moves it. Nothing is pushed.`, tone: "warn" })
   lines.push({ text: "" })
   lines.push(can
     ? { text: "Would land in every repo above.", tone: "success" }
     : { text: ready ? `Would refuse: ${dry.refusal || "nothing to land"}` : "Nothing lands until every repo is ready.", tone: "error" })
   return {
-    title: `Land Ultracode's work onto ${dry.target}?`,
+    title: `Land the work onto ${dry.target}?`,
     lines,
     no: can ? "No, keep it on the ultra branches" : "Back",
     yes: can ? "Yes, land it" : null,

@@ -1,9 +1,9 @@
 //! `put_plan`: the chief's plan, validated and recorded.
 //!
 //! A plan is a list of tasks, each with a spec, the paths it owns and the tasks
-//! it waits for. Recording it also freezes the base (the target branch's tip),
+//! it waits for. Recording it also freezes the base (the goal's branch tip),
 //! creates the integration branch through the journal, and opens the goal.
-//! Everything is checked before anything is written, and the target-branch gate
+//! Everything is checked before anything is written, and the goal gate
 //! is the first check, so a refused plan leaves no row and no journal entry.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -174,7 +174,7 @@ fn same_plan(old: &Task, new: &PlannedTask) -> bool {
 /// Record a plan. See the module docs for the order of checks.
 pub fn put_plan(c: &PlanCtx<'_>) -> R<(Value, Vec<Effect>)> {
     let conn = c.conn;
-    // Gate 2: no target, no plan, and nothing below this line runs.
+    // Gate 2: no goal, no plan, and nothing below this line runs.
     if let Some(refusal) = checklist::refusal(conn, &[crate::room::policy::SlotDecl { id: target::SLOT, hard: true }]) {
         return Err(refusal);
     }
@@ -193,9 +193,9 @@ pub fn put_plan(c: &PlanCtx<'_>) -> R<(Value, Vec<Effect>)> {
     }
     if let Some(gone) = incoming.iter().find_map(|t| room.env(&t.repo).filter(|env| !crate::gitx::is_repo(&env.repo)).map(|_| &t.repo)) {
         return Err(if room.repos.len() == 1 {
-            "Ultracode needs a git repository: this folder is not one.".to_string()
+            "This folder is not a git repo any more, so the plan cannot go ahead. Ask the user to restore it, or propose a new goal.".to_string()
         } else {
-            format!("{} is no longer a git repository.", room.short(gone))
+            format!("{} is not a git repo any more. Leave it out of the plan, or ask the user to restore it.", room.short(gone))
         });
     }
 
@@ -416,7 +416,7 @@ fn parse_drops(args: &Value) -> R<Vec<(String, String)>> {
 fn freeze_base(conn: &Connection, repo: &str, env: &GitEnv, dry: bool) -> R<(String, String)> {
     let Some(goal) = target::goal_of(conn) else {
         return Err(match target::value(conn) {
-            Some(other) => format!("Ultracode needs a git branch as its target (this one is '{}').", other.kind),
+            Some(_) => "There is no goal on a branch yet. Call propose_goal with the repos and one branch name, and wait for the user's yes.".to_string(),
             None => checklist::REFUSAL.to_string(),
         });
     };

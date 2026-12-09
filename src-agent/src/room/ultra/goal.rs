@@ -474,7 +474,7 @@ pub fn checked(conn: &Connection, room: &RoomGit, draft: &GoalDraft, confirm_def
     }
     if p.needs_default_confirm && !confirm_default_branch {
         let short = p.rows.iter().find(|r| r.default_branch).map(|r| r.short.clone()).unwrap_or_default();
-        return Err(format!("{} is the default branch of {short}. Confirm it to use it as the target.", p.branch));
+        return Err(format!("{} is the default branch of {short}. Confirm to build straight on it.", p.branch));
     }
     let mut repos = BTreeMap::new();
     let mut scope = Vec::new();
@@ -588,7 +588,7 @@ pub fn chief_addon(conn: &Connection, registry: &Registry) -> Option<String> {
         GoalState::None => {
             let repos = match &room {
                 Some(r) if !r.repos.is_empty() => r.repos.keys().map(|id| short(id)).collect::<Vec<_>>().join(", "),
-                _ => "none found".to_string(),
+                _ => "none yet (this folder is not a git repo; you may call propose_git_init)".to_string(),
             };
             registry.render("chief_no_goal", &[("repos", &repos)]).ok()
         }

@@ -14,15 +14,15 @@ description: What you can type inside an ultra room.
 | `/model` | Choose the model for a helper. | all |
 | `/minion` | Add, edit or remove your own helpers. | all |
 | `/clear` | Delete this room and start over. It asks first and the answer starts as No. Then the team picker opens, and the same team may be picked again. | all |
-| `/status` | The team, the checklist and the spend so far. | all |
+| `/status` | The team and the spend so far (and the goal, in Ultracode). | all |
 | `/shelf` | The team's shared notes: search them, open one, delete one (it asks first, and the answer starts as No). | Casual, Ultracode |
 | `/budget` | Spend limits and how many helpers run at once. `/budget +usd` raises this goal's limit. | all |
 | `/leave` | Go back to the chat. | all |
-| `/target` | Set the branch the work is for. | Ultracode |
-| `/checklist` | Show what is set. | Ultracode |
+| `/target` | Optional shortcut: opens the goal screen to pick repos and one branch. You can also just tell the chief. | Ultracode |
+| `/checklist` | Show the goal and the test command, if any. | Ultracode |
 | `/lane <name>` | Open one helper's conversation. | Ultracode |
 | `/tasks` | Open the task dashboard: the list of tasks, and for each one its diff, its history, pause, retry or drop. Also pause, resume, drop or land the whole goal. | Ultracode |
-| `/land` | Show what would land onto your target branch, then ask. The answer starts as No. | Ultracode |
+| `/land` | Show every repo and whether it is ready, then ask. If any repo is not ready, nothing lands. The answer starts as No. | Ultracode |
 
 ## Tasks
 
@@ -34,6 +34,6 @@ description: What you can type inside an ultra room.
 - **Retry with a note** works on a blocked or conflicting task. It starts again, and koma prefers a different coder. Your note is added to its spec. If the task had commits, its branch is thrown away and the reply says so.
 - **Drop this task** removes a task. Tasks that depend on it are dropped or blocked too. Drop asks first and the answer starts as No.
 
-The list also has **Pause everything**, **Resume everything**, **Drop the goal** and **Land onto** your target branch. Drop the goal asks first and the answer starts as No. Integrated tasks are kept, so landing still works.
+The list also has **Pause everything**, **Resume everything**, **Drop the goal** and **Land** the goal's branch in every repo. Drop the goal asks first and the answer starts as No. Integrated tasks are kept, so landing still works.
 
 Every question that deletes or changes something starts as No. Press `y` for yes.
