@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { ALWAYS_TOOL, PAGE, addedLine, draftOf, editForm, errorsFor, lockGlyph, modelOptions, newForm, nextStep, pageStart, prevStep, rowLine, toggleTool } from "./room-minion.ts"
+import { ALWAYS_TOOL, PAGE, addedLine, draftOf, editForm, errorsFor, filterTools, lockGlyph, modelOptions, newForm, nextStep, pageStart, prevStep, rowLine, toggleTool, toolWindow } from "./room-minion.ts"
 import type { MinionKind, MinionRow } from "./room-link.ts"
 
 const coder: MinionKind = { kind: "coder", prefix: "coder-", used: 1, tools: ["read", "write", "bash", ALWAYS_TOOL], shelf: ["get"] }
@@ -74,4 +74,13 @@ test("a model step offers the usable choices and never Plan", () => {
   const choices = [{ id: "m1", name: "Fast", model_id: "f", provider: "a" }, { id: "m9", name: "PlanM", model_id: "p", provider: "c", available: false, reason: "no" }]
   expect(modelOptions(choices, false)).toEqual([{ id: "", label: "session default" }, { id: "m1", label: "Fast" }])
   expect(modelOptions(choices, true).map((o) => o.id)).toEqual([null, "", "m1"])
+})
+
+test("tool filter is a case-insensitive substring and the window never exceeds 5 rows", () => {
+  const names = ["read", "Task_list", "group_task_complete", "a", "b", "c", "d"]
+  expect(filterTools(names, "TASK")).toEqual(["Task_list", "group_task_complete"])
+  expect(filterTools(names, "")).toEqual(names)
+  expect(toolWindow(7, 0)).toEqual({ first: 0, count: 5, above: 0, below: 2 })
+  expect(toolWindow(7, 6)).toEqual({ first: 2, count: 5, above: 2, below: 0 })
+  expect(toolWindow(0, 0).count).toBe(0)
 })

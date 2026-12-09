@@ -16,8 +16,8 @@ const kinds = [{ kind: "coder", prefix: "coder-", used: 1, tools: ["read", "writ
 const lineup: MinionRow[] = ["chief", "clerk", "coder-alice"].map((id, i) => ({ id, display: id, alias: id.slice(0, 2).toUpperCase(), kind: id.startsWith("coder") ? "coder" : id, origin: "preset", brief_bytes: 0, chat: i === 1 ? "-" : "Opus", work: i === 0 ? "-" : "Haiku" }))
 const dana: MinionRow = { id: "coder-dana", display: "Dana", alias: "DA", kind: "coder", origin: "user", brief_bytes: 312, chat: "default", work: "Sonnet" }
 
-function pageOf(rows: MinionRow[], offset = 0, total = rows.length): MinionsPage {
-  return { rows, kinds, total, offset, revision: "r1" }
+function pageOf(rows: MinionRow[], offset = 0, total = rows.length, ks = kinds): MinionsPage {
+  return { rows, kinds: ks, total, offset, revision: "r1" }
 }
 
 type Calls = { list: number[]; get: string[]; draft: MinionDraft[]; propose: MinionDraft[]; remove: string[]; decide: boolean[]; model: number; back: number; drop: number }
@@ -43,6 +43,7 @@ async function panel(opts: { page?: MinionsPage; loaded?: MinionBrief | null; pr
     if (k === "\x1b") view.mockInput.pressEscape()
     else if (k === "\t") view.mockInput.pressTab()
     else if (k === "\r") await view.mockInput.pressEnter()
+    else if (k === "backspace") view.mockInput.pressBackspace()
     else if (k === "pagedown") view.mockInput.pressKey("\x1b[6~")
     else if (k === "down" || k === "up" || k === "left" || k === "right") view.mockInput.pressArrow(k)
     else view.mockInput.pressKeys([k])
@@ -278,4 +279,78 @@ test("/minion opens the panel in a room whose hello offers it, and is unknown in
   opened.length = 0
   expect(await run({ preset: "", layout: "security", commands: [], lineup: [], lineup_total: 0 })).not.toContain("minions")
   expect(opened).toEqual([])
+})
+
+const many = ["read", "write", "bash", "grep", "glob", "fetch", "search", "Task_list", "lsp", "edit", "patch", "web", "group_task_complete"]
+const wide = [{ ...kinds[0]!, tools: many }]
+
+async function toolsStep() {
+  const r = await panel({ page: pageOf([...lineup, dana], 0, 4, wide) })
+  await r.press("a")
+  await r.type("mia")
+  await r.press("\r")
+  await r.press("\t")
+  return r
+}
+const shown = (t: string) => t.split("\n").filter((l) => /\[[x ]\] /.test(l))
+
+test("the tools step shows at most 5 rows, with a filter line, the count and a down indicator", async () => {
+  const r = await toolsStep()
+  const t = await r.text()
+  expect(shown(t)).toHaveLength(5)
+  expect(t).toContain("filter: ")
+  expect(t).toContain("13 of 13")
+  expect(t).toContain("↓ 8 more")
+  expect(t).not.toContain("↑ ")
+  await r.close()
+})
+
+test("moving down scrolls the 5-row window and shows the up indicator", async () => {
+  const r = await toolsStep()
+  for (let i = 0; i < 7; i++) await r.press("down")
+  const t = await r.text()
+  expect(shown(t)).toHaveLength(5)
+  expect(t).toContain("Task_list")
+  expect(t).not.toContain("[x] read")
+  expect(t).toContain("↑ 3 more")
+  expect(t).toContain("↓ 5 more")
+  await r.close()
+})
+
+test("typing filters by case-insensitive substring, backspace edits it, and the count follows", async () => {
+  const r = await toolsStep()
+  await r.type("TASK")
+  let t = await r.text()
+  expect(t).toContain("filter: TASK")
+  expect(t).toContain("2 of 13")
+  expect(shown(t).map((l) => l.replace(/^.*\] /, "").replace(/ +\(always\)/, "").trim())).toEqual(["Task_list", "group_task_complete"])
+  await r.press("backspace")
+  t = await r.text()
+  expect(t).toContain("filter: TAS")
+  await r.type("xyz")
+  t = await r.text()
+  expect(t).toContain("0 of 13")
+  expect(t).toContain("no tool matches")
+  await r.close()
+})
+
+test("space toggles the tool under the cursor of the filtered list; the always tool cannot be toggled", async () => {
+  const r = await toolsStep()
+  await r.type("gre")
+  await r.press(" ")
+  let t = await r.text()
+  expect(shown(t)).toHaveLength(1)
+  expect(t).toContain("[ ] grep")
+  await r.press("backspace"); await r.press("backspace"); await r.press("backspace")
+  t = await r.text()
+  expect(t).toContain("[ ] grep")
+  expect(t).toContain("[x] read")
+  await r.type("group")
+  await r.press(" ")
+  t = await r.text()
+  expect(t).toContain("[x] group_task_complete  (always)")
+  await r.press("\r")
+  await r.press("\r")
+  expect(r.calls.propose.at(-1)!.tools).toEqual(many.filter((n) => n !== "grep"))
+  await r.close()
 })

@@ -162,7 +162,7 @@ fn run_room_daemon(opts: crate::cli::Opts, preset: Option<String>) -> Result<()>
     let sock_path = crate::model::store::daemon_sock_path(&session_id)?;
     let (session, serve) = {
         let _enter = handle.enter();
-        let config = RoomConfig { oracle_roots, workspace: Some(tool_ctx_workspace), ..RoomConfig::default() };
+        let config = room_config(preset.as_deref(), oracle_roots, tool_ctx_workspace, &session_id, &usage_pwd_hash);
         // The chief's propose tools plug in once the model book exists (an ultra room only).
         let proposer_slot = config.proposer.clone();
         let opened = match (&preset, &ultra_route) {
@@ -249,6 +249,54 @@ fn run_room_daemon(opts: crate::cli::Opts, preset: Option<String>) -> Result<()>
     Ok(())
 }
 
+/// The room's config. A preset whose git runs in the daemon (ultracode) is told where: the repo the
+/// workspace sits in (the top level, as the folder may be a subfolder of it), the first 8 characters of
+/// the room id, and the chat's worktrees folder. Outside a git repository `git` stays `None` and the
+/// room still opens; `put_plan` and `/land` then say plainly that ultracode needs a repository.
+pub(super) fn room_config(
+    preset: Option<&str>,
+    oracle_roots: Vec<std::path::PathBuf>,
+    workspace: std::path::PathBuf,
+    room_id: &str,
+    pwd_hash: &str,
+) -> RoomConfig {
+    let git = preset.filter(|p| daemon_git(p)).and_then(|_| git_env(&workspace, room_id, pwd_hash));
+    RoomConfig { oracle_roots, workspace: Some(workspace), git, ..RoomConfig::default() }
+}
+
+/// Whether the preset's manifest runs git in the daemon (`host.git = "daemon"`).
+fn daemon_git(preset: &str) -> bool {
+    let tree = crate::room::registry::source::embedded_tree(preset);
+    !tree.is_empty()
+        && crate::room::registry::load::build_base(preset, &tree).is_ok_and(|reg| reg.preset.host.git == "daemon")
+}
+
+fn git_env(workspace: &std::path::Path, room_id: &str, pwd_hash: &str) -> Option<crate::room::git::GitEnv> {
+    // Outside a repository the room opens without git and says so. Any other failure goes to the start
+    // log too, so "not a git repository" is never the only clue when the folder is one.
+    let top = match crate::gitx::run_ok(workspace, &["rev-parse", "--show-toplevel"]) {
+        Ok(top) if !top.trim().is_empty() => top.trim().to_string(),
+        Ok(_) => return None,
+        Err(e) => {
+            if crate::gitx::is_repo(workspace) {
+                eprintln!("room daemon: could not read the repository at {}: {e}", workspace.display());
+            }
+            return None;
+        }
+    };
+    // The room session's bucket, pinned where the room was first created from the chat's folder, so the
+    // worktrees sit beside the chat's.
+    let pwd_hash = if pwd_hash.is_empty() { crate::model::store::pwd_hash(workspace) } else { pwd_hash.to_string() };
+    let worktrees_dir = match crate::model::store::worktrees_dir(&pwd_hash) {
+        Ok(dir) => dir,
+        Err(e) => {
+            eprintln!("room daemon: no worktrees folder for this repository: {e}");
+            return None;
+        }
+    };
+    Some(crate::room::git::GitEnv { repo: std::path::PathBuf::from(top), room8: room_id.chars().take(8).collect(), worktrees_dir })
+}
+
 /// The settings of the chat session this room was opened from (`KOMA_ROOM_PARENT`), when it exists.
 fn inherited_settings(pwd_hash: &str, own_id: &str) -> Option<crate::model::settings::Settings> {
     let parent = std::env::var("KOMA_ROOM_PARENT").ok().filter(|p| !p.is_empty() && p != own_id)?;
@@ -274,3 +322,7 @@ fn session_status(state: &crate::app::state::AppState, session_id: &str, preset:
         working: false,
     }
 }
+
+#[cfg(test)]
+#[path = "run_git_test.rs"]
+mod run_git_test;

@@ -154,14 +154,24 @@ impl Coordinator {
 
     /// Tell a policy that runs git where it works: the repo, the room id and the worktrees folder.
     /// Recorded in the database so the stepper needs only the connection. Other policies ignore it.
+    /// The first place a room recorded is kept: rewriting it would orphan this room's worktrees and
+    /// branches from the wipe, and a later open that cannot read git still finds where the work is.
     pub fn with_git_env(mut self, env: Option<crate::room::git::GitEnv>) -> Self {
-        if let (Some(env), crate::room::policy::GitMode::Daemon) = (&env, self.policy.host()) {
-            let _ = self.store.with_tx(|conn| {
-                self.policy.migrate(conn)?;
-                crate::room::ultra::write_env(conn, env)
-            });
-            self.git_env = Some(env.clone());
+        if !matches!(self.policy.host(), crate::room::policy::GitMode::Daemon) {
+            return self;
         }
+        let recorded = self
+            .store
+            .with_tx(|conn| {
+                self.policy.migrate(conn)?;
+                Ok(crate::room::ultra::env_of(conn))
+            })
+            .ok()
+            .flatten();
+        if let (None, Some(env)) = (&recorded, &env) {
+            let _ = self.store.with_tx(|conn| crate::room::ultra::write_env(conn, env));
+        }
+        self.git_env = recorded.or(env);
         self
     }
 
@@ -510,7 +520,7 @@ impl Coordinator {
     /// the user's words, with nothing written. `confirm_default_branch` is the separate yes for the
     /// repository's default branch.
     pub fn land(&self, confirm_default_branch: bool) -> Result<Vec<Effect>, String> {
-        let env = self.git_env.clone().ok_or_else(|| "This room has no repository to land on.".to_string())?;
+        let env = self.git_env.clone().ok_or_else(|| crate::room::ultra::NOT_A_REPO.to_string())?;
         self.store.with_tx(|conn| crate::room::ultra::land::start(conn, &env, confirm_default_branch))
     }
 
@@ -589,7 +599,7 @@ impl Coordinator {
     /// What `/land` would do, from the same check the real land runs.
     pub fn land_dry_run(&self) -> Result<crate::room::ultra::land::DryRun, String> {
         if self.git_env.is_none() {
-            return Err("This room has no repository to land on.".to_string());
+            return Err(crate::room::ultra::NOT_A_REPO.to_string());
         }
         self.store.with_tx(crate::room::ultra::land::dry_run)
     }
@@ -597,7 +607,7 @@ impl Coordinator {
     /// The land prompt, or the refusal in the user's words.
     pub fn land_prompt(&self) -> Result<crate::room::ultra::land::Summary, String> {
         if self.git_env.is_none() {
-            return Err("This room has no repository to land on.".to_string());
+            return Err(crate::room::ultra::NOT_A_REPO.to_string());
         }
         self.store.with_tx(|conn| {
             if let Some(why) = crate::room::ultra::land::refusal(conn)? {

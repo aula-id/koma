@@ -30,7 +30,7 @@ import { TasksView, type TasksData, type TasksIo } from "./room-tasks.tsx"
 import { ChatBody, ChecklistCard, ChecklistRows, TargetCard, useSpinner } from "./room-chat.tsx"
 import { BudgetPanel } from "./room-budget.tsx"
 import { parseRaise, spendLabel, spendRows } from "./room-budget.ts"
-import { headerTarget, targetName, targetStrip } from "./room-checklist.ts"
+import { headerTarget, targetName, targetSlot, targetStrip } from "./room-checklist.ts"
 import { vocabFor } from "./room-vocab.ts"
 import { prettyText, toolDigest } from "./room-pretty.ts"
 import { OpeningSplash } from "./loading.tsx"
@@ -338,6 +338,7 @@ export function RoomScreen({
       ask={ask}
       onAskTarget={() => link.current?.askTarget()}
       onGetChecklist={() => link.current?.getChecklist()}
+      onKeepTarget={() => setAsk(null)}
       onTarget={(target, confirmDefault) => {
         setAsk(null)
         if (target) link.current?.setTarget(target, confirmDefault)
@@ -400,7 +401,7 @@ export type Roster = { table: LaneInfo[]; events: EventInfo[]; nowMs: number }
 export type Panes = { lanes: string; swim: string; shelf: string; map: string } & Partial<Roster>
 
 /** The room, drawn from plain data. The screen above owns the link; this owns the layout. */
-export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScreen = () => {}, panes, counts, phase, draft, onDraft, onSend, models = { choices: [], lanes: [] }, notice = "", flash = "", inserted = null, onPaste = () => {}, onPasteImage = () => {}, onInterrupt = () => {}, onStop = () => {}, browse = null, item = null, onBrowse = () => {}, onOpenItem = () => {}, onOpenModels = () => {}, onSetModel = () => {}, hello = null, checklist = [], ask = null, onAskTarget = () => {}, onGetChecklist = () => {}, onTarget = () => {}, ultra = false, proposal = null, onPropose = () => {}, onDecide = () => {}, onPreset, budget = null, budgetCheck = null, spend = null, onOpenBudget = () => {}, onBudgetDraft = () => {}, onProposeBudget = () => {}, onGoalBudget = () => {}, minion = null, swarm, dry = null, onLandDry = () => {}, onLandAnswer = () => {}, tasks }: {
+export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScreen = () => {}, panes, counts, phase, draft, onDraft, onSend, models = { choices: [], lanes: [] }, notice = "", flash = "", inserted = null, onPaste = () => {}, onPasteImage = () => {}, onInterrupt = () => {}, onStop = () => {}, browse = null, item = null, onBrowse = () => {}, onOpenItem = () => {}, onOpenModels = () => {}, onSetModel = () => {}, hello = null, checklist = [], ask = null, onAskTarget = () => {}, onGetChecklist = () => {}, onTarget = () => {}, onKeepTarget = () => {}, ultra = false, proposal = null, onPropose = () => {}, onDecide = () => {}, onPreset, budget = null, budgetCheck = null, spend = null, onOpenBudget = () => {}, onBudgetDraft = () => {}, onProposeBudget = () => {}, onGoalBudget = () => {}, minion = null, swarm, dry = null, onLandDry = () => {}, onLandAnswer = () => {}, tasks }: {
   theme: Theme
   syntaxStyle?: SyntaxStyle
   lines: Line[]
@@ -442,6 +443,8 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   onGetChecklist?: () => void
   /** The card's answer: a target to set, or null for "not now". */
   onTarget?: (target: TargetValue | null, confirmDefault: boolean) => void
+  /** Esc / "No" on a target card while a target is set: close the card, leave the slot alone. */
+  onKeepTarget?: () => void
   /** An ultra room: a model choice is proposed, then answered yes or no. */
   ultra?: boolean
   proposal?: Proposal | null
@@ -696,6 +699,11 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
       />
     )
   }
+  // Esc / "No" never clears a target that is already set: only an explicit Yes on a choice changes it.
+  const pickTarget = (target: TargetValue | null, confirmDefault: boolean) => {
+    if (!target && targetSlot(checklist)?.value) onKeepTarget()
+    else onTarget(target, confirmDefault)
+  }
   // A proposal the chief made, while no panel of its own is open: the card replaces the room, like the target card.
   if (ultra && proposal) return <SavePrompt theme={theme} proposal={proposal} onAnswer={onDecide} />
   if (view === "shelf" || view === "trajectory" || view === "report") {
@@ -723,8 +731,8 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
     return <FullScreenView view={view} theme={theme} panes={panes} counts={counts} phase={phase} head={vocab.head} ink={vocab.ink} top={top} onBack={() => setFull(null)} />
   }
   // The casual one-confirm card replaces the room while it is open, like the model picker.
-  if (chat && ask) return <TargetCard ask={ask} theme={theme} onPick={onTarget} />
-  if (swarmLayout && ask) return <SwarmTargetCard ask={ask} integration={swarm?.integration.branch ?? ""} theme={theme} onPick={onTarget} />
+  if (chat && ask) return <TargetCard ask={ask} theme={theme} onPick={pickTarget} />
+  if (swarmLayout && ask) return <SwarmTargetCard ask={ask} integration={swarm?.integration.branch ?? ""} theme={theme} onPick={pickTarget} />
 
   const ready = phase === "connected"
   // With the suggestion list open the composer takes most of a short screen; a transcript
@@ -794,7 +802,7 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
         tips={vocab.tips}
         footer={
           <box flexDirection="row">
-            <box flexGrow={1} flexShrink={1} minWidth={0} overflow="hidden">{coded ? null : <Standings rows={panes.table ?? []} theme={theme} room={width - 4 - 2 - RAM_COLS - 1} />}</box>
+            <box flexGrow={1} flexShrink={1} minWidth={0} overflow="hidden">{coded ? <RunLine on={working} tick={tick} theme={theme} /> : <Standings rows={panes.table ?? []} theme={theme} room={width - 4 - 2 - RAM_COLS - 1} />}</box>
             <box width={1} flexShrink={0} />
             <Ram tone={ramTone(pressure)} theme={theme} />
           </box>
@@ -818,6 +826,20 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
 }
 
 const SPIN = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+
+/**
+ * The coded layouts' activity line under the composer: the room's spinner tick and "running" while any
+ * lane runs. It shares the footer row, so the row is there idle or busy and the layout does not move.
+ */
+function RunLine({ on, tick, theme }: { on: boolean; tick: number; theme: Theme }) {
+  if (!on) return null
+  return (
+    <text wrapMode="none">
+      <span fg={theme.accent}>{`${SPIN[tick % SPIN.length]} `}</span>
+      <span fg={theme.fg}>running</span>
+    </text>
+  )
+}
 
 /**
  * Who is on the team, under the composer: each minion's short tag and a mark for its state, with no

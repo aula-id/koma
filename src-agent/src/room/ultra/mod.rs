@@ -83,6 +83,10 @@ pub const META_INT_HEAD: &str = "int_head";
 /// Set once the work was landed on the target: its sha.
 pub const META_LANDED: &str = "landed";
 
+/// Said by `put_plan` and `/land` when the room has no git environment: the folder is not a git repository.
+pub const NOT_A_REPO: &str =
+    "Ultracode needs a git repository, and this folder is not a git repository. Open koma inside one to use it.";
+
 /// Record where the room works. Idempotent; written when the room opens.
 pub fn write_env(conn: &Connection, env: &GitEnv) -> R<()> {
     store::meta_set(conn, META_REPO, &env.repo.to_string_lossy())?;

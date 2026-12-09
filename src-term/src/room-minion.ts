@@ -1,4 +1,5 @@
 import type { DraftError, MinionDraft, MinionKind, MinionRow, MinionsPage, ModelChoice } from "./room-link.ts"
+import { paletteWindow } from "./palette.ts"
 
 /** How many rows one page holds: the daemon's page size. */
 export const PAGE = 48
@@ -117,4 +118,20 @@ export function modelOptions(choices: ModelChoice[], editing: boolean): { id: st
 
 export function modelIndex(options: { id: string | null }[], value: string | null): number {
   return Math.max(0, options.findIndex((o) => o.id === value))
+}
+
+/** How many tool rows the tools step shows at a time. */
+export const TOOL_ROWS = 5
+
+/** The tools whose name contains `query` (case-insensitive); an empty query keeps them all, in order. */
+export function filterTools(names: string[], query: string): string[] {
+  const q = query.trim().toLowerCase()
+  return q ? names.filter((n) => n.toLowerCase().includes(q)) : names
+}
+
+/** The window of at most TOOL_ROWS tools around the cursor, with how many sit above and below it. */
+export function toolWindow(length: number, cursor: number): { first: number; count: number; above: number; below: number } {
+  const first = paletteWindow(0, cursor, length, TOOL_ROWS)
+  const count = Math.max(0, Math.min(TOOL_ROWS, length - first))
+  return { first, count, above: first, below: Math.max(0, length - first - count) }
 }
