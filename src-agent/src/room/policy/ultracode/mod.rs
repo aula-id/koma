@@ -200,7 +200,9 @@ impl PresetPolicy for UltracodePolicy {
         let tasks = store::tasks_of(c.conn, &c.active.id)?;
         // (a) every task integrated, or dropped with a reason, and at least one integrated.
         if let Some(t) = tasks.iter().find(|t| !matches!(t.phase.as_str(), store::phase::INTEGRATED | store::phase::DROPPED)) {
-            return Err(format!("Task {} is still {}: every task must be integrated or dropped before the goal can finish.", t.id, t.phase));
+            // A hold is the user's: a held task never counts as finished, and the chief is told why it is not moving.
+            let held = if ultra::user::Holds::load(c.conn)?.has(&t.id) { " (the user put it on hold)" } else { "" };
+            return Err(format!("Task {} is still {}{held}: every task must be integrated or dropped before the goal can finish.", t.id, t.phase));
         }
         if tasks.iter().any(|t| t.phase == store::phase::DROPPED && t.drop_reason.as_deref().unwrap_or("").trim().is_empty()) {
             return Err("A dropped task needs a reason.".to_string());

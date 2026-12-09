@@ -27,6 +27,7 @@ mod budget;
 mod message;
 mod retire;
 mod router;
+mod user;
 
 #[cfg(test)]
 mod router_narrow_tests;
@@ -41,6 +42,8 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::task::{AbortHandle, JoinHandle};
 
+#[allow(unused_imports)]
+pub use admission::wait_reason;
 pub use admission::{AdmissionLimits, AdmissionQueue, BudgetLimits, Queued, Running, SpendView, Wait};
 #[allow(unused_imports)]
 pub use budget::{Banner, BudgetAll, BudgetApply, BudgetConcurrency, BudgetLane, BudgetView};
@@ -118,6 +121,8 @@ struct LaneHandle {
     budget_stop: bool,
     /// Its minion was deleted: it ends at its next turn boundary and its task goes back.
     removed: bool,
+    /// The user holds its task (or the goal): it was told to pause at its turn boundary.
+    held: bool,
 }
 
 /// Chat and work for one avatar are different lanes. The map key keeps them
@@ -249,6 +254,8 @@ pub fn spawn_room_in(
         oracle_inflight: HashSet::new(),
         spend: BTreeMap::new(),
         spend_dirty: HashSet::new(),
+        holds: Default::default(),
+        task_of_assignment: BTreeMap::new(),
         to_actor: to_actor.clone(),
         out,
         config,
@@ -269,6 +276,10 @@ struct RoomActor {
     /// What each goal has cost so far, and which books changed since they were saved.
     spend: BTreeMap<String, crate::room::ledger::Book>,
     spend_dirty: HashSet<String>,
+    /// What the user holds (`/tasks`): a copy of the room database's rows, read again after every change.
+    holds: crate::room::ultra::user::Holds,
+    /// The swarm task of each assignment (empty: none), so a spend line is filed under it without a database read.
+    task_of_assignment: BTreeMap<String, String>,
     coordinator: Arc<Coordinator>,
     shelf: Arc<Shelf>,
     registry: Arc<RegistryHandle>,
@@ -320,6 +331,11 @@ fn steer_with(text: String, images: Vec<UserImage>) -> LaneInput {
     }
 }
 
+/// A single-use land token.
+fn new_land_token() -> String {
+    format!("l{:x}-{:x}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0))
+}
+
 fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
@@ -329,6 +345,7 @@ impl RoomActor {
         // The journal is settled before anything else moves: an op that already happened is marked
         // done, one that did not is run again, then lanes resume.
         self.recover_swarm();
+        self.refresh_holds();
         self.resume_work();
         while let Some(msg) = rx.recv().await {
             match msg {
@@ -403,6 +420,14 @@ impl RoomActor {
                     Err(text) => self.emit(RoomEvent::Notice(text)),
                 },
                 ActorMsg::LandPreview => self.on_land_preview(),
+                ActorMsg::LandDryRun => self.on_land_dry_run(),
+                ActorMsg::HoldTask { task, on } => self.on_hold_task(&task, on),
+                ActorMsg::HoldGoal { on } => self.on_hold_goal(on),
+                ActorMsg::DropTask { task, reason } => self.on_drop_task(&task, &reason),
+                ActorMsg::DropGoal { reason } => self.on_drop_goal(&reason),
+                ActorMsg::RetryTask { task, note } => self.on_retry_task(&task, &note),
+                ActorMsg::TaskDiff { task, round } => self.emit(RoomEvent::TaskDiff(self.coordinator.task_diff(&task, round))),
+                ActorMsg::TaskWhy { task } => self.emit(RoomEvent::TaskWhy(self.coordinator.task_why(&task))),
                 ActorMsg::LandConfirm { token } => self.on_land_confirm(&token),
                 ActorMsg::AskTarget { reason, by_chief } => self.on_ask_target(reason, by_chief),
                 ActorMsg::Proposal { note, replaced } => {
@@ -437,7 +462,7 @@ impl RoomActor {
     fn on_land_preview(&mut self) {
         match self.coordinator.land_prompt() {
             Ok(summary) => {
-                let token = format!("l{:x}-{:x}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+                let token = new_land_token();
                 self.land_offer = Some((token.clone(), summary.default_branch, std::time::Instant::now()));
                 self.emit(RoomEvent::LandSummary { summary, token });
             }
@@ -788,7 +813,12 @@ impl RoomActor {
                 let goal = self.coordinator.active_brief().map_or_else(|| "room".to_string(), |(key, _, _)| key);
                 let shelf = Arc::clone(&self.shelf);
                 let phase = self.lanes.get(&Slot::new(avatar, kind)).map_or_else(|| (if kind == LaneKind::Chat { "chat" } else { "work" }).to_string(), |l| l.phase.clone());
-                self.spend.entry(goal.clone()).or_insert_with(|| crate::room::ledger::load(&shelf, &goal)).add_in(avatar, &phase, usage);
+                let task = self.swarm_task_of(avatar, kind);
+                let book = self.spend.entry(goal.clone()).or_insert_with(|| crate::room::ledger::load(&shelf, &goal));
+                book.add_in(avatar, &phase, usage);
+                if let Some(task) = task {
+                    book.add_task(&task, usage);
+                }
                 self.spend_dirty.insert(goal);
                 self.watch_budget();
             }
@@ -1033,13 +1063,9 @@ impl RoomActor {
 
     /// Why this request is not admitted yet, or `None` when it may start now.
     fn wait_for(&self, q: &Queued, running: Running, spend: Option<&SpendView>) -> Option<Wait> {
-        if let Some(wait) = admission::slot_wait(&self.limits, running, q.code) {
-            return Some(wait);
-        }
-        if spend.is_some_and(|s| self.budget.blocks(s, &q.assignment.avatar, q.code)) {
-            return Some(Wait::Budget);
-        }
-        self.avatar_work_live(&q.assignment.avatar).then_some(Wait::Lane)
+        let held = self.hold_blocks(&q.assignment);
+        let over_budget = spend.is_some_and(|s| self.budget.blocks(s, &q.assignment.avatar, q.code));
+        admission::wait_reason(&self.limits, running, q.code, held, over_budget, self.avatar_work_live(&q.assignment.avatar))
     }
 
     /// Start every waiting lane a free slot allows, review and test before code.
@@ -1368,7 +1394,7 @@ impl RoomActor {
                 (spend.soft, spend.hard, spend.banner) = self.spend_limits();
                 spend
             },
-            swarm: self.coordinator.swarm_status(),
+            swarm: self.swarm_with_spend(),
         }));
     }
 
@@ -1426,7 +1452,10 @@ impl RoomActor {
                 let Some(lane) = self.lanes.get(&Slot::new(&avatar.id, kind)) else { continue };
                 any = true;
                 let digest = (kind == LaneKind::Work).then(|| self.digest.status(&avatar.id)).flatten();
-                let phase = if paused.contains(&avatar.id) && kind == LaneKind::Work {
+                let held = kind == LaneKind::Work && lane.held && !lane.ended;
+                let phase = if held {
+                    "held".to_string()
+                } else if paused.contains(&avatar.id) && kind == LaneKind::Work {
                     "paused".to_string()
                 } else if lane.ended {
                     digest.map_or("done", |s| s.phase.label()).to_string()
@@ -1450,6 +1479,7 @@ impl RoomActor {
                     spend_tokens: own.tokens(),
                     spend_unknown: own.unknown(),
                     spend_limit: limit.to_string(),
+                    held,
                     ..Default::default()
                 });
             }
@@ -1465,6 +1495,7 @@ impl RoomActor {
                     phase: "waiting".into(),
                     task: format!("{}: {}", q.assignment.kind.as_str(), q.assignment.prompt.lines().next().unwrap_or("").chars().take(80).collect::<String>()),
                     waiting: self.wait_for(q, running, spend.as_ref()).map(|w| w.text()).unwrap_or_default(),
+                    held: self.hold_blocks(&q.assignment),
                     spend_usd: own.cost,
                     spend_tokens: own.tokens(),
                     spend_unknown: own.unknown(),
@@ -1557,6 +1588,7 @@ impl RoomActor {
                 phase: if is_clerk { "clerk" } else if kind == LaneKind::Chat { "chat" } else { "work" }.to_string(),
                 budget_stop: false,
                 removed: false,
+                held: false,
             },
         );
     }

@@ -75,6 +75,8 @@ impl Entry {
 pub struct Book {
     pub by_avatar: BTreeMap<String, Entry>,
     pub by_phase: BTreeMap<String, Entry>,
+    /// What each swarm task cost: its coder's, reviewers' and testers' runs (ultracode only).
+    pub by_task: BTreeMap<String, Entry>,
 }
 
 impl Book {
@@ -86,6 +88,11 @@ impl Book {
     pub fn add_in(&mut self, avatar: &str, phase: &str, usage: Usage) {
         self.add(avatar, usage);
         self.by_phase.entry(phase.to_string()).or_default().add(usage);
+    }
+
+    /// Also file `usage` under a swarm task.
+    pub fn add_task(&mut self, task: &str, usage: Usage) {
+        self.by_task.entry(task.to_string()).or_default().add(usage);
     }
 
     pub fn total(&self) -> Entry {
@@ -102,6 +109,9 @@ impl Book {
         body["goal"] = json!(goal);
         body["by_avatar"] = Value::Object(self.by_avatar.iter().map(|(who, e)| (who.clone(), e.to_json())).collect());
         body["by_phase"] = Value::Object(self.by_phase.iter().map(|(who, e)| (who.clone(), e.to_json())).collect());
+        if !self.by_task.is_empty() {
+            body["by_task"] = Value::Object(self.by_task.iter().map(|(task, e)| (task.clone(), e.to_json())).collect());
+        }
         body
     }
 }
@@ -116,7 +126,7 @@ pub fn load(shelf: &Shelf, goal: &str) -> Book {
     let Some(body) = shelf.peek(&spend_key(goal)).ok().flatten().and_then(|row| serde_json::from_str::<Value>(row.content.as_deref()?).ok()) else {
         return book;
     };
-    for (field, into) in [("by_avatar", &mut book.by_avatar), ("by_phase", &mut book.by_phase)] {
+    for (field, into) in [("by_avatar", &mut book.by_avatar), ("by_phase", &mut book.by_phase), ("by_task", &mut book.by_task)] {
         if let Some(map) = body.get(field).and_then(Value::as_object) {
             for (who, e) in map {
                 into.insert(who.clone(), Entry::from_json(e));

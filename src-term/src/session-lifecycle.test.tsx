@@ -339,7 +339,7 @@ test.skipIf(process.platform === "win32")("entering /ultra shows the picker and 
     return <SessionScreen id="s" transport={transport} syntaxStyle={style} ctrlC={ctrlC} onExit={() => {}} onHome={() => {}} onOpen={() => {}} onRemote={() => {}} onPalette={() => {}} />
   }
   let view!: Awaited<ReturnType<typeof testRender>>
-  await act(async () => { view = await testRender(<Harness />, { width: 80, height: 24, exitOnCtrlC: false }) })
+  await act(async () => { view = await testRender(<Harness />, { width: 120, height: 30, exitOnCtrlC: false }) })
   try {
     await settle(view)
     Object.assign(transport, { remote: false })
@@ -349,6 +349,37 @@ test.skipIf(process.platform === "win32")("entering /ultra shows the picker and 
     expect(frame).toContain("pick a preset")
     expect(frame).toContain("Casual")
     expect(frame).toContain("Security")
+    await act(async () => { view.mockInput.pressEscape(); await Bun.sleep(50) })
+    await view.renderOnce()
+    expect(view.captureCharFrame()).toContain("Welcome to Koma")
+  } finally {
+    await act(async () => { await view.dispose() })
+    if (saved.bin === undefined) delete process.env.KOMA_BIN; else process.env.KOMA_BIN = saved.bin
+    if (saved.data === undefined) delete process.env.KOMA_TEST_DATA_DIR; else process.env.KOMA_TEST_DATA_DIR = saved.data
+  }
+})
+
+test.skipIf(process.platform === "win32")("/ultra on a terminal under 110 columns shows the size screen, and Esc goes back to the coding agent", async () => {
+  const transport = new Transport(), ctrlC = { current: () => {} }
+  const saved = { bin: process.env.KOMA_BIN, data: process.env.KOMA_TEST_DATA_DIR }
+  process.env.KOMA_BIN = "/usr/bin/true"
+  process.env.KOMA_TEST_DATA_DIR = mkdtempSync(join(tmpdir(), "koma-ultra-narrow-"))
+  function Harness() {
+    const renderer = useRenderer()
+    const style = useMemo(() => SyntaxStyle.fromStyles({}, renderer.nativeScene), [renderer])
+    useEffect(() => () => style.destroy(), [style])
+    return <SessionScreen id="s" transport={transport} syntaxStyle={style} ctrlC={ctrlC} onExit={() => {}} onHome={() => {}} onOpen={() => {}} onRemote={() => {}} onPalette={() => {}} />
+  }
+  let view!: Awaited<ReturnType<typeof testRender>>
+  await act(async () => { view = await testRender(<Harness />, { width: 80, height: 24, exitOnCtrlC: false }) })
+  try {
+    await settle(view)
+    Object.assign(transport, { remote: false })
+    await act(async () => { transport.emit({ EnterUltra: { preset: null, legacy: false } }) })
+    await view.renderOnce()
+    const frame = view.captureCharFrame()
+    expect(frame).toContain("/ultra needs a terminal at least 110 columns wide")
+    expect(frame).not.toContain("pick a preset")
     await act(async () => { view.mockInput.pressEscape(); await Bun.sleep(50) })
     await view.renderOnce()
     expect(view.captureCharFrame()).toContain("Welcome to Koma")

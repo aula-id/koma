@@ -97,9 +97,14 @@ pub fn step(c: &StepCtx<'_>) -> R<Vec<Effect>> {
     let Some(_env) = env_of(c.conn) else { return Ok(Vec::new()) };
     let cfg = cfg(c.registry);
     let tasks = store::tasks_of(c.conn, &c.work.id)?;
+    let holds = super::user::Holds::load(c.conn)?;
     let mut used: HashSet<String> = HashSet::new();
-    let mut fx = Vec::new();
+    let mut fx = cleanup(c)?;
     for t in &tasks {
+        // A task the user holds gets nothing new: no commit, no review, no rework.
+        if holds.has(&t.id) {
+            continue;
+        }
         match t.phase.as_str() {
             phase::CODING | phase::REWORK => fx.extend(code_complete(c, t)?),
             phase::REVIEW => fx.extend(review(c, t, &cfg, &mut used)?),
@@ -107,7 +112,56 @@ pub fn step(c: &StepCtx<'_>) -> R<Vec<Effect>> {
         }
     }
     fx.extend(super::gate::step(c, &cfg, &mut used)?);
-    fx.extend(fan_out(c, &cfg, &mut used)?);
+    fx.extend(fan_out(c, &cfg, &mut used, &holds)?);
+    Ok(fx)
+}
+
+/// How many times the cleanup of a dropped or retried task is tried before the chief is told.
+const CLEANUP_TRIES: usize = 3;
+
+/// A dropped or retried task's author still holds its worktree and its branch exists: free them, once
+/// nothing of the task is in flight and the author's lane is idle. Journaled like every other write.
+fn cleanup(c: &StepCtx<'_>) -> R<Vec<Effect>> {
+    let rows = store::meta_with_prefix(c.conn, super::user::CLEANUP)?;
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    let env = env_of(c.conn).ok_or("no repository")?;
+    let mut fx = Vec::new();
+    for (key, author) in rows {
+        let task = key.trim_start_matches(super::user::CLEANUP).to_string();
+        if super::user::open_ops(c.conn, &task) > 0 || (!author.is_empty() && !(c.lane_idle)(&author)) {
+            continue;
+        }
+        let prefix = format!("drop:{task}:");
+        let tried = journal::with_prefix(c.conn, &prefix)?;
+        if tried.iter().any(|r| r.state == journal::INTENT) {
+            continue;
+        }
+        let failed = tried.iter().filter(|r| r.state == journal::FAILED).count();
+        if failed >= CLEANUP_TRIES {
+            continue;
+        }
+        let to = super::gate::int_head(c.conn).or_else(|| store::meta_get(c.conn, super::META_BASE_COMMIT)).unwrap_or_default();
+        let op = GitOp {
+            op_id: format!("{prefix}{}", tried.len() + 1),
+            kind: GitKind::ReleaseLane,
+            args: json!({
+                "task": task,
+                "worktree": env.lane_worktree_name(&c.registry.alias_of(&author)),
+                "branch": env.task_branch(&task),
+                "to": to,
+            }),
+        };
+        if author.is_empty() {
+            // Nothing was ever checked out for it: only the branch can be left.
+            store::meta_del(c.conn, &key)?;
+            continue;
+        }
+        if journal::insert_intent(c.conn, &op)? {
+            fx.push(Effect::Git(op));
+        }
+    }
     Ok(fx)
 }
 
@@ -214,27 +268,29 @@ fn review(c: &StepCtx<'_>, t: &Task, cfg: &super::Cfg, used: &mut HashSet<String
 
 /// The things to fix, from the rejecting votes: a reviewer's `must_fix` on the shelf, or the daemon's own finding.
 pub(super) fn must_fix_of(c: &StepCtx<'_>, task: &str, rejects: &[&(String, String, String)]) -> Vec<String> {
+    rejects.iter().flat_map(|(voter, _, record)| must_fix_for(c.shelf, task, voter, record)).collect()
+}
+
+/// The things one rejecting vote asks to fix.
+pub(super) fn must_fix_for(shelf: &crate::room::shelf::Shelf, task: &str, voter: &str, record: &str) -> Vec<String> {
+    if let Some(text) = record.strip_prefix("auto:") {
+        return vec![text.to_string()];
+    }
     let mut out = Vec::new();
-    for (voter, _, record) in rejects {
-        if let Some(text) = record.strip_prefix("auto:") {
-            out.push(text.to_string());
-            continue;
+    let body: Option<serde_json::Value> = shelf.peek(record).ok().flatten().and_then(|e| e.content).and_then(|t| serde_json::from_str(&t).ok());
+    let mut found = false;
+    if let Some(body) = &body {
+        for item in body.get("must_fix").and_then(serde_json::Value::as_array).into_iter().flatten().filter_map(serde_json::Value::as_str) {
+            out.push(item.to_string());
+            found = true;
         }
-        let body: Option<serde_json::Value> = c.shelf.peek(record).ok().flatten().and_then(|e| e.content).and_then(|t| serde_json::from_str(&t).ok());
-        let mut found = false;
-        if let Some(body) = &body {
-            for item in body.get("must_fix").and_then(serde_json::Value::as_array).into_iter().flatten().filter_map(serde_json::Value::as_str) {
-                out.push(item.to_string());
-                found = true;
-            }
-            if let Some(notes) = body.get("notes").and_then(serde_json::Value::as_str).filter(|n| !n.trim().is_empty()) {
-                out.push(format!("reviewer notes: {notes}"));
-                found = true;
-            }
+        if let Some(notes) = body.get("notes").and_then(serde_json::Value::as_str).filter(|n| !n.trim().is_empty()) {
+            out.push(format!("reviewer notes: {notes}"));
+            found = true;
         }
-        if !found {
-            out.push(format!("{voter} rejected task {task}: see shelf item {record}"));
-        }
+    }
+    if !found {
+        out.push(format!("{voter} rejected task {task}: see shelf item {record}"));
     }
     out
 }
@@ -262,7 +318,7 @@ pub(super) fn rework(c: &StepCtx<'_>, t: &Task, cfg: &super::Cfg, must_fix: Vec<
 }
 
 /// Queued tasks whose dependencies are integrated go to idle coders.
-fn fan_out(c: &StepCtx<'_>, cfg: &super::Cfg, used: &mut HashSet<String>) -> R<Vec<Effect>> {
+fn fan_out(c: &StepCtx<'_>, cfg: &super::Cfg, used: &mut HashSet<String>, holds: &super::user::Holds) -> R<Vec<Effect>> {
     let env = env_of(c.conn).ok_or("no repository")?;
     // The integration branch must exist before a lane is cut from it.
     let integration_ready = journal::with_prefix(c.conn, "integration:")?.iter().any(|r| r.state == journal::DONE);
@@ -278,9 +334,14 @@ fn fan_out(c: &StepCtx<'_>, cfg: &super::Cfg, used: &mut HashSet<String>) -> R<V
     }
     let running_paths: Vec<&String> = tasks.iter().filter(|t| t.holds() || active(t)).flat_map(|t| t.owned_paths.iter()).collect();
     let integrated = |id: &str| tasks.iter().any(|t| t.id == id && t.phase == phase::INTEGRATED);
+    // A task still being freed (dropped or retried) is not cut again until its old branch is gone.
+    let cleaning: Vec<(String, String)> = store::meta_with_prefix(c.conn, super::user::CLEANUP)?
+        .into_iter()
+        .map(|(k, who)| (k.trim_start_matches(super::user::CLEANUP).to_string(), who))
+        .collect();
     let mut ready: Vec<&Task> = tasks
         .iter()
-        .filter(|t| t.phase == phase::QUEUED && t.owner.is_none() && t.depends_on.iter().all(|d| integrated(d)))
+        .filter(|t| t.phase == phase::QUEUED && t.owner.is_none() && !holds.has(&t.id) && !cleaning.iter().any(|(id, _)| *id == t.id) && t.depends_on.iter().all(|d| integrated(d)))
         .collect();
     // Prefer tasks that do not overlap running ones; plan order otherwise.
     ready.sort_by_key(|t| {
@@ -289,22 +350,29 @@ fn fan_out(c: &StepCtx<'_>, cfg: &super::Cfg, used: &mut HashSet<String>) -> R<V
     });
     // A lane whose task just landed is still being freed (reset, detached, its branch deleted): not yet idle.
     let releasing = |t: &Task| t.phase == phase::INTEGRATED && journal::state_of(c.conn, &format!("release:{}", t.id)).as_deref() == Some(journal::INTENT);
-    let holders: HashSet<&str> = tasks.iter().filter(|t| t.holds() || active(t) || releasing(t)).filter_map(|t| t.owner.as_deref()).collect();
+    let mut holders: HashSet<&str> = tasks.iter().filter(|t| t.holds() || active(t) || releasing(t)).filter_map(|t| t.owner.as_deref()).collect();
+    holders.extend(cleaning.iter().map(|(_, who)| who.as_str()).filter(|who| !who.is_empty()));
     let roles = crate::room::policy::resolve(&c.registry.preset.workflow)
         .map(|p| p.roles_for(AssignmentKind::Code, c.registry))
         .unwrap_or_default();
     let mut fx = Vec::new();
     let mut taken: HashSet<String> = HashSet::new();
+    let coders: Vec<&String> = c.registry.order.iter().filter(|id| c.registry.avatar(id).is_some_and(|a| roles.contains(&a.role))).collect();
     for t in ready {
         if free == 0 {
             break;
         }
-        let coder = c
-            .registry
-            .order
-            .iter()
-            .filter(|id| c.registry.avatar(id).is_some_and(|a| roles.contains(&a.role)))
-            .find(|id| !holders.contains(id.as_str()) && !taken.contains(id.as_str()) && !used.contains(id.as_str()) && (c.lane_idle)(id));
+        // A retried task prefers another coder than the one it failed with; it goes back to the same
+        // one only when there is no other coder in the team at all.
+        let avoid = store::meta_get(c.conn, &format!("{}{}", super::user::AVOID, t.id));
+        let free_coder = |skip: Option<&str>| coders.iter().copied().find(|id| Some(id.as_str()) != skip && !holders.contains(id.as_str()) && !taken.contains(id.as_str()) && !used.contains(id.as_str()) && (c.lane_idle)(id));
+        let coder = match avoid.as_deref() {
+            Some(a) if coders.iter().any(|id| id.as_str() != a) => match free_coder(Some(a)) {
+                Some(id) => Some(id),
+                None => continue,
+            },
+            _ => free_coder(None),
+        };
         let Some(coder) = coder else { break };
         let attempt = journal::with_prefix(c.conn, &format!("prepare:{}:", t.id))?.len() + 1;
         let op = GitOp {
@@ -313,6 +381,7 @@ fn fan_out(c: &StepCtx<'_>, cfg: &super::Cfg, used: &mut HashSet<String>) -> R<V
             args: json!({ "task": t.id, "avatar": coder, "worktree": env.lane_worktree_name(&c.registry.alias_of(coder)) }),
         };
         store::assign(c.conn, &t.id, coder, &env.task_branch(&t.id))?;
+        store::meta_del(c.conn, &format!("{}{}", super::user::AVOID, t.id))?;
         journal::insert_intent(c.conn, &op)?;
         taken.insert(coder.clone());
         used.insert(coder.clone());

@@ -1178,3 +1178,6 @@ fn a_removed_coders_running_task_goes_back_with_no_owner_and_its_branch_kept() {
 
 #[path = "gate_tests.rs"]
 mod gate_tests;
+
+#[path = "user_tests.rs"]
+mod user_tests;

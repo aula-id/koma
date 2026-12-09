@@ -73,3 +73,22 @@ test("the security preset inside an ultra room gains /minion; the shipping secur
   // The constants themselves are untouched.
   expect(COMMANDS.map((c) => c.label)).not.toContain("/minion")
 })
+
+test("the ultracode vocabulary offers /tasks and never /plan or /queue; casual has no /tasks", () => {
+  const ultracode: HelloInfo = {
+    preset: "ultracode", layout: "swarm", lineup_total: 2, commands: ["model", "minion", "preset", "status", "budget", "target", "checklist", "lane", "tasks", "land", "leave"],
+    lineup: [member("chief", "chief", "accent", "Chief"), member("coder-alice", "coder", "success", "coder-alice")],
+  }
+  const vocab = vocabFor(ultracode)
+  const labels = vocab.roster.commands.map((c) => c.label)
+  expect(labels).toContain("/tasks")
+  expect(labels).not.toContain("/plan")
+  expect(labels).not.toContain("/queue")
+  expect(vocab.roster.screens).toContain("/tasks")
+  expect(vocab.placeholder).toBe("Ask the chief…   /tasks · /land · /budget")
+  expect(classify("/tasks", vocab.roster).kind).not.toBe("unknown")
+  expect(classify("/plan", vocab.roster)).toMatchObject({ kind: "unknown", word: "/plan" })
+  expect(classify("/queue", vocab.roster)).toMatchObject({ kind: "unknown", word: "/queue" })
+  expect(vocab.tips.join("\n")).not.toMatch(/\/plan|\/queue/)
+  expect(classify("/tasks", vocabFor(casual).roster)).toMatchObject({ kind: "unknown" })
+})

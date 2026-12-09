@@ -3,7 +3,7 @@
 //!
 //! Wire discipline (§11.5): the task list is a window of at most [`TASK_WINDOW`] rows, active tasks
 //! first, with a title of at most [`TITLE_MAX`] characters. Specs, diffs, test output and plans are
-//! never here; `/plan`, `/lane` and `/queue` fetch them on demand. The merge queue carries at most
+//! never here; `/tasks` and `/lane` fetch them on demand. The merge queue carries at most
 //! [`QUEUE_WINDOW`] rows. The plan itself has no size limit: `task_count` says how many there are.
 
 use rusqlite::Connection;
@@ -19,8 +19,8 @@ pub const QUEUE_WINDOW: usize = 32;
 /// Characters of a task title on the wire.
 pub const TITLE_MAX: usize = 80;
 
-/// One task, as the tiles and the phase bar need it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// One task, as the tiles, the phase bar and the `/tasks` dashboard need it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SwarmTask {
     pub id: String,
     pub title: String,
@@ -31,6 +31,25 @@ pub struct SwarmTask {
     pub dels: i64,
     pub files: i64,
     pub round: u32,
+    /// The user holds this task, or the whole goal (`SwarmStatus::goal_held`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
+    /// What the task has cost so far: its coder's, reviewers' and testers' runs. The room fills it in.
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    pub spend_usd: f64,
+    /// Tasks that wait on this one and are not settled: what a drop would block.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dependents: Vec<String>,
+    /// The task has a commit (a retry would throw it away).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_commits: bool,
+    /// Why a blocked or dropped task is so: its first line, cut.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+}
+
+fn is_zero_f64(v: &f64) -> bool {
+    *v == 0.0
 }
 
 /// One merge-queue row: a task whose candidate passed the gate.
@@ -61,9 +80,16 @@ pub struct SwarmCounts {
     pub merge: usize,
     pub integrated: usize,
     pub dropped: usize,
+    /// Tasks the user holds (the whole goal counts every task that is not settled).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub held: usize,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SwarmStatus {
     /// `plan`, `fan-out`, `review`, `test`, `integrate`, `done` or `landed`.
     pub phase: String,
@@ -75,6 +101,9 @@ pub struct SwarmStatus {
     pub integration: Integration,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub test_command: String,
+    /// The user paused everything.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub goal_held: bool,
 }
 
 fn title_of(text: &str) -> String {
@@ -123,6 +152,8 @@ pub fn build(conn: &Connection) -> R<Option<SwarmStatus>> {
     } else {
         "integrate"
     };
+    let holds = super::user::Holds::load(conn)?;
+    counts.held = all.iter().filter(|t| !settled(&t.phase) && holds.has(&t.id)).count();
     let owner_of = |id: &str| all.iter().find(|t| t.id == id).and_then(|t| t.owner.clone()).unwrap_or_default();
     let queue = store::queue(conn)?;
     let mut window: Vec<&store::Task> = all.iter().filter(|t| !settled(&t.phase)).collect();
@@ -153,6 +184,11 @@ pub fn build(conn: &Connection) -> R<Option<SwarmStatus>> {
                 dels: t.dels,
                 files: t.files,
                 round: t.review_round,
+                held: !settled(&t.phase) && holds.has(&t.id),
+                spend_usd: 0.0,
+                dependents: super::user::dependents_of(&all, &t.id),
+                has_commits: t.head_commit.is_some(),
+                note: if matches!(t.phase.as_str(), phase::BLOCKED | phase::DROPPED) { title_of(t.drop_reason.as_deref().unwrap_or("")) } else { String::new() },
             })
             .collect(),
         task_count: all.len(),
@@ -160,6 +196,7 @@ pub fn build(conn: &Connection) -> R<Option<SwarmStatus>> {
         queue_total: queue.len(),
         integration,
         test_command: store::meta_get(conn, META_TEST_COMMAND).unwrap_or_default(),
+        goal_held: holds.goal,
     }))
 }
 

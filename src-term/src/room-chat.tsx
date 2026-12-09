@@ -1,34 +1,13 @@
-import { useEffect, useState, type ReactNode } from "react"
+import { useEffect, useMemo, useState, type ReactNode } from "react"
 import { useKeyboard, useTerminalDimensions } from "@opentui/react"
 import type { Theme } from "./theme.ts"
-import type { ChecklistSlot, LaneInfo, TargetAsk, TargetValue } from "./room-link.ts"
+import type { ChecklistSlot, LaneInfo, LineupMember, SpendInfo, TargetAsk, TargetValue } from "./room-link.ts"
 import { checklistRows, NO_TARGET_ROW, targetCard } from "./room-checklist.ts"
 import { clip } from "./room-status.ts"
+import { agentRows, agentsTitle, casualWidths, limitLine, tooSmall, type ChangeRow } from "./room-agents.ts"
+import { AgentsBox, ChangesBox, SmallNote } from "./room-agents.tsx"
 
-/** The casual (`chat`) layout: one transcript, a helper strip, a checklist strip. The room keeps the shell. */
-
-const SPIN = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
-
-/** One lane that is working or stuck. Idle and finished lanes are not shown. */
-export type Helper = { avatar: string; name: string; glyph: string; spinning: boolean; tone: "info" | "warn" | "error"; text: string }
-
-/** The busy or blocked lanes, one per avatar, a running lane first. */
-export function helperItems(rows: LaneInfo[]): Helper[] {
-  const byAvatar = new Map<string, LaneInfo[]>()
-  for (const row of rows) byAvatar.set(row.avatar, [...(byAvatar.get(row.avatar) ?? []), row])
-  const out: Helper[] = []
-  for (const [avatar, lanes] of byAvatar) {
-    const pick = (phase: string) => lanes.find((l) => l.phase === phase)
-    const running = pick("running")
-    const waiting = pick("waiting")
-    const stuck = pick("paused") ?? pick("failed")
-    const name = (running ?? stuck ?? lanes[0]!).display || avatar
-    if (running) out.push({ avatar, name, glyph: "●", spinning: true, tone: "info", text: running.task || running.last_tool || "working" })
-    else if (waiting) out.push({ avatar, name: waiting.display || avatar, glyph: "◷", spinning: false, tone: "warn", text: `waiting: ${waiting.waiting || "a slot"}` })
-    else if (stuck) out.push({ avatar, name, glyph: stuck.phase === "failed" ? "✕" : "‖", spinning: false, tone: stuck.phase === "failed" ? "error" : "warn", text: stuck.phase === "failed" ? stuck.error || "failed" : "paused" })
-  }
-  return out
-}
+/** The casual (`chat`) layout: the chat beside the agents and changes boxes, and a checklist strip. The room keeps the shell. */
 
 /** The room's one spinner tick, 80 ms, running only while some lane is busy. */
 export function useSpinner(active: boolean): number {
@@ -41,34 +20,31 @@ export function useSpinner(active: boolean): number {
   return tick
 }
 
-/** The strip under the transcript: who is working or blocked, as plain text rows with no per-lane timers. */
-export function HelperStrip({ items, tick, theme, room }: { items: Helper[]; tick: number; theme: Theme; room: number }) {
-  if (!items.length) return null
-  const ink = { info: theme.info, warn: theme.warn, error: theme.error }
-  const each = Math.max(12, Math.floor(room / Math.max(1, items.length)) - 3)
-  return (
-    <box height={1} flexShrink={0} paddingLeft={1}>
-      <text wrapMode="none" fg={theme.dim}>
-        {items.map((item, i) => (
-          <span key={item.avatar}>
-            {i ? " · " : ""}
-            <span fg={ink[item.tone]}>{item.spinning ? SPIN[tick % SPIN.length] : item.glyph}</span>
-            <span fg={theme.fg}>{` ${item.name} `}</span>
-            <span fg={theme.dim}>{clip(item.text, Math.max(4, each - [...item.name].length - 3))}</span>
-          </span>
-        ))}
-      </text>
-    </box>
-  )
-}
-
-/** The body of the chat layout: the transcript, then the strips. The transcript is the room's own, passed in. */
-export function ChatBody({ transcript, helpers, tick, strip, theme, banner = null }: { transcript: ReactNode; helpers: Helper[]; tick: number; strip: string | null; theme: Theme; banner?: { tone: "soft" | "hard"; text: string } | null }) {
-  const { width } = useTerminalDimensions()
+/**
+ * The casual body (approved layout): the chat (about 70%, boxless) beside a sidebar of the agents
+ * box over the six-row changes box. The target strip and the budget banner stay above the composer,
+ * full width. The transcript is the room's own, passed in.
+ */
+export function ChatBody({ transcript, table, lineup, spend, changes, tick, strip, theme, banner = null }: {
+  transcript: ReactNode; table: LaneInfo[]; lineup?: LineupMember[]; spend?: SpendInfo | null; changes: ChangeRow[]; tick: number
+  strip: string | null; theme: Theme; banner?: { tone: "soft" | "hard"; text: string } | null
+}) {
+  const { width, height } = useTerminalDimensions()
+  const small = tooSmall(width, height)
+  const side = casualWidths(width).side
+  const rows = useMemo(() => agentRows(table, lineup, undefined, false), [table, lineup])
+  const limit = useMemo(() => limitLine(spend), [spend])
   return (
     <box flexDirection="column" flexGrow={1} flexBasis={0} minHeight={0} overflow="hidden">
-      <box flexDirection="column" flexGrow={1} flexBasis={0} minHeight={0} overflow="hidden">{transcript}</box>
-      <HelperStrip items={helpers} tick={tick} theme={theme} room={width - 4 - 2} />
+      {small ? <SmallNote theme={theme} /> : (
+        <box flexDirection="row" flexGrow={1} flexBasis={0} minHeight={0} overflow="hidden">
+          <box flexDirection="column" flexGrow={1} flexBasis={0} minWidth={0} minHeight={0} overflow="hidden">{transcript}</box>
+          <box width={side} flexShrink={0} flexDirection="column">
+            <AgentsBox bots={rows.bots} coders={rows.coders} title={agentsTitle(spend, table)} limit={limit} tick={tick} width={side} theme={theme} stacked />
+            <ChangesBox rows={changes} title="changes" swarm={false} width={side} theme={theme} />
+          </box>
+        </box>
+      )}
       {strip ? <box height={1} flexShrink={0} paddingLeft={1}><text fg={theme.error} wrapMode="none">{clip(strip, Math.max(1, width - 6))}</text></box> : null}
       {banner ? <box height={1} flexShrink={0} paddingLeft={1}><text fg={banner.tone === "hard" ? theme.error : theme.warn} wrapMode="none">{clip(banner.text, Math.max(1, width - 6))}</text></box> : null}
     </box>

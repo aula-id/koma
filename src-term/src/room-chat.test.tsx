@@ -2,7 +2,6 @@ import { expect, test } from "bun:test"
 import { testRender } from "@opentui/react/test-utils"
 import { act } from "react"
 import { RoomView } from "./room.tsx"
-import { helperItems } from "./room-chat.tsx"
 import { say, type Line } from "./room-turns.ts"
 import { themeFor } from "./theme.ts"
 import type { ChecklistSlot, HelloInfo, LaneInfo, TargetAsk, TargetValue } from "./room-link.ts"
@@ -90,19 +89,75 @@ test("a set target removes the strip", async () => {
   expect(text).not.toContain("code work waits")
 })
 
-test("the helper strip lists only busy or blocked lanes", async () => {
-  const table = [lane("chief", "idle"), lane("clerk", "idle"), lane("coder", "running", "editing src/login.tsx")]
-  const view = await mount({ hello: casual, checklist: setTarget, panes: { ...panes, table } })
-  const text = await shot(view)
+const edit = (author: string, path: string, old: string, next: string): Line => ({ id: `${author}-${path}`, author, lane: "work", items: [{ kind: "tool", id: path, name: "edit", args: JSON.stringify({ path, old, new: next }), result: { ok: true, text: "" } }] })
+const rowOf = (text: string, needle: string) => text.split("\n").findIndex((l) => l.includes(needle))
+
+test("the casual layout is the chat, then a sidebar of the agents box over the changes box", async () => {
+  const table = [lane("chief", "running", "", { role: "chief", spend_usd: 0.22 }), lane("clerk", "idle", "", { role: "clerk" }), lane("coder", "running", "code: remember email", { role: "coder", last_tool: "edit", spend_usd: 0.19 })]
+  const lines = [say("you", "make the login form remember the last email"), say("chief", "On it.", "chat"), edit("coder", "src/login.tsx", "a", "a\nb"), edit("coder", "src/login.test.tsx", "a\nb", "a")]
+  const view = await mount({ hello: casual, checklist: setTarget, lines, panes: { ...panes, table }, spend: { total: { usd: 0.41, tokens: 0, unpriced_calls: 0 }, by_phase: {} } }, { width: 110, height: 30 })
+  const text = await shot(view, "On it.")
   await end(view)
-  expect(text).toMatch(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Coder editing src\/login\.tsx/)
-  expect(text).not.toMatch(/Clerk (idle|paused)/)
+  expect(text).toContain("agents · $0.41")
+  expect(text).toMatch(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] chief +talk +\$0\.22/)
+  expect(text).toMatch(/· clerk +idle +\$0\.00/)
+  expect(text).toMatch(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] coder +edit +\$0\.19/)
+  expect(text).toContain("remember email")
+  expect(text).toContain("no limit · /budget")
+  expect(text).toContain("changes")
+  expect(text).toMatch(/coder +login\.test\.tsx +\+1−2/)
+  expect(text).toMatch(/coder +login\.tsx +\+2−1/)
+  // The chat is boxless on the left (about 70%), the sidebar starts at the computed column.
+  const lines2 = text.split("\n")
+  expect(lines2[rowOf(text, "agents ·")]!.indexOf("╭")).toBe(77)
+  expect(lines2[rowOf(text, "╭─ changes")]!.indexOf("╭")).toBe(77)
+  expect(text).toContain("make the login form remember the last email")
+  // The old helper strip is gone.
+  expect(text).not.toContain("Coder editing")
 })
 
-test("helperItems folds a lane pair into one item and surfaces blocked lanes", () => {
-  const table = [lane("coder", "idle", "", { lane: "chat" }), lane("coder", "running", "write test"), lane("clerk", "paused"), lane("chief", "failed", "", { error: "model refused" }), lane("quiet", "done")]
-  expect(helperItems(table).map((h) => [h.avatar, h.glyph, h.text])).toEqual([["coder", "●", "write test"], ["clerk", "‖", "paused"], ["chief", "✕", "model refused"]])
-  expect(helperItems([lane("coder", "idle")])).toEqual([])
+test("the changes box is six rows under the agents box and never grows", async () => {
+  const many = Array.from({ length: 25 }, (_, i) => edit("coder", `src/f${i}.ts`, "a", "b"))
+  const view = await mount({ hello: casual, checklist: setTarget, lines: many }, { width: 110, height: 30 })
+  const text = await shot(view, "f24.ts")
+  await end(view)
+  const top = rowOf(text, "╭─ changes")
+  expect(text.split("\n")[top + 7]!.includes("╰")).toBe(true)
+  expect(text.split("\n").filter((l) => /coder +f\d+\.ts/.test(l))).toHaveLength(6)
+  expect(rowOf(text, "agents ·")).toBeLessThan(top)
+})
+
+test("the coders scroll under pinned bots, the limit stays on the last line", async () => {
+  const table = [lane("chief", "idle", "", { role: "chief" }), lane("clerk", "idle", "", { role: "clerk" }), ...Array.from({ length: 12 }, (_, i) => lane(`coder-${i}`, "idle", "", { role: "coder" }))]
+  const view = await mount({ hello: casual, checklist: setTarget, panes: { ...panes, table } }, { width: 110, height: 30 })
+  await shot(view, "chief")
+  await shot(view)
+  const text = await shot(view)
+  await end(view)
+  expect(text).toMatch(/↓ \d+ more/)
+  expect(text).toContain("chief")
+  expect(text).toContain("clerk")
+  expect(text).toContain("no limit · /budget")
+  expect(text).not.toContain("coder-11")
+})
+
+test("the limit line shows used over limit near the cap", async () => {
+  const view = await mount({ hello: casual, checklist: setTarget, spend: { total: { usd: 9.5, tokens: 0, unpriced_calls: 0 }, by_phase: {}, hard: 10 } })
+  const text = await shot(view, "$9.50 / $10.00")
+  await end(view)
+  expect(text).toContain("$9.50 / $10.00")
+})
+
+test("below the minimum size one line says to widen the terminal, and the composer stays", async () => {
+  for (const size of [{ width: 109, height: 40 }, { width: 120, height: 23 }]) {
+    const view = await mount({ hello: casual, checklist: setTarget, lines: [say("chief", "On it.", "chat")] }, size)
+    const text = await shot(view, "Widen the terminal")
+    await end(view)
+    expect(text).toContain("Widen the terminal (110x24 or more) for /ultra, or press Esc to go back to the coding agent.")
+    expect(text).not.toContain("agents ·")
+    expect(text).not.toContain("On it.")
+    expect(text).toContain("Ask the team")
+  }
 })
 
 test("commands come from the manifest: /target and /checklist are offered, /shelf and /screen are not", async () => {

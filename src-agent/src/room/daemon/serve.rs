@@ -427,6 +427,36 @@ async fn handle_conn(
                     RoomClient::LandPreview => {
                         let _ = to_actor.send(ActorMsg::LandPreview);
                     }
+                    RoomClient::LandDryRun => {
+                        let _ = to_actor.send(ActorMsg::LandDryRun);
+                    }
+                    RoomClient::HoldTask { task } => {
+                        let _ = to_actor.send(ActorMsg::HoldTask { task, on: true });
+                    }
+                    RoomClient::ResumeTask { task } => {
+                        let _ = to_actor.send(ActorMsg::HoldTask { task, on: false });
+                    }
+                    RoomClient::HoldGoal => {
+                        let _ = to_actor.send(ActorMsg::HoldGoal { on: true });
+                    }
+                    RoomClient::ResumeGoal => {
+                        let _ = to_actor.send(ActorMsg::HoldGoal { on: false });
+                    }
+                    RoomClient::DropTask { task, reason } => {
+                        let _ = to_actor.send(ActorMsg::DropTask { task, reason });
+                    }
+                    RoomClient::DropGoal { reason } => {
+                        let _ = to_actor.send(ActorMsg::DropGoal { reason });
+                    }
+                    RoomClient::RetryTask { task, note } => {
+                        let _ = to_actor.send(ActorMsg::RetryTask { task, note });
+                    }
+                    RoomClient::TaskDiff { task, round } => {
+                        let _ = to_actor.send(ActorMsg::TaskDiff { task, round });
+                    }
+                    RoomClient::TaskWhy { task } => {
+                        let _ = to_actor.send(ActorMsg::TaskWhy { task });
+                    }
                     RoomClient::Land { token } => {
                         let _ = to_actor.send(ActorMsg::LandConfirm { token });
                     }

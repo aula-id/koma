@@ -592,8 +592,24 @@ notes above for `/ultra` work.
 - Confirm keys: every question that deletes or changes something has No as its default. Enter
   and Esc mean No, `y` means Yes. This covers the `/preset` wipe, saves from `/minion` and
   `/model`, `/budget` edits and Land.
-- Memory: the swarm grid shows at most 12 tiles and folds the rest; full views (`/lane`,
-  `/queue`, `/plan`) mount only while open. Keep `NODE_ENV=production` and the steady footprint
-  (`memoryFootprint`).
+- Layout: casual is the chat (about 70%) beside an agents box over a six-row changes box;
+  ultracode is the chat (about 55%), the agents box and the goal box, with a six-row latest
+  changes box under the two (`room-agents.ts`, `room-chat.tsx`, `room-swarm.tsx`). Bots are
+  pinned, only the coders scroll, spend sits in the box. Below 100x24 one line says to widen
+  the terminal: there is no collapsed layout. The changes rows are read from the transcript's
+  finished write/edit/delete calls, so the daemon sends nothing extra. A write counts its
+  content lines as added, an edit counts new and old lines, and a delete shows "deleted" with no
+  numbers. Only the capped transcript is seen.
+- `/tasks` (ultracode only, `room-tasks.ts(x)`) replaces `/plan` and `/queue`: list, a task's
+  menu filtered by state, diff and why reads, and default-No confirms for drop and retry. It
+  drops its reads (`onClear`) when it closes; `/land` shows the dry run above its confirm.
+- User-only frames (`HoldTask`, `ResumeTask`, `HoldGoal`, `ResumeGoal`, `DropTask`, `DropGoal`,
+  `RetryTask`, `TaskDiff`, `TaskWhy`, `LandDryRun`) are sent only by this TUI, through the
+  `room-link.ts` senders of the same names (`landDryRun`, `holdTask`, `dropTask`, `retryTask`,
+  `taskDiff`, `taskWhy`, ...). Drop sends the fixed reason "dropped by the user from /tasks".
+  Retry is the only action with a note. Engine rules are in `docs/ARCH_ULTRA.md` §7.6.
+- Memory: the boxes are plain text rows, the agents and goal boxes mount only the rows that
+  fit, and full views (`/lane`, `/tasks`) mount only while open. Keep `NODE_ENV=production`
+  and the steady footprint (`memoryFootprint`).
 - The web GUI is read-only: an `Ultra · <preset>` chip and the reply "/ultra opens in the
   terminal (koma)." appear only when the snapshot carries `ultra`.

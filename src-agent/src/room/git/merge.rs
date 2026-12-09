@@ -243,6 +243,21 @@ pub fn resolve_commit_conflict(env: &GitEnv, op: &GitOp) -> Option<Value> {
 
 // ---- land ----
 
+/// The words the user reads when the primary tree is not clean.
+pub fn dirty_message(changes: usize) -> String {
+    format!("Your working tree must be clean before landing ({changes} change(s)): commit or stash them. Nothing was changed.")
+}
+
+/// The words the user reads when the repository's default branch has not been confirmed.
+pub fn default_branch_message(name: &str) -> String {
+    format!("{name} is your default branch: confirm to fast-forward it. Nothing is pushed.")
+}
+
+/// The words the user reads when the target is checked out in another worktree.
+pub fn elsewhere_message(name: &str) -> String {
+    format!("{name} is checked out in another worktree: switch it away first. Nothing was changed.")
+}
+
 /// The words the user reads when the target moved on.
 pub fn moved_message(target: &str, env: &GitEnv) -> String {
     format!("{target} moved since the plan. Merge {} yourself, or /target a new branch. Nothing was pushed.", env.integration_branch())
@@ -253,6 +268,41 @@ pub fn moved_message(target: &str, env: &GitEnv) -> String {
 /// the checked-out target moves with `merge --ff-only`, any other with a compare-and-swap
 /// `update-ref`. A target that is not a plain ancestor of the integration branch is refused. The repo's
 /// default branch needs `confirm_default`. Nothing is pushed.
+/// The git-state refusals of a land, in the order the real land meets them, or `None` when the target
+/// can be moved now. The real land ([`land`]) and the user's dry run both ask this one function, so
+/// they cannot disagree. A target that is already at the integration head is not a refusal.
+pub fn land_blocker(env: &GitEnv, kind: &str, name: &str, confirm_default: bool) -> Option<String> {
+    let int_sha = match gitx::rev_parse(&env.repo, &head_ref(&env.integration_branch())) {
+        Some(sha) => sha,
+        None => return Some("the integration branch does not exist".to_string()),
+    };
+    let target_ref = head_ref(name);
+    let exists = gitx::ref_exists(&env.repo, &target_ref);
+    if exists && gitx::rev_parse(&env.repo, &target_ref).as_deref() == Some(int_sha.as_str()) {
+        return None;
+    }
+    if gitx::default_branch(&env.repo).as_deref() == Some(name) && !confirm_default {
+        return Some(default_branch_message(name));
+    }
+    let dirty = gitx::status_porcelain(&env.repo).unwrap_or_default();
+    if !dirty.is_empty() {
+        return Some(dirty_message(dirty.len()));
+    }
+    if !exists {
+        return (kind == "branch").then(|| format!("the branch {name} no longer exists. /target another branch."));
+    }
+    let tip = gitx::rev_parse(&env.repo, &target_ref).unwrap_or_default();
+    if !gitx::is_ancestor(&env.repo, &tip, &int_sha) {
+        return Some(moved_message(name, env));
+    }
+    let checked_out = matches!(gitx::current_branch(&env.repo), Some(gitx::Head::Branch(b)) if b == name);
+    // Checked out in another worktree: update-ref would leave that worktree's index out of step. Refuse.
+    if !checked_out && gitx::worktree_list(&env.repo).iter().any(|w| w.branch.as_deref() == Some(target_ref.as_str())) {
+        return Some(elsewhere_message(name));
+    }
+    None
+}
+
 pub fn land(env: &GitEnv, op: &GitOp) -> R<Value> {
     let kind = op.arg("kind");
     let name = op.arg("name");
@@ -269,18 +319,11 @@ pub fn land(env: &GitEnv, op: &GitOp) -> R<Value> {
     if exists && gitx::rev_parse(&env.repo, &target_ref).as_deref() == Some(int_sha.as_str()) {
         return Ok(json!({ "target": name, "head": int_sha, "already": true }));
     }
-    if gitx::default_branch(&env.repo).as_deref() == Some(name) && !op.args.get("confirm_default").and_then(Value::as_bool).unwrap_or(false) {
-        return Err(format!("{name} is your default branch: confirm to fast-forward it. Nothing is pushed."));
-    }
-    let dirty = gitx::status_porcelain(&env.repo)?;
-    if !dirty.is_empty() {
-        return Err(format!("Your working tree must be clean before landing ({} change(s)): commit or stash them. Nothing was changed.", dirty.len()));
+    if let Some(why) = land_blocker(env, kind, name, op.args.get("confirm_default").and_then(Value::as_bool).unwrap_or(false)) {
+        return Err(why);
     }
     let mut created = false;
     if !exists {
-        if kind == "branch" {
-            return Err(format!("the branch {name} no longer exists. /target another branch."));
-        }
         let from = gitx::rev_parse(&env.repo, op.arg("from_commit")).ok_or_else(|| format!("the commit {name} should start from ('{}') is gone", op.arg("from_commit")))?;
         gitx::create_branch(&env.repo, name, &from)?;
         created = true;
@@ -290,10 +333,6 @@ pub fn land(env: &GitEnv, op: &GitOp) -> R<Value> {
         return Err(moved_message(name, env));
     }
     let checked_out = matches!(gitx::current_branch(&env.repo), Some(gitx::Head::Branch(b)) if b == name);
-    // Checked out in another worktree: update-ref would leave that worktree's index out of step. Refuse.
-    if !checked_out && gitx::worktree_list(&env.repo).iter().any(|w| w.branch.as_deref() == Some(target_ref.as_str())) {
-        return Err(format!("{name} is checked out in another worktree: switch it away first. Nothing was changed."));
-    }
     let how = if checked_out {
         gitx::run_ok(&env.repo, &["merge", "--ff-only", "-q", &int_sha]).map_err(|e| format!("{e}. {}", moved_message(name, env)))?;
         "merge --ff-only"

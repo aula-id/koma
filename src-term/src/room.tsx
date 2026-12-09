@@ -9,7 +9,7 @@ import { CLOSED, chosen, completion, dismissed, moved, popupView, type PopupStat
 import { syntaxStyles } from "./syntax.ts"
 import { capLines, forSide, mountedFrom, reduceLines, say, teamCount, userCount, type Item, type Line, type Screen } from "./room-turns.ts"
 import { saveScreen, savedScreen, splitLayout } from "./room-screen.ts"
-import { RoomLink, type BudgetEdit, type BudgetView, type FieldError, type SpendInfo, type ChecklistSlot, type DraftError, type EventInfo, type HelloInfo, type LaneInfo, type LandInfo, type LaneRow, type MinionBrief, type MinionDraft, type MinionsPage, type ModelChoice, type Proposal, type RoomFrame, type SwarmStatus, type TargetAsk, type TargetValue } from "./room-link.ts"
+import { RoomLink, type BudgetEdit, type BudgetView, type FieldError, type SpendInfo, type ChecklistSlot, type DraftError, type EventInfo, type HelloInfo, type LaneInfo, type LandDryRun, type LaneRow, type MinionBrief, type MinionDraft, type MinionsPage, type ModelChoice, type Proposal, type RoomFrame, type SwarmStatus, type TargetAsk, type TargetValue, type TaskAction, type TaskDiff, type TaskWhy } from "./room-link.ts"
 import { busySummary, clip, eventCells, laneCells, laneHeader, phaseMark, standing } from "./room-status.ts"
 import { classify } from "./room-suggest.ts"
 import { paletteWindowRows } from "./palette.ts"
@@ -22,12 +22,15 @@ import type { UltraCard } from "./protocol.ts"
 import { FALLBACK_CARDS, LEGACY_SPLASH, wipeFailure, wipeSplash } from "./ultra-pick.ts"
 import { LegacyStop, PresetPicker, WipeConfirm } from "./ultra-pick.tsx"
 import type { WipeInfo } from "./room-link.ts"
-import { LaneView, LandCard, SwarmBody, SwarmList, SwarmTargetCard, planView, queueView } from "./room-swarm.tsx"
-import { findLane, laneTile } from "./room-swarm.ts"
-import { ChatBody, ChecklistCard, ChecklistRows, TargetCard, helperItems, useSpinner } from "./room-chat.tsx"
+import { LaneView, LandCard, SwarmBody, SwarmTargetCard } from "./room-swarm.tsx"
+import { findLane } from "./room-swarm.ts"
+import { changeRows, laneCard, tooSmall } from "./room-agents.ts"
+import { UltraTooSmall } from "./room-agents.tsx"
+import { TasksView, type TasksData, type TasksIo } from "./room-tasks.tsx"
+import { ChatBody, ChecklistCard, ChecklistRows, TargetCard, useSpinner } from "./room-chat.tsx"
 import { BudgetPanel } from "./room-budget.tsx"
 import { parseRaise, spendLabel, spendRows } from "./room-budget.ts"
-import { headerTarget, targetStrip } from "./room-checklist.ts"
+import { headerTarget, targetName, targetStrip } from "./room-checklist.ts"
 import { vocabFor } from "./room-vocab.ts"
 import { prettyText, toolDigest } from "./room-pretty.ts"
 import { OpeningSplash } from "./loading.tsx"
@@ -90,10 +93,13 @@ export function RoomScreen({
   const draftFor = useRef<"budget" | "minion">("minion")
   const [budgetCheck, setBudgetCheck] = useState<{ ok: boolean; errors: FieldError[] } | null>(null)
   const [spend, setSpend] = useState<SpendInfo | null>(null)
-  // The swarm (ultracode): kept as the same object while a status frame changes nothing in it, so the tiles are not rebuilt.
+  // The swarm (ultracode): kept as the same object while a status frame changes nothing in it, so the boxes are not rebuilt.
   const [swarm, setSwarm] = useState<SwarmStatus | undefined>(undefined)
-  const [idleMore, setIdleMore] = useState(0)
-  const [land, setLand] = useState<LandInfo | null>(null)
+  // What `/tasks` and `/land` asked the daemon for. Dropped when the dashboard closes (onClear).
+  const [dry, setDry] = useState<LandDryRun | null>(null)
+  const [taskDiff, setTaskDiff] = useState<TaskDiff | null>(null)
+  const [taskWhy, setTaskWhy] = useState<TaskWhy | null>(null)
+  const [taskResult, setTaskResult] = useState<TaskAction | null>(null)
   const setScreen = (next: Screen) => { setScreenNow(next); saveScreen(next, hello?.preset) }
   const [phase, setPhase] = useState("starting the secure daemon")
   // The loading screen covers the wait on both sides: until the room answers, and from the
@@ -145,9 +151,11 @@ export function RoomScreen({
         if (frame.type === "status") {
           setSpend(frame.spend ?? null)
           setSwarm((current) => JSON.stringify(current) === JSON.stringify(frame.swarm) ? current : frame.swarm)
-          setIdleMore(frame.idle_more ?? 0)
         }
-        if (frame.type === "land_summary") { setLand(frame.summary); return }
+        if (frame.type === "land_dry_run") { setDry(frame.dry); return }
+        if (frame.type === "task_diff") { setTaskDiff(frame.diff); return }
+        if (frame.type === "task_why") { setTaskWhy(frame.why); return }
+        if (frame.type === "task_action") { setTaskResult(frame.result); return }
         if (frame.type === "proposal") { setProposal(frame); return }
         if (frame.type === "proposal_closed") {
           // A late close of a replaced card must not take down the one that replaced it.
@@ -199,7 +207,7 @@ export function RoomScreen({
         setPhase(wipeFailure(cards, from, error))
         return
       }
-      setLines([]); setHello(null); setChecklist([]); setAsk(null); setProposal(null); setLand(null); setSwarm(undefined); setReady(false)
+      setLines([]); setHello(null); setChecklist([]); setAsk(null); setProposal(null); setDry(null); setTaskDiff(null); setTaskWhy(null); setTaskResult(null); setSwarm(undefined); setReady(false)
       setSw(null)
       setChosen(now.next)
     })
@@ -226,11 +234,18 @@ export function RoomScreen({
   const interruptRef = useRef<() => void>(() => {})
   interruptRef.current = () => link.current?.interrupt()
   useKeyboard((key) => { if (waitingRef.current && key.name === "escape") leaveRef.current() })
+  // /ultra only (never the security room): a terminal under the minimum gets one screen, and Esc goes
+  // back to the coding agent. The room keeps working; /ultra comes back to it.
+  const { width: termWidth, height: termHeight } = useTerminalDimensions()
+  const narrow = ultraEntry && !going && tooSmall(termWidth, termHeight)
+  const narrowRef = useRef(narrow)
+  narrowRef.current = narrow
+  useKeyboard((key) => { if (narrowRef.current && !waitingRef.current && key.name === "escape") leaveRef.current() })
   // Ctrl+C never asks. While loading it leaves; otherwise it stops what is being said, like Esc.
   useEffect(() => {
     if (!ctrlC) return
     const before = ctrlC.current
-    ctrlC.current = () => { if (waitingRef.current) leaveRef.current(); else interruptRef.current() }
+    ctrlC.current = () => { if (waitingRef.current || narrowRef.current) leaveRef.current(); else interruptRef.current() }
     return () => { ctrlC.current = before }
   }, [ctrlC])
 
@@ -254,6 +269,7 @@ export function RoomScreen({
     link.current?.sendUser(text)
   }
 
+  if (narrow) return <UltraTooSmall theme={theme} width={termWidth} height={termHeight} />
   if (ultraEntry && legacy === "ask") {
     return <LegacyStop theme={theme} onAnswer={(yes) => {
       if (!yes) { onLeave(); return }
@@ -336,10 +352,27 @@ export function RoomScreen({
       budgetCheck={budgetCheck}
       spend={spend}
       swarm={swarm}
-      idleMore={idleMore}
-      land={land}
-      onLandPreview={() => link.current?.landPreview()}
-      onLandAnswer={(yes) => { const token = land?.token; setLand(null); if (yes && token) link.current?.land(token) }}
+      dry={dry}
+      onLandDry={() => { setDry(null); link.current?.landDryRun() }}
+      onLandAnswer={(yes) => { const token = dry?.token; setDry(null); if (yes && token) link.current?.land(token) }}
+      tasks={{
+        data: { diff: taskDiff, why: taskWhy, result: taskResult, dry },
+        io: {
+          onDiff: (task, round) => { setTaskDiff(null); link.current?.taskDiff(task, round) },
+          onWhy: (task) => { setTaskWhy(null); link.current?.taskWhy(task) },
+          onHold: (task) => { setTaskResult(null); link.current?.holdTask(task) },
+          onResume: (task) => { setTaskResult(null); link.current?.resumeTask(task) },
+          onHoldGoal: () => { setTaskResult(null); link.current?.holdGoal() },
+          onResumeGoal: () => { setTaskResult(null); link.current?.resumeGoal() },
+          onDropTask: (task) => { setTaskResult(null); link.current?.dropTask(task, "dropped by the user from /tasks") },
+          onDropGoal: () => { setTaskResult(null); link.current?.dropGoal("dropped by the user from /tasks") },
+          onRetry: (task, note) => { setTaskResult(null); link.current?.retryTask(task, note) },
+          onLandDry: () => { setDry(null); link.current?.landDryRun() },
+          onLandAnswer: (yes) => { const token = dry?.token; setDry(null); if (yes && token) link.current?.land(token) },
+          onDropRead: () => { setTaskDiff(null); setTaskWhy(null) },
+          onClear: () => { setTaskDiff(null); setTaskWhy(null); setTaskResult(null); setDry(null) },
+        },
+      }}
       onOpenBudget={() => { setBudgetCheck(null); link.current?.getBudget() }}
       onBudgetDraft={(edits) => { draftFor.current = "budget"; if (edits.length) link.current?.budgetDraft(edits); else setBudgetCheck(null) }}
       onProposeBudget={(edits) => { setNotice(""); link.current?.proposeBudget(edits) }}
@@ -367,7 +400,7 @@ export type Roster = { table: LaneInfo[]; events: EventInfo[]; nowMs: number }
 export type Panes = { lanes: string; swim: string; shelf: string; map: string } & Partial<Roster>
 
 /** The room, drawn from plain data. The screen above owns the link; this owns the layout. */
-export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScreen = () => {}, panes, counts, phase, draft, onDraft, onSend, models = { choices: [], lanes: [] }, notice = "", flash = "", inserted = null, onPaste = () => {}, onPasteImage = () => {}, onInterrupt = () => {}, onStop = () => {}, browse = null, item = null, onBrowse = () => {}, onOpenItem = () => {}, onOpenModels = () => {}, onSetModel = () => {}, hello = null, checklist = [], ask = null, onAskTarget = () => {}, onGetChecklist = () => {}, onTarget = () => {}, ultra = false, proposal = null, onPropose = () => {}, onDecide = () => {}, onPreset, budget = null, budgetCheck = null, spend = null, onOpenBudget = () => {}, onBudgetDraft = () => {}, onProposeBudget = () => {}, onGoalBudget = () => {}, minion = null, swarm, idleMore = 0, land = null, onLandPreview = () => {}, onLandAnswer = () => {} }: {
+export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScreen = () => {}, panes, counts, phase, draft, onDraft, onSend, models = { choices: [], lanes: [] }, notice = "", flash = "", inserted = null, onPaste = () => {}, onPasteImage = () => {}, onInterrupt = () => {}, onStop = () => {}, browse = null, item = null, onBrowse = () => {}, onOpenItem = () => {}, onOpenModels = () => {}, onSetModel = () => {}, hello = null, checklist = [], ask = null, onAskTarget = () => {}, onGetChecklist = () => {}, onTarget = () => {}, ultra = false, proposal = null, onPropose = () => {}, onDecide = () => {}, onPreset, budget = null, budgetCheck = null, spend = null, onOpenBudget = () => {}, onBudgetDraft = () => {}, onProposeBudget = () => {}, onGoalBudget = () => {}, minion = null, swarm, dry = null, onLandDry = () => {}, onLandAnswer = () => {}, tasks }: {
   theme: Theme
   syntaxStyle?: SyntaxStyle
   lines: Line[]
@@ -424,12 +457,13 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   onBudgetDraft?: (edits: BudgetEdit[]) => void
   onProposeBudget?: (edits: BudgetEdit[]) => void
   onGoalBudget?: (delta: number) => void
-  /** The swarm of the last status frame (ultracode), the idle lanes the frame left out, and the land prompt while it is open. */
+  /** The swarm of the last status frame (ultracode), and the land dry run while its confirm is open. */
   swarm?: SwarmStatus
-  idleMore?: number
-  land?: LandInfo | null
-  onLandPreview?: () => void
+  dry?: LandDryRun | null
+  onLandDry?: () => void
   onLandAnswer?: (yes: boolean) => void
+  /** `/tasks` (ultracode): what the daemon answered and the calls the dashboard makes. None: the room has no such dashboard. */
+  tasks?: { data: TasksData; io: TasksIo }
   /** The `/minion` panel's data and calls. None: the room has no such panel. */
   minion?: {
     page: MinionsPage | null
@@ -463,11 +497,12 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   // once the room is quiet. Every mounted message holds native renderables.
   const pressure = usePressureValve("room", () => {}, (run) => run())
   const working = standing(panes.table ?? []).some((item) => item.spinning)
-  const helpers = useMemo(() => helperItems(panes.table ?? []), [panes.table])
-  // The swarm shows the chief's own conversation; the lanes' work is in the tiles and `/lane`.
+  // The swarm shows the chief's own conversation; the lanes' work is in the agents box and `/lane`.
   const chiefLines = useMemo(() => swarmLayout ? forSide(lines, "user") : lines, [lines, swarmLayout])
-  // The chat layout has one spinner timer for the whole room, and only while a lane is busy.
-  const tick = useSpinner(coded && helpers.some((h) => h.spinning))
+  // The boxes of the coded layouts read the files the lanes changed from the transcript itself.
+  const changes = useMemo(() => coded ? changeRows(lines, swarm) : [], [coded, lines, swarm])
+  // The coded layouts have one spinner timer for the whole room, and only while a lane is busy.
+  const tick = useSpinner(coded && working)
   useIdleCollect(() => !working, IDLE_COLLECT_MS)
   const [full, setFull] = useState<FullView | null>(null)
   const [popup, setPopup] = useState<PopupState>(CLOSED)
@@ -489,11 +524,11 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
     if (key.eventType === "release") return
     // The target card answers its own keys.
     if (coded && ask) return
-    if (land) return
+    if (dry && swarmLayout) return
     // A save card the chief opened answers its own keys (the model and minion panels have theirs).
     if (ultra && proposal && full !== "model" && full !== "minion") return
     if (full) {
-      if ((full === "status" || full === "checklist" || full === "lane" || full === "queue" || full === "plan") && (key.name === "escape" || key.name === "q")) setFull(null)
+      if ((full === "status" || full === "checklist" || full === "lane") && (key.name === "escape" || key.name === "q")) setFull(null)
       return
     }
     // With the suggestion popup open the transcript may be hidden; paging it would move the reading position unseen.
@@ -586,7 +621,12 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
       return
     }
     if (swarmLayout && word === "/land") {
-      onLandPreview()
+      onLandDry()
+      onDraft("")
+      return
+    }
+    if (swarmLayout && word === "/tasks" && tasks) {
+      setFull("tasks")
       onDraft("")
       return
     }
@@ -661,17 +701,18 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   if (view === "shelf" || view === "trajectory" || view === "report") {
     return <BrowseScreen view={view} theme={theme} syntaxStyle={ownStyle} data={browse} item={item} onOpenItem={onOpenItem} onRefresh={onBrowse} onBack={() => setFull(null)} />
   }
-  if (land && swarmLayout) return <LandCard info={land} theme={theme} onAnswer={onLandAnswer} />
-  if (view === "queue" && swarmLayout) return <SwarmList title="queue" rows={queueView(swarm)} theme={theme} onBack={() => setFull(null)} />
-  if (view === "plan" && swarmLayout) return <SwarmList title="plan" rows={planView(swarm)} theme={theme} onBack={() => setFull(null)} />
+  if (view === "tasks" && swarmLayout && tasks) {
+    return <TasksView theme={theme} swarm={swarm} spend={spend} lanes={panes.table ?? []} target={targetName(checklist)} data={tasks.data} io={tasks.io} onBack={() => setFull(null)} />
+  }
+  if (dry && swarmLayout) return <LandCard dry={dry} theme={theme} onAnswer={onLandAnswer} />
   if (view === "lane" && swarmLayout) {
-    const tile = laneTile(panes.table ?? [], swarm, laneOpen, hello?.lineup)
+    const tile = laneCard(panes.table ?? [], hello?.lineup, swarm, laneOpen, true)
     return <LaneView tile={tile} theme={theme} onBack={() => setFull(null)} transcript={<Transcript lines={lines.filter((l) => l.author === laneOpen)} theme={theme} syntaxStyle={ownStyle} reduced={pressure.reduced} empty={["Nothing from this lane yet."]} scrollers={scrollers.current} ink={vocab.ink} />} />
   }
   if (view === "checklist") {
     return <ChecklistCard slots={checklist} preset={vocab.preset} theme={theme} onTarget={() => { setFull(null); onAskTarget() }} onBack={() => setFull(null)} />
   }
-  if (view && view !== "minion" && view !== "lane" && view !== "queue" && view !== "plan") {
+  if (view && view !== "minion" && view !== "lane" && view !== "tasks") {
     const lines = ultra ? spendRows(spend) : []
     const top = coded || lines.length ? (
       <box flexDirection="column" flexShrink={0}>
@@ -700,9 +741,10 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
         {swarmLayout ? (
           <SwarmBody
             theme={theme}
-            rows={panes.table ?? []}
+            table={panes.table ?? []}
             swarm={swarm}
-            idleMore={idleMore}
+            spend={spend}
+            changes={changes}
             lineup={hello?.lineup}
             tick={tick}
             strip={targetStrip(checklist)}
@@ -712,7 +754,10 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
         ) : chat ? (
           <ChatBody
             theme={theme}
-            helpers={helpers}
+            table={panes.table ?? []}
+            lineup={hello?.lineup}
+            spend={spend}
+            changes={changes}
             tick={tick}
             strip={targetStrip(checklist)}
             banner={banner}
@@ -820,10 +865,10 @@ export function standingsFit(widths: number[], room: number): number {
   return count
 }
 
-export type FullView = "status" | "shelf" | "trajectory" | "report" | "model" | "checklist" | "budget" | "minion" | "lane" | "queue" | "plan"
+export type FullView = "status" | "shelf" | "trajectory" | "report" | "model" | "checklist" | "budget" | "minion" | "lane" | "tasks"
 /** The `/budget` suggestion for a layout whose manifest vocabulary does not carry it (the security layout in an ultra room). */
 const BUDGET_ROW = { label: "/budget", detail: "spend limits per lane and for all of /ultra; /budget +5 raises this goal's", insert: "/budget" }
-const FULL_COMMANDS: Record<string, FullView> = { "/status": "status", "/shelf": "shelf", "/trajectory": "trajectory", "/report": "report", "/model": "model", "/minion": "minion", "/plan": "plan", "/queue": "queue" }
+const FULL_COMMANDS: Record<string, FullView> = { "/status": "status", "/shelf": "shelf", "/trajectory": "trajectory", "/report": "report", "/model": "model", "/minion": "minion" }
 
 const PANELS = ["Lanes", "Goals and gates", "Activity"] as const
 /** Below this many rows the three panels become tabs. */

@@ -67,6 +67,22 @@ pub enum ActorMsg {
     Land { confirm_default_branch: bool },
     /// `/land`: build the land prompt (summary and a single-use token). Answered by [`RoomEvent::LandSummary`] or a notice.
     LandPreview,
+    /// `/tasks`: what `/land` would do, from the same check the real land runs. Answered by [`RoomEvent::LandDryRun`].
+    LandDryRun,
+    /// The user holds (`on`) or resumes (`!on`) one task. User frames only: no model tool maps to these.
+    HoldTask { task: String, on: bool },
+    /// The user holds or resumes everything.
+    HoldGoal { on: bool },
+    /// The user drops one task, with their reason.
+    DropTask { task: String, reason: String },
+    /// The user drops every task that is not integrated.
+    DropGoal { reason: String },
+    /// The user sends a blocked or conflicting task back to the queue, with a note for the next coder.
+    RetryTask { task: String, note: String },
+    /// A task's frozen diff, on demand.
+    TaskDiff { task: String, round: Option<usize> },
+    /// Why a task is where it is, on demand.
+    TaskWhy { task: String },
     /// The user's yes to the prompt that carried `token`. The prompt's default-branch warning is part of that yes.
     LandConfirm { token: String },
     /// Open the target card: the user typed `/target`, or the Chief called
@@ -114,6 +130,12 @@ pub enum RoomEvent {
     TargetAsk(crate::room::policy::target::Ask),
     /// The land prompt: what lands where, and the token its yes must echo.
     LandSummary { summary: crate::room::ultra::land::Summary, token: String },
+    /// What `/land` would do. `token` is set when it would land.
+    LandDryRun(crate::room::ultra::land::DryRun),
+    /// What a hold, drop or retry did, or why it was refused.
+    TaskAction(crate::room::ultra::user::TaskActionResult),
+    TaskDiff(crate::room::ultra::user::TaskDiffView),
+    TaskWhy(crate::room::ultra::user::TaskWhyView),
     /// The `/budget` panel's data (sent on request and after a change).
     Budget(crate::room::actor::BudgetView),
     /// `/budget +usd` waiting for its yes or no (No is the default).
@@ -175,6 +197,9 @@ pub struct LaneInfo {
     /// `soft` or `hard` when this lane's own spend limit is reached; empty otherwise.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub spend_limit: String,
+    /// The user holds this lane's task (or the goal): it stops at its turn boundary and starts nothing new.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
 }
 
 fn is_zero_f64(v: &f64) -> bool {

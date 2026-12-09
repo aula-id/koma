@@ -964,3 +964,22 @@ fn a_layer_revision_is_stable_and_follows_paths_and_bytes() {
     let session = Tmp::new("layers-revision-session");
     assert_eq!(layered_handle(&template, &session).template_revision(), Some(revision));
 }
+
+#[test]
+fn the_ultracode_commands_are_the_approved_set_with_tasks_and_without_plan_or_queue() {
+    let ultracode = RegistryHandle::embedded_preset("ultracode").expect("ultracode").current();
+    assert_eq!(
+        ultracode.preset.commands,
+        ["model", "minion", "preset", "status", "budget", "target", "checklist", "lane", "tasks", "land", "leave"]
+    );
+    // `/plan` and `/queue` are gone from every manifest and from the commands a preset may name.
+    for id in ["casual", "ultracode", "security"] {
+        let reg = RegistryHandle::embedded_preset(id).expect("preset").current();
+        assert!(!reg.preset.commands.iter().any(|c| c == "plan" || c == "queue"), "{id}: {:?}", reg.preset.commands);
+    }
+    assert!(!super::preset::COMMANDS.contains(&"plan") && !super::preset::COMMANDS.contains(&"queue"));
+    assert!(super::preset::COMMANDS.contains(&"tasks"));
+    // Casual's commands are unchanged: it has no `/tasks`.
+    let casual = RegistryHandle::embedded_preset("casual").expect("casual").current();
+    assert_eq!(casual.preset.commands, ["model", "minion", "preset", "status", "budget", "target", "checklist", "leave"]);
+}

@@ -42,6 +42,7 @@ pub mod recover;
 pub mod stepper;
 pub mod swarm;
 pub mod store;
+pub mod user;
 
 use std::path::PathBuf;
 
