@@ -524,18 +524,18 @@ impl RoomActor {
     }
 
     fn on_clear_target(&mut self) {
-        let was_set = self.coordinator.checklist_views().iter().any(|s| s.value.is_some());
+        // The target card's Esc / "No" lands here. A target that is already set is not the card's to
+        // clear: only an explicit Yes on a choice changes it. An empty slot stays empty and the chief hears the decline.
+        if self.coordinator.checklist_views().iter().any(|s| s.slot == crate::room::policy::target::SLOT && s.value.is_some()) {
+            return;
+        }
         match self.coordinator.clear_target() {
             Ok(()) => {
                 let started: BTreeSet<String> = self.assignment_lane.keys().cloned().collect();
                 self.coordinator.cancel_queued_code(&|id| started.contains(id));
                 self.purge_unpending();
                 self.emit_checklist();
-                self.tell_chief_of(if was_set {
-                    "user cleared the target; stay read-only".to_string()
-                } else {
-                    "user declined to set a target; stay read-only".to_string()
-                });
+                self.tell_chief_of("user declined to set a target; stay read-only".to_string());
             }
             Err(text) => self.emit(RoomEvent::Notice(text)),
         }

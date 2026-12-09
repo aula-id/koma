@@ -6,7 +6,7 @@ import { paletteWindow } from "./palette.ts"
 import { SavePrompt } from "./room-save.tsx"
 import { sizeLabel } from "./room-brief.ts"
 import type { DraftError, MinionBrief, MinionDraft, MinionsPage, ModelChoice, Proposal } from "./room-link.ts"
-import { ALWAYS_TOOL, LOCKED, addedLine, draftOf, editForm, errorsFor, kindOf, lockGlyph, modelIndex, modelOptions, newForm, nextStep, pageStart, prevStep, rowLine, toggleTool, type Form, type Step } from "./room-minion.ts"
+import { ALWAYS_TOOL, LOCKED, TOOL_ROWS, filterTools, toolWindow, addedLine, draftOf, editForm, errorsFor, kindOf, lockGlyph, modelIndex, modelOptions, newForm, nextStep, pageStart, prevStep, rowLine, toggleTool, type Form, type Step } from "./room-minion.ts"
 
 /** How long typing in the brief pauses before the draft is checked once. */
 export const BRIEF_PAUSE_MS = 300
@@ -44,6 +44,10 @@ export function MinionPanel({ theme, preset = "", page, loaded, check, choices, 
   const [flash, setFlash] = useState("")
   const [form, setForm] = useState<Form | null>(null)
   const [cursor, setCursor] = useState(0)
+  const [filter, setFilterState] = useState("")
+  const filterRef = useRef("")
+  /** The filter lives in a ref too: fast typing delivers keys faster than renders. */
+  const setFilter = (v: string) => { filterRef.current = v; setFilterState(v) }
   const rows = page?.rows ?? []
   const kinds = page?.kinds ?? []
   const total = page?.total ?? 0
@@ -95,6 +99,7 @@ export function MinionPanel({ theme, preset = "", page, loaded, check, choices, 
     if (f.step === "brief") onDraft(draftOf(synced, kinds, true))
     setForm({ ...synced, step })
     setCursor(0)
+    setFilter("")
   }
   const finish = (f: Form) => onPropose(draftOf(syncBrief(f), kinds, true))
 
@@ -148,15 +153,18 @@ export function MinionPanel({ theme, preset = "", page, loaded, check, choices, 
       return
     }
     if (f.step === "tools") {
-      const names = kind?.tools ?? []
+      const names = filterTools(kind?.tools ?? [], filterRef.current)
       if (key.name === "up") return setCursor(Math.max(0, cursor - 1))
-      if (key.name === "down") return setCursor(Math.min(names.length - 1, cursor + 1))
+      if (key.name === "down") return setCursor(Math.min(Math.max(0, names.length - 1), cursor + 1))
       if (key.name === "space" || key.name === " ") {
         const name = names[cursor]
-        if (name) { const tools = toggleTool(names, f.tools, name); setForm({ ...f, tools }); onDraft(draftOf({ ...f, tools }, kinds, false)) }
+        if (name) { const tools = toggleTool(kind?.tools ?? [], f.tools, name); setForm({ ...f, tools }); onDraft(draftOf({ ...f, tools }, kinds, false)) }
         return
       }
-      if (key.name === "return" || key.name === "enter" || key.name === "tab") { const next = nextStep(f, kinds); if (next) go(f, next) }
+      if (key.name === "return" || key.name === "enter" || key.name === "tab") { const next = nextStep(f, kinds); if (next) go(f, next); return }
+      if (key.name === "backspace") { setFilter([...filterRef.current].slice(0, -1).join("")); return setCursor(0) }
+      // Any other printable key edits the filter.
+      if (!key.ctrl && !key.meta && key.sequence && [...key.sequence].length === 1 && key.sequence >= " ") { setFilter(filterRef.current + key.sequence); setCursor(0) }
       return
     }
     // models
@@ -257,17 +265,30 @@ export function MinionPanel({ theme, preset = "", page, loaded, check, choices, 
                 )
               ) : null}
               {s === "brief" && form.step !== "brief" ? <text fg={theme.dim} wrapMode="none">{`    ${form.brief.trim() ? sizeLabel(new TextEncoder().encode(form.brief).length) : "none"}`}</text> : null}
-              {s === "tools" && form.step === "tools" ? (kind?.tools ?? []).map((t, i) => {
-                const on = t === ALWAYS_TOOL || !form.tools || form.tools.includes(t)
-                return <text key={t} fg={i === cursor ? theme.selFg : theme.fg} bg={i === cursor ? theme.selBg : undefined} wrapMode="none">{`    ${i === cursor ? "▸" : " "} [${on ? "x" : " "}] ${t}${t === ALWAYS_TOOL ? "  (always)" : ""}`}</text>
-              }) : null}
+              {s === "tools" && form.step === "tools" ? (() => {
+                const all = kind?.tools ?? []
+                const names = filterTools(all, filter)
+                const w = toolWindow(names.length, cursor)
+                return (
+                  <>
+                    <text fg={theme.dim} wrapMode="none">{`    filter: ${filter}▏ · ${names.length} of ${all.length}`}</text>
+                    <text fg={theme.dim} wrapMode="none">{w.above ? `      ↑ ${w.above} more` : " "}</text>
+                    {names.length === 0 ? <text fg={theme.dim} wrapMode="none">{"      no tool matches"}</text> : names.slice(w.first, w.first + TOOL_ROWS).map((t, j) => {
+                      const i = w.first + j
+                      const on = t === ALWAYS_TOOL || !form.tools || form.tools.includes(t)
+                      return <text key={t} fg={i === cursor ? theme.selFg : theme.fg} bg={i === cursor ? theme.selBg : undefined} wrapMode="none">{`    ${i === cursor ? "▸" : " "} [${on ? "x" : " "}] ${t}${t === ALWAYS_TOOL ? "  (always)" : ""}`}</text>
+                    })}
+                    <text fg={theme.dim} wrapMode="none">{w.below ? `      ↓ ${w.below} more` : " "}</text>
+                  </>
+                )
+              })() : null}
               {s === "tools" && form.step !== "tools" ? <text fg={theme.dim} wrapMode="none">{`    ${form.tools ? `${form.tools.length} of ${kind?.tools.length ?? 0}` : "all"}`}</text> : null}
               {s === "models" && form.step === "models" ? ["chat", "work"].map((lane, i) => <text key={lane} fg={i === cursor ? theme.selFg : theme.fg} bg={i === cursor ? theme.selBg : undefined} wrapMode="none">{`    ${i === cursor ? "▸" : " "} ${lane}: ‹ ${label(lane as "chat" | "work")} ›`}</text>) : null}
               {s === form.step && mine.length ? mine.map((e, i) => <text key={i} fg={theme.warn} wrapMode="none">{`    ${e.text}`}</text>) : null}
               {s === "name" && form.step === "name" && form.suffix && mine.length === 0 && check?.ok ? <text fg={theme.dim} wrapMode="none">{`    ✓ id ok · ${id}`}</text> : null}
             </box>
           ))}
-          <text fg={theme.dim} wrapMode="none">{form.step === "brief" ? "enter new line · tab next · esc back" : form.step === "tools" ? "↑↓ move · space turns a tool off or on · enter next · esc back" : form.step === "models" ? "↑↓ lane · ←→ model · enter asks to save · esc back" : "enter next · esc back"}</text>
+          <text fg={theme.dim} wrapMode="none">{form.step === "brief" ? "enter new line · tab next · esc back" : form.step === "tools" ? "type to filter · ↑↓ move · space turns a tool off or on · enter next · esc back" : form.step === "models" ? "↑↓ lane · ←→ model · enter asks to save · esc back" : "enter next · esc back"}</text>
         </box>
       </box>
     )

@@ -775,6 +775,20 @@ async fn code_work_without_a_target_is_refused_the_chief_asks_and_the_answer_rea
 }
 
 #[tokio::test]
+async fn declining_the_target_card_leaves_a_set_target_alone_and_says_nothing() {
+    let ws = repo("keep");
+    let room = room(vec![("chief", vec![say("ok", vec![])])], Some(ws.clone()));
+    room.co.set_target(branch("main"), true).expect("set");
+    room.send(ActorMsg::ClearTarget);
+    // A later user frame is handled after the clear, so once it lands the clear has been processed.
+    room.send(ActorMsg::Tick);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(room.co.checklist_views()[0].value.is_some(), "Esc / No must not clear a set target");
+    assert!(!room.inputs.lock().unwrap().iter().any(|(_, t)| t.contains("stay read-only")), "no decline note when the slot was set");
+    let _ = std::fs::remove_dir_all(&ws);
+}
+
+#[tokio::test]
 async fn a_branch_switch_reopens_the_ask_on_the_next_tick() {
     let ws = repo("reopen");
     git(&ws, &["branch", "fix/typo"]);

@@ -289,6 +289,25 @@ test("the ultracode target ask: rows, then the No-default confirm; Enter and Esc
   expect(picks).toEqual([[null, false]])
 })
 
+test("with a target already set, Esc and No on the ultracode card keep it: no clear is sent", async () => {
+  const picks: [TargetValue | null, boolean][] = []
+  const kept: string[] = []
+  const setSlot = [{ slot: "target_branch", hard: true, value: { kind: "branch" as const, name: "feat/login" }, set_by: "user" as const }]
+  const over = { checklist: setSlot, ask, onTarget: (t: TargetValue | null, c: boolean) => picks.push([t, c]), onKeepTarget: () => kept.push("kept") }
+  let r = await open(110, 30, "", over)
+  await r.shows("Where should this work land?")
+  await r.press(() => r.view.mockInput.pressEscape())
+  await r.close()
+  r = await open(110, 30, "", over)
+  await r.shows("Where should this work land?")
+  await r.press(() => r.view.mockInput.pressEnter())
+  await r.shows("Set the target branch to feat/login?")
+  await r.press(() => r.view.mockInput.pressEnter())
+  await r.close()
+  expect(picks).toEqual([])
+  expect(kept).toEqual(["kept", "kept"])
+})
+
 test("picking main shows the default-branch warning, and y sets it with the default-branch confirm", async () => {
   const picks: [TargetValue | null, boolean][] = []
   const r = await open(110, 30, "", { checklist: [], ask, onTarget: (t: TargetValue | null, c: boolean) => picks.push([t, c]) })
@@ -342,4 +361,17 @@ test("/status in the swarm layout shows the checklist rows first", async () => {
   const text = await r.shows("Before code work")
   await r.close()
   expect(text).toContain("✓ Target branch")
+})
+
+test("the ultracode composer says running with a spinner while a lane runs, and the row is gone when idle", async () => {
+  const idle = await open(120, 40, "", { panes: { ...panes, table: [lane("coder-alice"), lane("coder-bob")] } })
+  const idleText = await idle.shows("Plan: 3 tasks.")
+  await idle.close()
+  expect(idleText).not.toMatch(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] running/)
+
+  const busy = await open(120, 40)
+  const text = await busy.shows("running")
+  await busy.close()
+  expect(text).toMatch(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] running/)
+  expect(text.split("\n").length).toBe(idleText.split("\n").length)
 })

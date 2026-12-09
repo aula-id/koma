@@ -167,7 +167,7 @@ pub fn put_plan(c: &PlanCtx<'_>) -> R<(Value, Vec<Effect>)> {
     if let Some(refusal) = checklist::refusal(conn, &[crate::room::policy::SlotDecl { id: target::SLOT, hard: true }]) {
         return Err(refusal);
     }
-    let env = super::env_of(conn).ok_or_else(|| "This room has no repository to work in.".to_string())?;
+    let env = super::env_of(conn).ok_or_else(|| crate::room::ultra::NOT_A_REPO.to_string())?;
     let cfg = super::cfg(c.registry);
     let key = c.args.get("key").and_then(Value::as_str).unwrap_or("").trim().to_string();
     let goal_key = key.strip_prefix("plan/").filter(|g| !g.is_empty()).ok_or("put_plan keys start with plan/<goal>")?.to_string();

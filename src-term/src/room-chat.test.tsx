@@ -232,6 +232,21 @@ test("the casual card asks once, with Enter and Esc meaning No and y meaning Yes
   expect(picks).toEqual([[null, false], [{ kind: "branch", name: "feat/login" }, false], [null, false]])
 })
 
+test("with a target already set, Esc and No on the casual card keep it: no clear is sent", async () => {
+  const picks: Array<[TargetValue | null, boolean]> = []
+  const kept: string[] = []
+  const setSlot = [{ slot: "target_branch", hard: true, value: { kind: "branch" as const, name: "feat/login" }, set_by: "user" as const }]
+  const open = async () => mount({ hello: casual, checklist: setSlot, ask, onTarget: (t, c) => picks.push([t, c]), onKeepTarget: () => kept.push("kept") })
+  let view = await open()
+  await press(() => view.mockInput.pressEscape())
+  await end(view)
+  view = await open()
+  await press(() => view.mockInput.pressEnter())
+  await end(view)
+  expect(picks).toEqual([])
+  expect(kept).toEqual(["kept", "kept"])
+})
+
 test("arrows move to Yes and Enter then confirms it; the card sets the default branch only with its warning", async () => {
   const picks: Array<[TargetValue | null, boolean]> = []
   const view = await mount({ hello: casual, checklist: emptyTarget, ask: { ...ask, current: "main" }, onTarget: (t, c) => picks.push([t, c]) })
@@ -280,4 +295,42 @@ test("a target card from a daemon in the security layout is not drawn", async ()
   await end(view)
   expect(text).toContain("Koma | secure room")
   expect(text).not.toContain("Code changes go on")
+})
+
+// The activity line under the composer: a spinner and "running" while any lane runs, nothing when idle.
+const RUNNING = /[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] running/
+const busyTable = [lane("chief", "running", "", { role: "chief" }), lane("clerk", "idle", "", { role: "clerk" })]
+const idleTable = [lane("chief", "idle", "", { role: "chief" }), lane("clerk", "idle", "", { role: "clerk" })]
+
+test("the casual composer says running with a spinner while a lane runs, and the row is gone when idle", async () => {
+  const idle = await mount({ hello: casual, panes: { ...panes, table: idleTable } }, { width: 110, height: 30 })
+  const idleText = await shot(idle)
+  await end(idle)
+  expect(idleText).not.toMatch(RUNNING)
+  expect(idleText).not.toContain("running")
+
+  const view = await mount({ hello: casual, panes: { ...panes, table: busyTable } }, { width: 110, height: 30 })
+  const text = await shot(view, "running")
+  expect(text).toMatch(RUNNING)
+  // The row sits in the footer, so the composer does not move when the line appears or goes.
+  expect(text.split("\n").length).toBe(idleText.split("\n").length)
+  expect(rowOf(text, "Koma |")).toBe(rowOf(idleText, "Koma |"))
+  // The spinner frame moves on the room's own tick.
+  const frames = new Set<string>()
+  const deadline = Date.now() + 3000
+  while (frames.size < 2 && Date.now() < deadline) {
+    frames.add(text.match(/([⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]) running/)?.[1] ?? "")
+    frames.add((await shot(view)).match(/([⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]) running/)?.[1] ?? "")
+    await Bun.sleep(100)
+  }
+  await end(view)
+  expect(frames.size).toBeGreaterThan(1)
+})
+
+test("the security layout never shows the running line, even with a lane busy", async () => {
+  const view = await mount({ hello: security, panes: { ...panes, table: busyTable } }, { width: 110, height: 30 })
+  const text = await shot(view, "Koma | secure room")
+  await end(view)
+  expect(text).toContain("Koma | secure room")
+  expect(text).not.toMatch(RUNNING)
 })
