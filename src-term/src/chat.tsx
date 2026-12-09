@@ -1,7 +1,7 @@
 import { BoxRenderable, CodeRenderable, TextRenderable, type RenderNodeContext } from "@opentui/core"
 import { holdSyntax, markdownHighlighter, noteSyntaxUse } from "./syntax.ts"
 import type { MarkdownRenderable, PasteEvent, Renderable, ScrollBoxRenderable, SyntaxStyle, TextareaRenderable, TextareaAction } from "@opentui/core"
-import { useKeyboard, useRenderer } from "@opentui/react"
+import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/react"
 import { type CaretArea, charIndexAt, charIndexOf, mergeComposerChange, setCaretChar, utf16Offset } from "./caret.ts"
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react"
 import {
@@ -1485,6 +1485,82 @@ function renderMarkdownNode(token: { type?: string; lang?: string }, context: Re
   return null
 }
 
+/** Rows of reasoning text shown while it streams, under the "…" row when there is more. */
+export const REASONING_TAIL_ROWS = 4
+/** Only this much of the end of the reasoning is looked at: the cost is bounded, not the text. */
+const REASONING_TAIL_CHARS = 4096
+
+function cells(text: string): number {
+  return typeof Bun !== "undefined" ? Bun.stringWidth(text) : text.length
+}
+
+const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: "grapheme" })
+const TAB_STOP = 4
+
+/** Tabs to spaces, to the next 4-cell stop. */
+function expandTabs(line: string): string {
+  if (!line.includes("\t")) return line
+  let out = ""
+  let col = 0
+  for (const { segment } of GRAPHEMES.segment(line)) {
+    if (segment === "\t") {
+      const pad = TAB_STOP - (col % TAB_STOP)
+      out += " ".repeat(pad)
+      col += pad
+    } else {
+      out += segment
+      col += cells(segment)
+    }
+  }
+  return out
+}
+
+/** Word-wrap one line to `width` cells; a word longer than the width is cut on grapheme edges. Whitespace-only rows are dropped. */
+function wrapVisual(line: string, width: number, out: string[]) {
+  const push = (row: string) => { const t = row.trimEnd(); if (t.trim()) out.push(t) }
+  let row = ""
+  let used = 0
+  for (const word of expandTabs(line).split(/(?<= )/)) {
+    const w = cells(word)
+    if (used + cells(word.trimEnd()) <= width) { row += word; used += w; continue }
+    push(row)
+    row = ""
+    used = 0
+    let rest = word
+    while (cells(rest.trimEnd()) > width) {
+      let cut = 0
+      let taken = 0
+      for (const { segment } of GRAPHEMES.segment(rest)) {
+        const cw = cells(segment)
+        if (taken + cw > width) break
+        taken += cw
+        cut += segment.length
+      }
+      if (cut === 0) cut = GRAPHEMES.segment(rest)[Symbol.iterator]().next().value!.segment.length
+      push(rest.slice(0, cut))
+      rest = rest.slice(cut)
+    }
+    row = rest
+    used = cells(rest)
+  }
+  push(row)
+}
+
+/** The newest `rows` wrapped lines of the reasoning, and whether older text was left out. */
+export function reasoningTail(text: string, width: number, rows = REASONING_TAIL_ROWS): { lines: string[]; more: boolean } {
+  const cut = text.length > REASONING_TAIL_CHARS
+  const logical = (cut ? text.slice(-REASONING_TAIL_CHARS) : text).split("\n")
+  const visual: string[] = []
+  for (let i = logical.length - 1; i >= 0 && visual.length <= rows; i--) {
+    const line = logical[i]!.trimEnd()
+    if (!line.trim()) continue
+    const wrapped: string[] = []
+    wrapVisual(line, Math.max(1, width), wrapped)
+    for (let j = wrapped.length - 1; j >= 0; j--) visual.push(wrapped[j]!)
+  }
+  return { lines: visual.slice(0, rows).reverse(), more: cut || visual.length > rows }
+}
+
 export function Reasoning({
   text,
   theme,
@@ -1509,10 +1585,19 @@ export function Reasoning({
   const header = useRef<BoxRenderable | null>(null)
   const state = useRef({ open, cardId })
   state.current = { open, cardId }
+  // A card that lived on after its stream ended (same instance) collapses, unless the reader opened it meanwhile.
+  const touched = useRef(false)
+  const wasStreaming = useRef(!!streaming)
+  useEffect(() => {
+    if (streaming) touched.current = false
+    else if (wasStreaming.current && !touched.current) setOpen(false)
+    wasStreaming.current = !!streaming
+  }, [streaming])
   // Stable: a fresh closure per render is a prop change OpenTUI must apply.
   const toggle = useRef(() => {
     const { open: was, cardId: id } = state.current
     const next = !was
+    touched.current = true
     if (cards && id != null) {
       if (next) cards.open.set(id, true)
       else cards.open.delete(id)
@@ -1527,9 +1612,28 @@ export function Reasoning({
       </box>
       {open ? (
         <box border={BORDER_LEFT} borderColor={theme.dim} paddingLeft={1}>
-          <MarkdownBody content={text} syntaxStyle={syntaxStyle} fg={theme.dim} bg={theme.bg} streaming={streaming} />
+          {streaming ? <ReasoningTail text={text} theme={theme} /> : <MarkdownBody content={text} syntaxStyle={syntaxStyle} fg={theme.dim} bg={theme.bg} />}
         </box>
       ) : null}
+    </box>
+  )
+}
+
+/** Streaming reasoning: a dim "…" when older text is hidden, then the newest wrapped lines. */
+function ReasoningTail({ text, theme }: { text: string; theme: Theme }) {
+  const { width: columns } = useTerminalDimensions()
+  // The box's laid-out width; the terminal's until known, so a narrow column wraps right.
+  const [measured, setMeasured] = useState(0)
+  const onSize = useRef(function (this: Renderable) {
+    const next = this.width
+    if (next > 0) setMeasured((current) => current === next ? current : next)
+  }).current
+  const width = measured > 0 ? measured : columns - 8
+  const { lines, more } = useMemo(() => reasoningTail(text, width), [text, width])
+  return (
+    <box flexDirection="column" minWidth={0} onSizeChange={onSize}>
+      {more ? <text fg={theme.dim}>…</text> : null}
+      {lines.map((line, i) => <text key={i} fg={theme.dim} wrapMode="none">{line}</text>)}
     </box>
   )
 }
