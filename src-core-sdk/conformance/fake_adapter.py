@@ -31,12 +31,14 @@ TEAM_METHODS = ['room.team.get', 'room.models.set', 'room.avatars.upsert', 'room
 # The unreleased /ultra methods exist only when the peer runs with KOMA_FAKE_ULTRA=1, like the daemon's dev gate:
 # otherwise they are unknown methods, `room.open` refuses `preset`, and rows carry no `preset`.
 ULTRA = os.environ.get('KOMA_FAKE_ULTRA') == '1'
-ULTRA_METHODS = ['room.retire', 'room.checklist', 'room.target.set'] if ULTRA else []
+ULTRA_METHODS = ['room.retire', 'room.checklist', 'room.target.set', 'room.budget.get', 'room.budget.propose',
+                 'room.budget.goal', 'room.decide'] if ULTRA else []
+BUDGET_METHODS = ('room.budget.get', 'room.budget.propose', 'room.budget.goal', 'room.decide')
 PRESETS = ['casual', 'ultracode', 'security']
 METHODS = (V1_METHODS + CONFIG_METHODS + SESSION_METHODS + ['usage.query'] + SKILL_METHODS + ['room.list']
            + ROOM_BINDERS + ['room.close'] + ROOM_SOCKET_WRITES + ROOM_OTHERS[1:] + TEAM_METHODS + ULTRA_METHODS)
 FEATURES = ['bindings.room', 'errors.reason', 'state.session_info', 'create.name', 'config.lock', 'events.room',
-            'room.template'] + (['presets', 'checklist'] if ULTRA else [])
+            'room.template'] + (['presets', 'checklist', 'budget', 'proposals'] if ULTRA else [])
 EVENTS = ['state', 'output_append', 'turn', 'room.line', 'room.delta', 'room.status', 'room.notice', 'room.closed',
           'room.gap']
 LIMITS = dict(frame_bytes=MAX_LINE, request_ids=65536, text_bytes=2097152,
@@ -297,7 +299,7 @@ def allowed_for(method, params):
     if method in TEAM_METHODS:
         target = params.get('target', 'room' if method == 'room.team.get' and binding in ROOM_BINDINGS else None)
         return list(ROOM_BINDINGS) if target == 'room' else list(ANY_BINDING)
-    if method in ROOM_SOCKET_WRITES or method in ('room.checklist', 'room.target.set'):
+    if method in ROOM_SOCKET_WRITES or method in ('room.checklist', 'room.target.set') or method in BUDGET_METHODS:
         return ['room_live']
     if method in ROOM_OTHERS:
         return list(ROOM_BINDINGS)
@@ -2241,12 +2243,83 @@ def room_target_set(rid, params):
     bound_room['checklist'] = [slot]
     return response(rid, dict(slots=[copy.deepcopy(slot)]))
 
+def budget_state():
+    return bound_room.setdefault('budget', dict(all={}, revision=1, next=1, open=None))
+
+def room_budget_get(rid, params):
+    b = budget_state()
+    return response(rid, dict(preset='casual', preset_display='Casual', all=copy.deepcopy(b['all']), lanes=[], lanes_total=0,
+                              concurrency={}, goal_extra=0.0, revision='rev-%d' % b['revision']))
+
+def valid_edit(e):
+    if not isinstance(e, dict) or e.get('kind') not in ('all', 'lane', 'live', 'parallel') or 'value' not in e:
+        return False
+    if e['kind'] in ('all', 'lane') and e.get('field') not in ('soft', 'hard'):
+        return False
+    if e['kind'] == 'lane' and not (isinstance(e.get('avatar'), str) and e['avatar']):
+        return False
+    v = e['value']
+    return v is None or (type(v) in (int, float) and v >= 0)
+
+def room_budget_propose(rid, params):
+    edits = params.get('edits')
+    if not isinstance(edits, list) or not 1 <= len(edits) <= 64 or not all(valid_edit(e) for e in edits):
+        return invalid(rid, 'out_of_range', 'edits must be a list of 1 to 64 cells')
+    b = budget_state()
+    if any(e['kind'] == 'live' and (e['value'] or 0) > 16 for e in edits):
+        return failure(rid, 'invalid_request', 'proposal_refused', '16 is the most lanes that can be live at once.')
+    if all(e['kind'] != 'all' or b['all'].get(e['field']) == e['value'] for e in edits) and all(e['kind'] == 'all' for e in edits):
+        return failure(rid, 'invalid_request', 'proposal_refused', 'Nothing to save: no cell changed.')
+    pid = 'p-%d' % b['next']
+    b['next'] += 1
+    b['open'] = dict(id=pid, what='budget', edits=copy.deepcopy(edits), base='rev-%d' % b['revision'])
+    return response(rid, dict(id=pid, what='budget', title='Save budget for every project?', body='%d cell(s)' % len(edits),
+                              draft=dict(edits=copy.deepcopy(edits)), warnings=[], base_revision=b['open']['base']))
+
+def room_budget_goal(rid, params):
+    delta = params.get('delta')
+    if type(delta) not in (int, float) or not 0 < delta <= 1000000:
+        return invalid(rid, 'out_of_range', 'delta must be a number of USD above 0 and at most 1000000')
+    b = budget_state()
+    if 'hard' not in b['all'] and 'soft' not in b['all']:
+        return failure(rid, 'invalid_request', 'proposal_refused', 'This goal has no spend limit.')
+    pid = 'gb-%d' % b['next']
+    b['next'] += 1
+    b['open'] = dict(id=pid, what='goal_budget', delta=delta, base='rev-%d' % b['revision'])
+    return response(rid, dict(id=pid, what='goal_budget', title="Raise this goal's limit?", body='by $%s' % delta,
+                              draft=None, warnings=[], base_revision=b['open']['base']))
+
+def room_decide(rid, params):
+    pid, yes, base = params.get('id'), params.get('yes'), params.get('base_revision')
+    if not isinstance(pid, str) or not 0 < len(pid) <= 64 or not isinstance(yes, bool) or not isinstance(base, str):
+        return invalid(rid, 'out_of_range', 'id, yes and base_revision are required')
+    b = budget_state()
+    held = b['open']
+    if held is None or held['id'] != pid:
+        return response(rid, dict(id=pid, outcome='expired'))
+    b['open'] = None
+    if not yes:
+        return response(rid, dict(id=pid, outcome='discarded'))
+    if base != held['base'] and held['what'] == 'budget':
+        return response(rid, dict(id=pid, outcome='conflict'))
+    if held['what'] == 'budget':
+        for e in held['edits']:
+            if e['kind'] == 'all':
+                if e['value'] is None:
+                    b['all'].pop(e['field'], None)
+                else:
+                    b['all'][e['field']] = e['value']
+        b['revision'] += 1
+    return response(rid, dict(id=pid, outcome='saved'))
+
 ROOM_HANDLERS = {'room.list': room_list, 'room.open': room_open, 'room.attach': room_attach,
                  'room.close': room_close, 'room.send': room_send, 'room.interrupt': room_interrupt,
                  'room.control': room_control, 'room.status': room_status, 'room.history': room_history,
                  'room.shelf.list': room_shelf_list, 'room.item': room_item, 'room.trajectory': room_trajectory,
                  'room.reports': room_reports, 'room.spend': room_spend, 'room.retire': room_retire,
-                 'room.checklist': room_checklist, 'room.target.set': room_target_set}
+                 'room.checklist': room_checklist, 'room.target.set': room_target_set,
+                 'room.budget.get': room_budget_get, 'room.budget.propose': room_budget_propose,
+                 'room.budget.goal': room_budget_goal, 'room.decide': room_decide}
 TEAM_HANDLERS = {'room.team.get': team_get, 'room.models.set': models_set, 'room.avatars.upsert': avatars_upsert,
                  'room.avatars.remove': avatars_remove}
 

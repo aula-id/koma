@@ -1104,34 +1104,73 @@ fn the_repo_lock_blocks_a_second_holder_and_a_mutating_coding_git_call_waits_for
     // The coding daemon's transaction: a read is not blocked, a mutating call gives up after the wait.
     lock::set_coding_wait_for_test(1200);
     let started = std::time::Instant::now();
-    let (read, write) = crate::app::runtime::client::git::with_git_transaction(|run| (run(&dir, &["status", "--porcelain"], None), run(&dir, &["branch", "x-blocked"], None)));
-    assert!(read.is_some(), "reads take no file lock");
+    let write = crate::app::runtime::client::git::with_git_transaction_for(Some(&dir), |run| run(&dir, &["branch", "x-blocked"], None));
     assert!(write.is_none(), "a mutating call does not run while an ultra op holds the repo");
     assert!(started.elapsed() >= std::time::Duration::from_secs(1));
+    let read = crate::app::runtime::client::git::with_git_transaction(|run| run(&dir, &["status", "--porcelain"], None));
+    assert!(read.is_some(), "reads take no file lock");
+    // A transaction that did not take the lock never runs a mutating command under GIT_LOCK.
+    let unguarded = crate::app::runtime::client::git::with_git_transaction(|run| run(&dir, &["branch", "x-unguarded"], None));
+    assert!(unguarded.is_none());
     lock::set_coding_wait_for_test(0);
     drop(held);
-    let write = crate::app::runtime::client::git::with_git_transaction(|run| run(&dir, &["branch", "x-free"], None));
+    let write = crate::app::runtime::client::git::with_git_transaction_for(Some(&dir), |run| run(&dir, &["branch", "x-free"], None));
     assert!(write.is_some_and(|o| o.status.success()));
     assert!(lock::is_mutating(&["commit", "-m", "x"]) && !lock::is_mutating(&["status"]) && !lock::is_mutating(&["log"]));
 }
 
 #[test]
-fn a_user_git_action_waits_out_a_long_ultra_commit_instead_of_failing() {
+fn a_user_git_action_waits_out_a_long_ultra_commit_without_stalling_reads_and_then_runs() {
     use crate::room::git::lock;
     let dir = repo("lock-long");
     let repo_lock = lock::for_dir(&dir).expect("lock");
     assert!(lock::CODING_WAIT > lock::ROOM_MAX_HOLD, "the coding wait outlasts the room's longest hold");
     lock::set_coding_wait_for_test(0);
-    // A fake lane commit holding the repo longer than the old 2 s wait.
+    // A fake lane commit holding the repo for 2.5 s: the room daemon, which never takes GIT_LOCK.
     let held = repo_lock.acquire(std::time::Duration::from_millis(50)).expect("holder");
     let holder = std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(2600));
+        std::thread::sleep(std::time::Duration::from_millis(2500));
         drop(held);
     });
     let started = std::time::Instant::now();
-    // GIT_LOCK first, then the file lock inside the transaction, as always; the holder takes only the file lock.
-    let write = crate::app::runtime::client::git::with_git_transaction(|run| run(&dir, &["branch", "x-after-long-hold"], None));
+    // The user's mutating action (its own thread: the daemon's worker) waits for the file lock first.
+    let (action_dir, action_started) = (dir.clone(), started);
+    let action = std::thread::spawn(move || {
+        let out = crate::app::runtime::client::git::git_cmd_env(&action_dir, &["branch", "x-after-long-hold"], None);
+        (out.is_some_and(|o| o.status.success()), action_started.elapsed())
+    });
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    // Meanwhile the git panel's reads (GIT_LOCK only) return promptly, not after the room's commit.
+    for _ in 0..5 {
+        let read_started = std::time::Instant::now();
+        let read = crate::app::runtime::client::git::git_cmd_env(&dir, &["status", "--porcelain"], None);
+        assert!(read.is_some_and(|o| o.status.success()));
+        assert!(read_started.elapsed() < std::time::Duration::from_millis(1000), "a read waited {:?} behind the waiting action", read_started.elapsed());
+    }
+    assert!(started.elapsed() < std::time::Duration::from_millis(2300), "the reads did not wait for the room");
+    let (ran, took) = action.join().unwrap();
     holder.join().unwrap();
-    assert!(write.is_some_and(|o| o.status.success()), "the action ran once the lane released the repo");
-    assert!(started.elapsed() >= std::time::Duration::from_millis(2400));
+    assert!(ran, "the action ran once the lane released the repo");
+    assert!(took >= std::time::Duration::from_millis(2300), "and only then: {took:?}");
+}
+
+#[test]
+fn a_removed_coders_running_task_goes_back_with_no_owner_and_its_branch_kept() {
+    let mut r = rig("removed-coder");
+    r.set_target();
+    r.plan(json!([{ "id": "t1", "title": "t", "spec": "s", "owned_paths": ["src/p1"] }]));
+    r.settle();
+    let before = r.task("t1");
+    assert_eq!(before.owner.as_deref(), Some("coder-alice"));
+    assert!(before.branch.is_some());
+    let work = r.co.active_work().expect("work");
+    let (_, run) = latest_code(&work, "t1").expect("code run");
+    assert!(run.status.is_pending());
+    // What the actor calls when the minion's lane ends after its removal.
+    assert_eq!(r.co.requeue_for_budget(&run.id.clone(), "coder-alice was removed"), Some("t1".to_string()));
+    let after = r.task("t1");
+    assert_eq!((after.owner, after.phase.as_str()), (None, phase::QUEUED));
+    assert_eq!(after.branch, before.branch, "the branch is kept");
+    let work = r.co.active_work().expect("work");
+    assert_eq!(latest_code(&work, "t1").map(|(_, a)| a.status), Some(S::Failed));
 }

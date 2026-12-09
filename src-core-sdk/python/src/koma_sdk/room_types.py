@@ -344,6 +344,57 @@ class ChecklistResult:
         return cls(tuple(_object(s, "slot") for s in _items(d["slots"], "slots", 64)))
 
 @dataclass(frozen=True)
+class BudgetView:
+    """`room.budget.get`: the room's limits, spend and concurrency (unreleased). `all`, `lanes`, `concurrency` and
+    `banner` are as the room sent them; `lanes` is windowed (`lanes_total` counts every lane)."""
+    preset: str
+    preset_display: str
+    all: dict[str, Any]
+    lanes: tuple[dict[str, Any], ...]
+    lanes_total: int
+    concurrency: dict[str, Any]
+    goal_extra: float
+    revision: str
+    banner: dict[str, Any] | None
+    @classmethod
+    def from_wire(cls, value: Any) -> BudgetView:
+        d = _object(value, "result")
+        banner = d.get("banner")
+        if banner is not None:
+            banner = _object(banner, "banner")
+        return cls(_text(d, "preset"), _text(d, "preset_display"), _object(d["all"], "all"),
+                   tuple(_object(x, "lane") for x in _items(d["lanes"], "lanes", 64)), _count(d, "lanes_total"),
+                   _object(d["concurrency"], "concurrency"), _number(d, "goal_extra") if "goal_extra" in d else 0.0,
+                   _text(d, "revision"), banner)
+
+@dataclass(frozen=True)
+class RoomProposal:
+    """A change waiting for a yes or no (`room.budget.propose`, `room.budget.goal`). Nothing is written until
+    `room.decide` answers it with `yes=True`; pass `base_revision` back unchanged."""
+    id: str
+    what: str
+    title: str
+    body: str
+    draft: Any
+    warnings: tuple[str, ...]
+    base_revision: str
+    @classmethod
+    def from_wire(cls, value: Any) -> RoomProposal:
+        d = _object(value, "result")
+        return cls(_text(d, "id", nonempty=True), _text(d, "what", nonempty=True), _text(d, "title"), _text(d, "body"),
+                   d.get("draft"), _texts(d.get("warnings", []), "warnings", 64), _text(d, "base_revision"))
+
+@dataclass(frozen=True)
+class DecideResult:
+    """`room.decide`: how the proposal ended (`saved`, `discarded`, `conflict`, `expired`, `stale`, `replaced`, `failed`)."""
+    id: str
+    outcome: str
+    @classmethod
+    def from_wire(cls, value: Any) -> DecideResult:
+        d = _object(value, "result")
+        return cls(_text(d, "id", nonempty=True), _text(d, "outcome", nonempty=True))
+
+@dataclass(frozen=True)
 class RetireResult:
     """`room.retire`: the room that was deleted, and the preset the chat now points at."""
     retired: bool

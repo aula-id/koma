@@ -6,7 +6,7 @@ export type ConfigMethod = typeof CONFIG_METHODS[number];
 export const SESSION_METHODS = ['sessions.info', 'sessions.list', 'sessions.rename', 'sessions.delete', 'sessions.stop', 'sessions.transcript'] as const;
 export const USAGE_METHODS = ['usage.query'] as const;
 export const SKILL_METHODS = ['skills.list', 'skills.get', 'skills.read_file', 'skills.install', 'skills.remove', 'skills.create', 'skills.update'] as const;
-export const ROOM_METHODS = ['room.list', 'room.open', 'room.attach', 'room.close', 'room.send', 'room.interrupt', 'room.control', 'room.status', 'room.history', 'room.shelf.list', 'room.item', 'room.trajectory', 'room.reports', 'room.spend', 'room.team.get', 'room.models.set', 'room.avatars.upsert', 'room.avatars.remove', 'room.retire', 'room.checklist', 'room.target.set'] as const;
+export const ROOM_METHODS = ['room.list', 'room.open', 'room.attach', 'room.close', 'room.send', 'room.interrupt', 'room.control', 'room.status', 'room.history', 'room.shelf.list', 'room.item', 'room.trajectory', 'room.reports', 'room.spend', 'room.team.get', 'room.models.set', 'room.avatars.upsert', 'room.avatars.remove', 'room.retire', 'room.checklist', 'room.target.set', 'room.budget.get', 'room.budget.propose', 'room.budget.goal', 'room.decide'] as const;
 export type Method = V1Method | ConfigMethod | typeof SESSION_METHODS[number] | typeof USAGE_METHODS[number] | typeof SKILL_METHODS[number] | typeof ROOM_METHODS[number];
 /** Unknown values of an open enum-like string are kept verbatim; treat them as "other". */
 export type Open<T extends string> = T | (string & {});
@@ -280,6 +280,20 @@ export interface ChecklistSlot { slot: string; hard: boolean; value?: { kind: st
 export interface RoomChecklist { slots: ChecklistSlot[] }
 /** The target-branch answer: `kind` is `branch`, `new` or `workspace`. Call only on the user's explicit choice, with No as the default. Unreleased (`checklist`). */
 export interface RoomTargetParams { target: { kind: 'branch' | 'new' | 'workspace'; name?: string; from?: string }; confirm_default_branch?: boolean }
+/** One cell of `room.budget.propose`: `kind` picks the table; a `null` value clears the cell. Unreleased (`budget`). */
+export type RoomBudgetEdit =
+  | { kind: 'all'; field: 'soft' | 'hard'; value: number | null }
+  | { kind: 'lane'; avatar: string; field: 'soft' | 'hard'; value: number | null }
+  | { kind: 'live'; value: number | null }
+  | { kind: 'parallel'; value: number | null };
+/** The room's limits, spend and concurrency, as the room sent them (`lanes` is windowed; `lanes_total` counts all). Unreleased (`budget`). */
+export interface RoomBudget { preset: string; preset_display: string; all: Record<string, unknown>; lanes: Record<string, unknown>[]; lanes_total: number; concurrency: Record<string, unknown>; goal_extra?: number; revision: string; banner?: Record<string, unknown> | null }
+/** A change waiting for a yes or no. Nothing is written until `decide` answers it with `yes: true`; send `base_revision` back unchanged. Unreleased (`budget`). */
+export interface RoomProposal { id: string; what: string; title: string; body: string; draft?: unknown; warnings?: string[]; base_revision: string }
+/** Answer a proposal. Send `yes: true` only after the user confirmed, with No as the default. Unreleased (`proposals`). */
+export interface RoomDecideParams { id: string; yes: boolean; base_revision: string }
+/** `saved`, `discarded`, `conflict`, `expired`, `stale`, `replaced` or `failed`. */
+export interface RoomDecideResult { id: string; outcome: string }
 export interface RoomAttachParams { session_id: string; tail?: number; wait_ms?: number }
 export interface RoomCloseParams { stop?: boolean }
 export interface RoomCloseResult { closed: true; stopped: boolean }

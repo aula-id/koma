@@ -129,6 +129,12 @@ pub enum Wire {
     Notice(String),
     /// The room's checklist (`slots`), answering `room.checklist` and `room.target.set`.
     Checklist(Value),
+    /// The room's `budget` view, answering `room.budget.get` (unreleased).
+    Budget(Value),
+    /// A `proposal` waiting for a decision, answering `room.budget.propose` and `room.budget.goal` (unreleased).
+    Proposal(Value),
+    /// A `proposal_closed`, answering `room.decide` (unreleased).
+    ProposalClosed(Value),
     /// Frames the adapter never asks for (`pasted`, `browse`, `item`) and kinds
     /// it does not know.
     Ignored,
@@ -164,6 +170,9 @@ pub fn classify(frame: Value, registry: Option<&Registry>) -> Wire {
         "sdk_ack" => return Wire::Ack(body),
         "notice" => return Wire::Notice(str_of(&body, "text")),
         "checklist" => return Wire::Checklist(body),
+        "budget" => return Wire::Budget(body),
+        "proposal" => return Wire::Proposal(body),
+        "proposal_closed" => return Wire::ProposalClosed(body),
         "chief" => {
             let mut line = RoomLine::new("chief", "chief");
             line.lane = Some("chat".into());

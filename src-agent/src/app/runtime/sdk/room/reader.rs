@@ -227,6 +227,12 @@ pub enum Want {
     Closed,
     /// The checklist frame, or the notice that refuses a target (`room.checklist`, `room.target.set`).
     Checklist,
+    /// The budget view (`room.budget.get`), or the notice that refuses it.
+    Budget,
+    /// A proposal (`room.budget.propose`, `room.budget.goal`), or the notice that refuses it.
+    Proposal,
+    /// The close of the proposal with this id (`room.decide`).
+    Decided(String),
 }
 
 pub struct Pending {
@@ -500,9 +506,17 @@ impl Core {
             }
             Wire::Closed => self.answer(Want::Closed, Value::Null),
             Wire::Checklist(body) => self.answer(Want::Checklist, json!({"slots": body.get("slots").cloned().unwrap_or_else(|| json!([]))})),
+            Wire::Budget(body) => self.answer(Want::Budget, body),
+            Wire::Proposal(body) => self.answer(Want::Proposal, body),
+            Wire::ProposalClosed(body) => {
+                let id = body.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+                self.answer(Want::Decided(id), body)
+            }
             Wire::Notice(text) => {
-                // A refused target comes back as a notice: it answers the pending target request.
-                self.answer(Want::Checklist, json!({"refused": text.clone()}));
+                // A refusal comes back as a notice: it answers whichever of these requests is pending.
+                for want in [Want::Checklist, Want::Budget, Want::Proposal] {
+                    self.answer(want, json!({"refused": text.clone()}));
+                }
                 self.notice("room", text)
             }
             Wire::Ignored => {}

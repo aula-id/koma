@@ -292,6 +292,14 @@ impl RegistryHandle {
         layered(&self.base, template, template_read, None, warnings)
     }
 
+    /// Swap in `next` as the current snapshot (a test stands in for a store reload).
+    #[cfg(test)]
+    pub(crate) fn replace_current(&self, mut next: Registry) {
+        let mut slot = self.current.write().unwrap_or_else(|e| e.into_inner());
+        next.version = slot.version + 1;
+        *slot = Arc::new(next);
+    }
+
     /// The snapshot a new turn should use.
     pub fn current(&self) -> Arc<Registry> {
         Arc::clone(&self.current.read().unwrap_or_else(|e| e.into_inner()))

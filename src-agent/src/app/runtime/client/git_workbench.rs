@@ -156,7 +156,17 @@ pub(crate) fn handle(request: Request, session: Option<&str>) -> Reply {
     if root != Path::new(&request.root) {
         return Reply::error(&request, "Repository changed; reopen this Git view");
     }
-    let result = super::git::with_git_transaction(|_| execute(&root, &request.action));
+    // A mutating action waits for the repo's file lock (an ultracode commit) before it takes the
+    // process-wide git lock; reads take only the latter.
+    let reads_only = matches!(
+        request.action,
+        Action::Diff { .. } | Action::Conflict { .. } | Action::CommitMessage | Action::Stashes | Action::StashInspect { .. }
+    );
+    let result = super::git::with_git_transaction_checked((!reads_only).then_some(root.as_path()), |_, refused| match refused {
+        // `execute` shells out itself, so it must not run a mutation without the repo's file lock.
+        Some(why) => Err(format!("git action not run: {why}")),
+        None => execute(&root, &request.action),
+    });
     match result {
         Ok(data) => Reply {
             root: request.root,

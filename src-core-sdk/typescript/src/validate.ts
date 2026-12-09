@@ -376,6 +376,9 @@ function validateRoom(method: string, x: Record<string, unknown>, params: Record
     case 'room.team.get': validateTeam(x); return;
     case 'room.retire': if (x.retired !== true) throw new SdkError('protocol', 'Invalid retire result'); string(x.room_session_id, true); string(x.preset, true); nullableString(x.next_preset); return;
     case 'room.checklist': case 'room.target.set': list(x.slots, s => { object(s); string(s.slot, true); bool(s.hard); }); return;
+    case 'room.budget.get': string(x.preset); string(x.preset_display); object(x.all); list(x.lanes, l => object(l)); int(x.lanes_total); object(x.concurrency); string(x.revision); return;
+    case 'room.budget.propose': case 'room.budget.goal': string(x.id, true); string(x.what, true); string(x.title); string(x.body); string(x.base_revision); return;
+    case 'room.decide': string(x.id, true); string(x.outcome, true); return;
     case 'room.models.set': case 'room.avatars.upsert': case 'room.avatars.remove': validateTeamWrite(x, method, params); return;
     default: throw new SdkError('protocol', `No result validator for ${method}`);
   }

@@ -842,3 +842,60 @@ async fn a_goals_raise_asks_with_no_as_the_default_and_changes_only_this_goal() 
     room.handle.to_actor.send(file(|f| f.all.hard = Some(40.0))).unwrap();
     assert_eq!(room.status().await.spend.hard, Some(45.0), "the file is read again; this goal keeps its raise");
 }
+
+// ---- a deleted minion's task is handed back (design §6.4) ----
+
+/// The room's registry as the user's store would now load it, without `who`.
+fn without(room: &Room, who: &str) {
+    let mut next = (*room.registry.current()).clone();
+    next.avatars.remove(who);
+    next.order.retain(|id| id != who);
+    room.registry.replace_current(next);
+}
+
+fn status_of(room: &Room, avatar: &str) -> AssignmentStatus {
+    room.statuses().into_iter().find(|(a, _)| a == avatar).map(|(_, s)| s).unwrap_or_else(|| panic!("no assignment for {avatar}"))
+}
+
+#[tokio::test]
+async fn deleting_a_minion_hands_back_its_running_task_and_its_waiting_one_and_tells_the_chief() {
+    // One live lane: p00 runs (held at the gate), p01 waits for a seat.
+    struct NoProposals;
+    impl crate::room::ultra::proposer::Proposer for NoProposals {
+        fn propose_minion(&self, _: &serde_json::Value) -> Result<crate::room::ultra::proposer::Proposed, String> {
+            Err("unused".into())
+        }
+        fn propose_model(&self, _: &str, _: &str, _: &str) -> Result<crate::room::ultra::proposer::Proposed, String> {
+            Err("unused".into())
+        }
+    }
+    // An ultra room: its slot is plugged in (a /security room never retires a lane).
+    let config = RoomConfig::default();
+    config.proposer.set(std::sync::Arc::new(NoProposals));
+    let mut room = new_room(roster(0, 2, 1), config, policy(vec![]), None);
+    room.delegate("d1", "probe", &["p00".to_string(), "p01".to_string()]).await;
+    let s = room.status().await;
+    assert_eq!(work_rows(&s, "waiting").count(), 1, "one waits");
+
+    without(&room, "p00");
+    without(&room, "p01");
+    tick_for(&mut room, 3).await;
+    // The waiting task is closed at once; the running one when its turn ends.
+    assert_eq!(status_of(&room, "p01"), AssignmentStatus::Failed);
+    room.open_gate();
+    for _ in 0..200 {
+        tick_for(&mut room, 1).await;
+        if status_of(&room, "p00") == AssignmentStatus::Failed {
+            break;
+        }
+    }
+    assert_eq!(status_of(&room, "p00"), AssignmentStatus::Failed, "the removed minion's task is not left running");
+    for _ in 0..80 {
+        tick_for(&mut room, 1).await;
+        if chief_notes(&room).contains("p00 was removed") {
+            break;
+        }
+    }
+    assert!(chief_notes(&room).contains("p00 was removed"), "{}", chief_notes(&room));
+    assert_eq!(room.stats.started.load(Ordering::SeqCst), 1);
+}

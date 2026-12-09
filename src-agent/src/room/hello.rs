@@ -35,6 +35,15 @@ pub struct HelloPreset {
     pub lineup_total: usize,
 }
 
+impl HelloPreset {
+    /// The hello of the shipping `/security` room: the same manifest, minus the commands only an
+    /// ultra room answers, so the terminal draws exactly the room it always did.
+    pub fn for_secure_room(mut self) -> Self {
+        self.commands.retain(|c| !matches!(c.as_str(), "minion" | "budget" | "preset"));
+        self
+    }
+}
+
 /// The ink of a role: the chief is the accent, specialists take the status colors.
 pub fn ink_of(role: &str) -> &'static str {
     let name = role.to_lowercase();

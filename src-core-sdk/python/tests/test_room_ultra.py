@@ -43,6 +43,10 @@ class UltraOff(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(room.attached.room.preset)
         with self.assertRaises(IncompatibleAdapter):
             await room.checklist()
+        with self.assertRaises(IncompatibleAdapter):
+            await room.budget()
+        with self.assertRaises(IncompatibleAdapter):
+            await room.decide('p-1', False, 'rev-1')
 
     async def test_a_bad_preset_never_leaves_the_client(self):
         with self.assertRaises(ValueError):
@@ -79,6 +83,45 @@ class UltraOn(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await room.checklist()).slots[0]['slot'], 'target_branch')
         with self.assertRaises(ValueError):
             await room.target_set('everywhere')
+
+    async def test_budget_proposals_are_written_only_after_a_yes(self):
+        room = await self.client().room_open(PARENT, preset='casual')
+        self.assertEqual((await room.budget()).all, {})
+        hard = [{'kind': 'all', 'field': 'hard', 'value': 40}]
+        with self.assertRaises(RemoteError) as no_limit:
+            await room.budget_goal(5)
+        self.assertEqual(no_limit.exception.reason, 'proposal_refused')
+        proposal = await room.budget_propose(hard)
+        self.assertEqual((proposal.what, proposal.draft), ('budget', {'edits': hard}))
+        no = await room.decide(proposal, False)
+        self.assertEqual(no.outcome, 'discarded')
+        self.assertEqual((await room.budget()).all, {}, 'a no writes nothing')
+        proposal = await room.budget_propose(hard)
+        self.assertEqual((await room.decide(proposal, True)).outcome, 'saved')
+        view = await room.budget()
+        self.assertEqual((view.all, view.revision), ({'hard': 40}, 'rev-2'))
+        self.assertEqual((await room.decide(proposal, True)).outcome, 'expired', 'a proposal answers once')
+        raise_ask = await room.budget_goal(5)
+        self.assertEqual(raise_ask.what, 'goal_budget')
+        self.assertEqual((await room.decide(raise_ask.id, True, raise_ask.base_revision)).outcome, 'saved')
+        with self.assertRaises(RemoteError) as refused:
+            await room.budget_propose([{'kind': 'live', 'value': 17}])
+        self.assertEqual(refused.exception.reason, 'proposal_refused')
+        with self.assertRaises(RemoteError) as same:
+            await room.budget_propose(hard)
+        self.assertEqual(same.exception.reason, 'proposal_refused')
+
+    async def test_bad_budget_params_never_leave_the_client(self):
+        room = await self.client().room_open(PARENT, preset='casual')
+        for bad in ([], 'all', [{}] * 65):
+            with self.assertRaises(ValueError):
+                await room.budget_propose(bad)
+        with self.assertRaises(ValueError):
+            await room.budget_goal(0)
+        with self.assertRaises(ValueError):
+            await room.decide('p-1', 'yes', 'rev-1')
+        with self.assertRaises(ValueError):
+            await room.decide('p-1', True)
 
     async def test_retire_deletes_the_room_and_points_the_chat_at_the_next_preset(self):
         room = await self.client().room_open(PARENT, preset='casual')

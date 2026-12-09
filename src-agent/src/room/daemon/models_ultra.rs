@@ -108,6 +108,19 @@ impl ModelBook {
         Ok(Self { choices, registry, overlay: std::path::PathBuf::new(), ultra: Some(UltraBook::default()) })
     }
 
+    /// [`ModelBook::ultra`], plugged into `slot` so the room's chief is offered `propose_minion` and
+    /// `propose_model`. The daemon builds its ultra book this way and no other.
+    pub fn ultra_with_proposer(
+        config: &AppConfig,
+        settings: &Settings,
+        registry: Arc<RegistryHandle>,
+        slot: &crate::room::ultra::proposer::ProposerSlot,
+    ) -> Result<Arc<Self>, String> {
+        let book = Arc::new(Self::ultra(config, settings, registry)?);
+        slot.set(Arc::clone(&book) as Arc<dyn Proposer>);
+        Ok(book)
+    }
+
     pub fn is_ultra(&self) -> bool {
         self.ultra.is_some()
     }

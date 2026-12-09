@@ -235,6 +235,8 @@ pub enum Reason {
     TargetRequired,
     /// `room.target.set` was refused by the room (unreleased, `/ultra` dev gate).
     TargetRefused,
+    /// `room.budget.propose` or `room.budget.goal` was refused by the room (unreleased, `/ultra` dev gate).
+    ProposalRefused,
     UnknownAvatar,
     UnknownModel,
     UnknownRole,
@@ -312,6 +314,7 @@ impl Reason {
             Reason::StillRunning => "still_running",
             Reason::TargetRequired => "target_required",
             Reason::TargetRefused => "target_refused",
+            Reason::ProposalRefused => "proposal_refused",
             Reason::UnknownAvatar => "unknown_avatar",
             Reason::UnknownModel => "unknown_model",
             Reason::UnknownRole => "unknown_role",
@@ -343,6 +346,7 @@ impl Reason {
             | Reason::RoleImmutable
             | Reason::TargetRequired
             | Reason::TargetRefused
+            | Reason::ProposalRefused
             | Reason::WorkdirRequired => "invalid_request",
             Reason::NotFound
             | Reason::UnknownAvatar

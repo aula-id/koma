@@ -236,7 +236,9 @@ and then on an empty one, with `KOMA_TELEMETRY=0` and `KOMA_TEST_OFFLINE=1`: eve
 ## Unreleased /ultra additions
 
 `KOMA_FAKE_ULTRA=1` gives the peer the daemon's `/ultra` dev gate (any scenario with rooms, e.g. `room`). It then
-advertises the `presets` and `checklist` features and the methods `room.retire`, `room.checklist` and
-`room.target.set`; `room.open` accepts `preset` (the room id is `uuid5(OID, "ultra:<preset>:<parent>")`), rooms and room
+advertises the `presets`, `checklist`, `budget` and `proposals` features and the methods `room.retire`, `room.checklist`,
+`room.target.set`, `room.budget.get`, `room.budget.propose`, `room.budget.goal` and `room.decide`; `room.open` accepts `preset` (the room id is `uuid5(OID, "ultra:<preset>:<parent>")`), rooms and room
 session rows carry `preset`, and `room.target.set` refuses `main`/`master` without `confirm_default_branch`
 (`target_refused`). Without the variable none of that exists and `room.open{preset}` is `out_of_range`.
+The fake holds one open budget proposal per room: `room.decide` with a No writes nothing, a stale `base_revision` is `conflict`,
+and a repeat answers `expired`; `proposal_refused` covers 17 live lanes, an unchanged cell and a goal with no limit.

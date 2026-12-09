@@ -163,6 +163,8 @@ fn run_room_daemon(opts: crate::cli::Opts, preset: Option<String>) -> Result<()>
     let (session, serve) = {
         let _enter = handle.enter();
         let config = RoomConfig { oracle_roots, workspace: Some(tool_ctx_workspace), ..RoomConfig::default() };
+        // The chief's propose tools plug in once the model book exists (an ultra room only).
+        let proposer_slot = config.proposer.clone();
         let opened = match (&preset, &ultra_route) {
             (Some(p), Some(route)) => crate::room::ultra::preset_store::PresetStore::new(p)
                 .map_err(|e| e.to_string())
@@ -202,8 +204,8 @@ fn run_room_daemon(opts: crate::cli::Opts, preset: Option<String>) -> Result<()>
         let to_actor = session.room.to_actor.clone();
         let stage = Arc::new(super::stage::Staging::new(&session_dir));
         let serve = if let Some(p) = &preset {
-            let book = match ModelBook::ultra(&state.rest.config, &settings, Arc::clone(&session.registry)) {
-                Ok(book) => Arc::new(book),
+            let book = match ModelBook::ultra_with_proposer(&state.rest.config, &settings, Arc::clone(&session.registry), &proposer_slot) {
+                Ok(book) => book,
                 Err(e) => {
                     drop(_enter);
                     shutdown_runtime(&mut state, rt);

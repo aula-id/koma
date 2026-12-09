@@ -350,10 +350,14 @@ const GATED_ROUTES: &[Route] = &[
     route("room.retire", Family::Host, ANY, super::room::ultra::handle_retire),
     route("room.checklist", Family::RoomSocket, ROOM_LIVE, super::room::ultra::handle_checklist),
     route("room.target.set", Family::RoomSocket, ROOM_LIVE, super::room::ultra::handle_target_set),
+    route("room.budget.get", Family::RoomSocket, ROOM_LIVE, super::room::ultra::handle_budget_get),
+    route("room.budget.propose", Family::RoomSocket, ROOM_LIVE, super::room::ultra::handle_budget_propose),
+    route("room.budget.goal", Family::RoomSocket, ROOM_LIVE, super::room::ultra::handle_budget_goal),
+    route("room.decide", Family::RoomSocket, ROOM_LIVE, super::room::ultra::handle_decide),
 ];
 
 /// Capability flags the gated build adds to `hello.features`.
-pub const GATED_FEATURES: &[&str] = &["presets", "checklist"];
+pub const GATED_FEATURES: &[&str] = &["presets", "checklist", "budget", "proposals"];
 
 fn gated(gate: bool) -> &'static [Route] {
     if gate {

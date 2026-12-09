@@ -472,3 +472,99 @@ async fn one_proposal_is_open_at_a_time_across_budget_and_minion_cards_and_a_dec
     let _ = actor_msgs(&mut bench, 50).await;
     bench.stop();
 }
+
+// ---- the whole room, assembled as the daemon does ------------------------------------------
+
+/// A real in-process room (actor, store, book, serve) of `preset`, plugged the way `run.rs` plugs it.
+async fn live_ultra(tmp: &Tmp, preset: &str) -> (Bench, RoomSession, crate::room::ultra::proposer::ProposerSlot) {
+    let dir = tmp.path().join(format!("room-{preset}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = RoomConfig::default();
+    let slot = config.proposer.clone();
+    let model: Arc<dyn ModelClient> = Arc::new(Scripted { text: "Hello, I am the Chief.".into() });
+    let mut session = RoomSession::open_ultra(&dir, preset, store(tmp, preset), route(false), model, Arc::new(NoBuiltins), config).expect("open");
+    let book = super::super::models::ModelBook::ultra_with_proposer(&crate::room::ultra::fixtures::config(), &crate::model::settings::Settings::default(), Arc::clone(&session.registry), &slot).expect("book");
+    let sock = sock_path();
+    let listener = crate::ipc::server::bind(&sock).expect("bind");
+    let (dummy_tx, dummy_rx) = unbounded_channel();
+    drop(dummy_tx);
+    let events = std::mem::replace(&mut session.room.events, dummy_rx);
+    let to_actor = session.room.to_actor.clone();
+    let status = SessionStatus { session_id: "s".into(), name: "ultra".into(), pwd: String::new(), working: false };
+    let stage = Arc::new(super::super::stage::Staging::new(&dir));
+    let serve = tokio::spawn(super::super::serve::run(listener, to_actor, events, status, Arc::new(AtomicBool::new(false)), book, stage));
+    let (_unused_events, from_clients) = unbounded_channel();
+    (Bench { sock, dir, events: unbounded_channel().0, from_clients, serve }, session, slot)
+}
+
+#[tokio::test]
+async fn a_live_casual_and_security_room_offer_their_commands_and_answer_minion_and_budget() {
+    for preset in ["casual", "security"] {
+        let tmp = Tmp::new(&format!("live-{preset}"));
+        let (bench, session, slot) = live_ultra(&tmp, preset).await;
+        assert!(slot.get().is_some(), "the chief is offered the propose tools in {preset}");
+        let (mut r, mut w, mut reader, welcome) = bench.attach_hello().await;
+        let RoomServer::Hello { kind, commands, preset: hello_preset, .. } = welcome else { panic!("hello") };
+        assert_eq!((kind.as_str(), hello_preset.as_str()), ("ultra", preset));
+        for want in ["model", "minion", "preset", "status", "budget", "leave"] {
+            assert!(commands.iter().any(|c| c == want), "{preset}: {want} in {commands:?}");
+        }
+        let extra: &[&str] = if preset == "casual" { &["target", "checklist"] } else { &["shelf", "trajectory", "report"] };
+        for want in extra {
+            assert!(commands.iter().any(|c| c == want), "{preset}: {want} in {commands:?}");
+        }
+
+        write(&mut w, &RoomClient::ListMinions { offset: 0 }).await;
+        let RoomServer::Minions { total, .. } = next_matching(&mut r, &mut reader, |f| matches!(f, RoomServer::Minions { .. } | RoomServer::Notice { .. })).await else {
+            panic!("{preset}: /minion was refused")
+        };
+        assert!(total >= 1);
+        write(&mut w, &RoomClient::GetBudget).await;
+        let got = next_matching(&mut r, &mut reader, |f| matches!(f, RoomServer::Budget(_) | RoomServer::Notice { .. })).await;
+        assert!(matches!(got, RoomServer::Budget(_)), "{preset}: /budget was refused: {got:?}");
+        write(&mut w, &RoomClient::ProposeBudget { edits: vec![BudgetEdit::All { field: Field::Hard, value: Some(40.0) }] }).await;
+        let got = next_matching(&mut r, &mut reader, |f| matches!(f, RoomServer::Proposal { .. } | RoomServer::Notice { .. })).await;
+        assert!(matches!(got, RoomServer::Proposal { ref what, .. } if what == "budget"), "{preset}: {got:?}");
+        bench.stop();
+        let _ = session.room.to_actor.send(ActorMsg::Shutdown);
+    }
+}
+
+#[tokio::test]
+async fn a_live_secure_room_still_refuses_minion_and_budget() {
+    let dir = bench_dir();
+    let config = RoomConfig::default();
+    let slot = config.proposer.clone();
+    let mut session = RoomSession::open(&dir, Arc::new(Scripted { text: "Hello, I am the Chief.".into() }), Arc::new(NoBuiltins), config).expect("open");
+    assert!(slot.get().is_none(), "a secure chief has no propose tools");
+    let book = super::super::models::test_book(&dir);
+    let sock = sock_path();
+    let listener = crate::ipc::server::bind(&sock).expect("bind");
+    let (dummy_tx, dummy_rx) = unbounded_channel();
+    drop(dummy_tx);
+    let events = std::mem::replace(&mut session.room.events, dummy_rx);
+    let status = SessionStatus { session_id: "s".into(), name: "secure".into(), pwd: String::new(), working: false };
+    let serve = tokio::spawn(super::super::serve::run(listener, session.room.to_actor.clone(), events, status, Arc::new(AtomicBool::new(false)), book, Arc::new(super::super::stage::Staging::new(&dir))));
+    let (_t, from_clients) = unbounded_channel();
+    let bench = Bench { sock, dir: dir.clone(), events: unbounded_channel().0, from_clients, serve };
+    let (mut r, mut w, mut reader, welcome) = bench.attach_hello().await;
+    let RoomServer::Hello { kind, commands, .. } = welcome else { panic!("hello") };
+    assert_eq!(kind, "secure");
+    assert!(!commands.iter().any(|c| c == "minion" || c == "budget"), "{commands:?}");
+    let refused = |f: &RoomServer| matches!(f, RoomServer::Notice { .. } | RoomServer::DraftCheck { ok: false, .. });
+    for frame in [
+        RoomClient::ListMinions { offset: 0 },
+        RoomClient::GetBudget,
+        RoomClient::GoalBudget { delta: 5.0 },
+        RoomClient::ProposeBudget { edits: vec![BudgetEdit::All { field: Field::Hard, value: Some(40.0) }] },
+        RoomClient::ProposeMinion { draft: red("red-x") },
+        RoomClient::MinionDraft { draft: red("red-x") },
+        RoomClient::RemoveMinion { id: "red-x".into() },
+    ] {
+        write(&mut w, &frame).await;
+        let got = next_matching(&mut r, &mut reader, |f| refused(f) || matches!(f, RoomServer::Minions { .. } | RoomServer::Budget(_) | RoomServer::Proposal { .. })).await;
+        assert!(refused(&got), "{frame:?} was answered with {got:?}");
+    }
+    bench.stop();
+    let _ = session.room.to_actor.send(ActorMsg::Shutdown);
+}

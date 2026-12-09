@@ -12,6 +12,7 @@ use crate::app::runtime::sdk::methods::HandlerFuture;
 use crate::app::runtime::sdk::protocol::{Reason, Request, RpcError};
 use crate::app::runtime::sdk::Adapter;
 use crate::room::policy::target::Target;
+use crate::room::ultra::budget::BudgetEdit;
 use crate::room::ultra::entry;
 use crate::room::wire::RoomClient;
 use serde_json::{json, Value};
@@ -26,6 +27,22 @@ pub fn handle_checklist(r: Request, adapter: &mut Adapter) -> HandlerFuture<'_> 
 
 pub fn handle_target_set(r: Request, adapter: &mut Adapter) -> HandlerFuture<'_> {
     Box::pin(target_set(r.params, adapter))
+}
+
+pub fn handle_budget_get(r: Request, adapter: &mut Adapter) -> HandlerFuture<'_> {
+    Box::pin(budget_get(r.params, adapter))
+}
+
+pub fn handle_budget_propose(r: Request, adapter: &mut Adapter) -> HandlerFuture<'_> {
+    Box::pin(budget_propose(r.params, adapter))
+}
+
+pub fn handle_budget_goal(r: Request, adapter: &mut Adapter) -> HandlerFuture<'_> {
+    Box::pin(budget_goal(r.params, adapter))
+}
+
+pub fn handle_decide(r: Request, adapter: &mut Adapter) -> HandlerFuture<'_> {
+    Box::pin(decide(r.params, adapter))
 }
 
 /// `room.retire{parent_session_id, next_preset?}`: delete the chat's ultra room for good (the same
@@ -87,13 +104,80 @@ async fn target_set(params: Value, adapter: &mut Adapter) -> Result<Value, RpcEr
     Ok(answer)
 }
 
+/// The most cells one `room.budget.propose` edits.
+const MAX_EDITS: usize = 64;
+
+/// `room.budget.get`: the budget view (limits, spend, concurrency, `goal_extra`, `revision`, banner).
+async fn budget_get(params: Value, adapter: &mut Adapter) -> Result<Value, RpcError> {
+    let _ = object(params)?;
+    let room = bound_room_mut(adapter)?;
+    let answer = room.request(Want::Budget, &RoomClient::GetBudget, BUDGET).await?;
+    refused_or(room.scrub(answer).await)
+}
+
+/// `room.budget.propose{edits}`: ask what saving `edits` for every project would do. Writes nothing:
+/// the proposal is committed only by `room.decide` with `yes: true`.
+async fn budget_propose(params: Value, adapter: &mut Adapter) -> Result<Value, RpcError> {
+    let map = object(params)?;
+    let edits: Vec<BudgetEdit> = match map.get("edits") {
+        Some(list @ Value::Array(items)) if !items.is_empty() && items.len() <= MAX_EDITS => {
+            serde_json::from_value(list.clone()).map_err(|e| out_of_range(format!("edits: {e}")))?
+        }
+        _ => return Err(out_of_range("edits must be a list of 1 to 64 cells")),
+    };
+    let room = bound_room_mut(adapter)?;
+    let answer = room.request(Want::Proposal, &RoomClient::ProposeBudget { edits }, BUDGET).await?;
+    refused_or(room.scrub(answer).await)
+}
+
+/// `room.budget.goal{delta}`: ask to raise this goal's limits by `delta` USD (this goal only).
+async fn budget_goal(params: Value, adapter: &mut Adapter) -> Result<Value, RpcError> {
+    let map = object(params)?;
+    let delta = match map.get("delta").and_then(Value::as_f64) {
+        Some(d) if d.is_finite() && d > 0.0 && d <= 1_000_000.0 => d,
+        _ => return Err(out_of_range("delta must be a number of USD above 0 and at most 1000000")),
+    };
+    let room = bound_room_mut(adapter)?;
+    let answer = room.request(Want::Proposal, &RoomClient::GoalBudget { delta }, BUDGET).await?;
+    refused_or(room.scrub(answer).await)
+}
+
+/// `room.decide{id, yes, base_revision}`: answer a proposal. A host MUST send `yes: true` only after
+/// its user confirmed (No is the default). Single use: a repeat answers `expired`.
+async fn decide(params: Value, adapter: &mut Adapter) -> Result<Value, RpcError> {
+    let map = object(params)?;
+    let id = match map.get("id").and_then(Value::as_str) {
+        Some(id) if !id.is_empty() && id.len() <= 64 => id.to_string(),
+        _ => return Err(out_of_range("id must be a proposal id")),
+    };
+    let yes = match map.get("yes") {
+        Some(Value::Bool(b)) => *b,
+        _ => return Err(out_of_range("yes must be a boolean")),
+    };
+    let base_revision = match map.get("base_revision").and_then(Value::as_str) {
+        Some(r) if r.len() <= 128 => r.to_string(),
+        _ => return Err(out_of_range("base_revision must be the revision the proposal carried")),
+    };
+    let room = bound_room_mut(adapter)?;
+    let answer = room.request(Want::Decided(id.clone()), &RoomClient::Decide { id, yes, base_revision }, BUDGET).await?;
+    Ok(room.scrub(answer).await)
+}
+
+/// A room that answers with a notice refused the request: its text is the message.
+fn refused_or(answer: Value) -> Result<Value, RpcError> {
+    match answer.get("refused").and_then(Value::as_str) {
+        Some(text) => Err(RpcError::reason(Reason::ProposalRefused, text.to_string())),
+        None => Ok(answer),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::app::runtime::sdk::methods::{features_with, find_with, methods_with, ROUTES};
 
     #[test]
     fn the_gated_methods_are_not_routed_listed_or_advertised_without_the_gate() {
-        for method in ["room.retire", "room.checklist", "room.target.set"] {
+        for method in ["room.retire", "room.checklist", "room.target.set", "room.budget.get", "room.budget.propose", "room.budget.goal", "room.decide"] {
             assert!(find_with(method, false).is_none(), "{method} is unknown without the gate");
             assert!(find_with(method, true).is_some(), "{method} exists under the gate");
             assert!(!methods_with(false).contains(&method));
@@ -102,6 +186,7 @@ mod tests {
         // Without the gate the table is exactly the shipping one.
         assert_eq!(methods_with(false), ROUTES.iter().map(|r| r.method).collect::<Vec<_>>());
         assert!(!features_with(false).contains(&"presets") && features_with(true).contains(&"presets"));
-        assert!(features_with(true).contains(&"checklist"));
+        assert!(features_with(true).contains(&"checklist") && features_with(true).contains(&"budget") && features_with(true).contains(&"proposals"));
+        assert!(!features_with(false).contains(&"budget") && !features_with(false).contains(&"proposals"));
     }
 }

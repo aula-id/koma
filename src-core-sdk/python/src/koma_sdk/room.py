@@ -9,7 +9,7 @@ from collections.abc import AsyncIterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from .errors import DeliveryUnknown, EventOverflow, IncompatibleAdapter, TransportError
-from .room_types import (AttachResult, AvatarRemoveResult, ChecklistResult, RetireResult, CloseReason, CloseResult, HistoryPage, RoomClosedEvent,
+from .room_types import (AttachResult, AvatarRemoveResult, BudgetView, ChecklistResult, DecideResult, RetireResult, RoomProposal, CloseReason, CloseResult, HistoryPage, RoomClosedEvent,
                          RoomEvent, RoomGapEvent, RoomLineEvent, RoomPage, RoomSpend, RoomStatus, RoomStatusEvent,
                          ReportPage, SendResult, SentResult, ShelfItem, ShelfPage, Team, TeamWriteResult, Trajectory)
 from .types import (Attachment, Hello, SessionDeleteResult, SessionPage, SessionRenameResult, SessionStopResult,
@@ -623,6 +623,41 @@ class Room(HostCalls):
         if confirm_default_branch:
             params["confirm_default_branch"] = True
         return ChecklistResult.from_wire(await self._request("room.target.set", params, mutation=True, feature="checklist"))
+
+    async def budget(self) -> BudgetView:
+        """The room's spend limits, spend and concurrency. Unreleased: needs the `budget` feature."""
+        return BudgetView.from_wire(await self._request("room.budget.get", {}, mutation=False, feature="budget"))
+
+    async def budget_propose(self, edits: Sequence[Mapping[str, Any]]) -> RoomProposal:
+        """Ask what saving `edits` (1 to 64 cells: `{"kind": "all"|"lane"|"live"|"parallel", "field"?: "soft"|"hard",
+        "avatar"?, "value"}`, a `None` value clears) for every project would do. Nothing is written until `decide`
+        answers the proposal with `yes=True`. A refusal is `RemoteError` with `reason == "proposal_refused"`.
+        Unreleased: needs the `budget` feature."""
+        if not isinstance(edits, Sequence) or isinstance(edits, (str, bytes)) or not 1 <= len(edits) <= 64:
+            raise ValueError("edits must be a list of 1 to 64 cells")
+        params = {"edits": [dict(e) for e in edits]}
+        return RoomProposal.from_wire(await self._request("room.budget.propose", params, mutation=True, feature="budget"))
+
+    async def budget_goal(self, delta: float) -> RoomProposal:
+        """Ask to raise this goal's limits by `delta` USD (this goal only); answer it with `decide`. Refused
+        (`proposal_refused`) when the goal has no limit. Unreleased: needs the `budget` feature."""
+        if type(delta) not in (int, float) or not 0 < delta <= 1_000_000:
+            raise ValueError("delta must be a number of USD above 0 and at most 1000000")
+        return RoomProposal.from_wire(await self._request("room.budget.goal", {"delta": delta}, mutation=True, feature="budget"))
+
+    async def decide(self, proposal: RoomProposal | str, yes: bool, base_revision: str | None = None) -> DecideResult:
+        """Answer a proposal. Send `yes=True` only after your user confirmed it, with No as the default; the
+        proposal is single use. Unreleased: needs the `proposals` feature."""
+        if isinstance(proposal, RoomProposal):
+            id_, base = proposal.id, proposal.base_revision if base_revision is None else base_revision
+        else:
+            id_, base = proposal, base_revision
+        if not isinstance(id_, str) or not 0 < len(id_) <= 64 or not isinstance(base, str):
+            raise ValueError("a proposal id and its base_revision are required")
+        if not isinstance(yes, bool):
+            raise ValueError("yes must be a bool")
+        params = {"id": id_, "yes": yes, "base_revision": base}
+        return DecideResult.from_wire(await self._request("room.decide", params, mutation=True, feature="proposals"))
 
     async def interrupt(self) -> SentResult:
         """Stop every chat lane. Work lanes continue."""

@@ -163,39 +163,82 @@ pub(crate) fn git_cmd_env(
     args: &[&str],
     extra: Option<(&str, &str)>,
 ) -> Option<std::process::Output> {
-    with_git_transaction(|git| git(dir, args, extra))
+    let repo = crate::room::git::lock::is_mutating(args).then_some(dir);
+    with_git_transaction_for(repo, |git| git(dir, args, extra))
 }
 
 /// Run several git commands as one process-local transaction.  Push planning uses
 /// this to ensure the ref and lease it proves are still the ones it acts on; other
 /// host git workers cannot interleave between planning and execution.
+///
+/// A transaction that runs no mutating git command in a repo (reads, push) uses this form.
 pub(crate) fn with_git_transaction<T>(
     f: impl FnOnce(
         &dyn Fn(&std::path::Path, &[&str], Option<(&str, &str)>) -> Option<std::process::Output>,
     ) -> T,
 ) -> T {
+    with_git_transaction_for(None, f)
+}
+
+/// [`with_git_transaction`] for a transaction that may run mutating git in the repo containing
+/// `repo` (`None`: it runs none).
+///
+/// Lock order, everywhere in this process: the repo's cross-process file lock
+/// (`koma-ultra.lock`, held by the room daemon around an ultracode commit) FIRST, `GIT_LOCK` SECOND.
+/// A user's mutating action therefore waits for a room commit (up to the room's longest hold plus a
+/// margin) before it takes `GIT_LOCK`, so the git panel's reads, which take only `GIT_LOCK`, are
+/// never stalled behind that wait. The file lock is held to the end of the transaction and its
+/// mutating commands skip their own acquire. This cannot deadlock: the room daemon never takes
+/// `GIT_LOCK` (it is a different process and has its own), and no path takes `GIT_LOCK` and then
+/// waits for a file lock (a mutating command in a transaction that did not take the lock is
+/// refused at once instead of waited for). A repo still held when the wait ends gives up like a
+/// failed spawn ("waiting for an ultra git op"); reads still run.
+pub(crate) fn with_git_transaction_for<T>(
+    repo: Option<&std::path::Path>,
+    f: impl FnOnce(
+        &dyn Fn(&std::path::Path, &[&str], Option<(&str, &str)>) -> Option<std::process::Output>,
+    ) -> T,
+) -> T {
+    with_git_transaction_checked(repo, |git, _| f(git))
+}
+
+/// [`with_git_transaction_for`] that also tells `f` why the repo's file lock was not taken
+/// (`None`: taken, or none was asked for). A caller that shells out itself, outside the `git`
+/// closure, must refuse a mutating action when this is `Some`.
+pub(crate) fn with_git_transaction_checked<T>(
+    repo: Option<&std::path::Path>,
+    f: impl FnOnce(
+        &dyn Fn(&std::path::Path, &[&str], Option<(&str, &str)>) -> Option<std::process::Output>,
+        Option<crate::room::git::lock::LockError>,
+    ) -> T,
+) -> T {
+    use crate::room::git::lock;
+    // Waited for here, before `GIT_LOCK`, so a long room commit stalls only this action.
+    let mut refused = None;
+    let pre = repo.and_then(lock::for_dir).and_then(|r| match r.acquire(lock::coding_wait()) {
+        Ok(held) => Some((r.path().to_path_buf(), held)),
+        Err(e) => {
+            refused = Some(e);
+            None
+        }
+    });
     let _guard = GIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let run = |dir: &std::path::Path, args: &[&str], extra: Option<(&str, &str)>| {
-        // Lock order is always GIT_LOCK, then the repo's file lock. A room daemon is another process
-        // running mutating git in the same repo, so a mutating command also takes `koma-ultra.lock`,
-        // around its own subprocess only (bounded by the git timeout). Reads (status, log, diff) take
-        // none, so the git panel's polling opens and locks nothing. A repo held by an ultra op for more
-        // than the wait (the room's longest hold plus a margin) ("waiting for an ultra git op") gives up like a failed spawn.
-        let _file_lock = if crate::room::git::lock::is_mutating(args) {
-            match crate::room::git::lock::for_dir(dir) {
-                Some(repo) => match repo.acquire(crate::room::git::lock::coding_wait()) {
-                    Ok(held) => Some(held),
-                    Err(e) => {
-                        // Never a silent failure: the caller sees a failed spawn, the log says why.
-                        eprintln!("koma: git {} not run: {e}", args.first().copied().unwrap_or(""));
-                        return None;
-                    }
-                },
-                None => None,
+        // Reads (status, log, diff) take no file lock, so the git panel's polling opens and locks nothing.
+        // A mutating command runs only under the file lock this transaction already holds for its repo.
+        // Anything else is refused the same way as a repo that stayed busy: a failed spawn, with the log saying why.
+        if lock::is_mutating(args) {
+            let covered = match (&pre, lock::for_dir(dir)) {
+                (Some((held, _)), Some(here)) => here.path() == held.as_path(),
+                (_, None) => true,
+                _ => false,
+            };
+            if !covered {
+                let why = refused.clone().unwrap_or(lock::LockError::Busy);
+                eprintln!("koma: git {} not run: {why}", args.first().copied().unwrap_or(""));
+                return None;
             }
-        } else {
-            None
-        };
+        }
         let mut cmd = std::process::Command::new("git");
         cmd.args(args)
             .current_dir(dir)
@@ -210,7 +253,7 @@ pub(crate) fn with_git_transaction<T>(
         crate::tool::shell::no_console_window(&mut cmd);
         cmd.output().ok()
     };
-    f(&run)
+    f(&run, refused.clone())
 }
 
 /// Resolve the git repository root for `session` — the SINGLE choke point every git

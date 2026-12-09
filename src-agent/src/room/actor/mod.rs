@@ -25,6 +25,7 @@
 mod admission;
 mod budget;
 mod message;
+mod retire;
 mod router;
 
 #[cfg(test)]
@@ -115,6 +116,8 @@ struct LaneHandle {
     phase: String,
     /// At its hard spend limit: it ends at its next turn boundary and its task goes back to the queue.
     budget_stop: bool,
+    /// Its minion was deleted: it ends at its next turn boundary and its task goes back.
+    removed: bool,
 }
 
 /// Chat and work for one avatar are different lanes. The map key keeps them
@@ -806,6 +809,8 @@ impl RoomActor {
             // A lane stopped at its spend limit hands its task back before the slot is reused.
             if self.lanes.get(&slot).is_some_and(|lane| lane.budget_stop) {
                 self.requeue_stopped(avatar);
+            } else if self.lanes.get(&slot).is_some_and(|lane| lane.removed) {
+                self.hand_back_removed(avatar);
             }
             // A work lane that ended frees its slot for the next in line.
             self.admit();
@@ -1128,6 +1133,7 @@ impl RoomActor {
         }
         self.start_proof_checks();
         self.keep_books();
+        self.retire_removed();
         self.reconcile();
         self.admit();
         self.watch_budget();
@@ -1509,6 +1515,7 @@ impl RoomActor {
                 code: false,
                 phase: if is_clerk { "clerk" } else if kind == LaneKind::Chat { "chat" } else { "work" }.to_string(),
                 budget_stop: false,
+                removed: false,
             },
         );
     }

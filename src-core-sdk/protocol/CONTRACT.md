@@ -511,6 +511,7 @@ Reasons used by the room methods:
 | `conflicting_params` | `invalid_request` | not_sent | `room.send`, `room.control`, `room.history` | params that exclude each other were combined |
 | `target_required` | `invalid_request` | not_sent | team writes | `target` is missing |
 | `target_refused` | `invalid_request` | not_sent | `room.target.set` | the room refused the target (unreleased, see Unreleased: presets) |
+| `proposal_refused` | `invalid_request` | not_sent | `room.budget.propose`, `room.budget.goal`, `room.budget.get` | the room refused the request, with its own text (unreleased, see Unreleased: room budget) |
 | `note_required` | `invalid_request` | not_sent | `room.control` | `redirect` without `note` |
 | `parent_is_room` | `invalid_request` | not_sent | `room.open` | the parent is itself a room |
 | `clerk_not_addressable` | `invalid_request` | not_sent | `room.send` | `to:"clerk"` |
@@ -1993,10 +1994,49 @@ alone cannot express byte budgets, method/result correlation or lifecycle rules.
 
 ## Unreleased: room budget (/ultra, KOMA_ULTRA_DEV only)
 
-Not part of any released contract version. Room-side frames only; the SDK host methods and the Python/TS clients are not implemented yet.
+Everything in this section is **unreleased**, gated exactly like "Unreleased: presets and the checklist" above: only an
+adapter whose coding daemon runs with the `/ultra` developer gate lists these methods in `hello.methods` and the features
+`budget` and `proposals` in `hello.features`; without the gate they answer like any unknown method. A client checks
+`hello.features` before it relies on them. All four are ROOM(live) methods and need a room that has a budget (a `casual`,
+`ultracode` or `security` room; a secure room refuses them with `proposal_refused`).
 
-- `room.budget.get` -> the budget view: all-of limits, per-lane limits and spend (windowed like `hello.lineup`, with `lanes_total`), concurrency, `goal_extra`, `revision`, and the banner when a limit is reached.
-- `room.budget.propose { edits }` -> a proposal (`what: "budget"`). `edits` is a list of `{kind: "all"|"lane"|"live"|"parallel", field?, avatar?, value}`; a `null` value clears. Nothing is written until the proposal is decided Yes. No, Esc and expiry leave `budget.toml` unchanged.
-- `room.budget.goal { delta }` -> a proposal (`what: "goal_budget"`) to raise this goal's limits by `delta` USD; refused when the goal has no limit.
+### `room.budget.get`
+
+* Binding: ROOM(live). Needs the `budget` feature. Params: `{}`.
+* Result: the budget view `{preset, preset_display, all: {soft?, hard?}, lanes: [..] (windowed like `hello.lineup`), lanes_total, concurrency: {..}, goal_extra, revision, banner?}`.
+  `all` holds the all-of limits in USD, `lanes` the per-lane limits and spend, `goal_extra` what `room.budget.goal` raised for this goal,
+  `revision` is the revision of `budget.toml` the cells were read from, and `banner` is present when a limit is reached.
+* Idempotency: read.
+
+### `room.budget.propose`
+
+* Binding: ROOM(live). Needs the `budget` feature.
+* Params: `{edits: [{kind: "all"|"lane"|"live"|"parallel", field?: "soft"|"hard", avatar?: string, value: number|null}]}`, 1 to 64 cells.
+  `field` is required for `all` and `lane`, `avatar` for `lane`. A `null` value clears the cell.
+* Result: a proposal `{id, what: "budget", title, body, draft, warnings: [string], base_revision}`. **Nothing is written** until the
+  proposal is decided with `room.decide` and `yes: true`. A new proposal replaces the one that was open (one is open at a time).
+* Errors: `out_of_range` (bad params), `proposal_refused` (the room's own text is the message: a rule the edits break, "Nothing to save: no cell changed.", a room with no budget).
+* Idempotency: not idempotent (each call opens a new proposal); it writes nothing.
+
+### `room.budget.goal`
+
+* Binding: ROOM(live). Needs the `budget` feature. Params: `{delta: number}`, USD above 0 and at most 1000000.
+* Asks to raise this goal's limits by `delta`. Only this goal changes; nothing is saved for other goals or projects.
+* Result: a proposal as above with `what: "goal_budget"` and an id starting `gb-`, decided with `room.decide`.
+* Errors: `out_of_range`, `proposal_refused` (the goal has no limit, or there is no goal yet).
+
+### `room.decide`
+
+* Binding: ROOM(live). Needs the `proposals` feature. Params: `{id: string, yes: boolean, base_revision: string}`.
+* Answers a proposal. A host MUST send `yes: true` only after an explicit confirmation by its user, with No as the default: the
+  budget is the user's, and a model must never answer for them. `base_revision` is the one the proposal carried, sent back unchanged.
+* Result: `{id, outcome}`, where `outcome` is `saved`, `discarded` (a No), `conflict` (the file changed since the proposal was made),
+  `expired`, `stale`, `replaced` or `failed`. A proposal answers once: a repeat, or an id that is not open, is `expired`.
+  A saved budget takes effect at the room's next admission.
+* Idempotency: not idempotent; a lost reply is `delivery: unknown` and is not retried.
 
 Hard limits never apply to the chief, and chief chat is never blocked.
+
+`/minion` is not in the SDK: the room's minion frames (list, check, propose, remove) and the chief's own proposals are a user
+surface of the room's terminal. The `room.team.*` and `room.models.set` methods above remain the SDK's only way to change a room's
+team and models, and the move of their `target:"template"` writes onto the preset store with a proposal is not part of this section.

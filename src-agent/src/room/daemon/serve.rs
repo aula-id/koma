@@ -244,7 +244,7 @@ async fn handle_conn(
             .with_preset(crate::room::hello::hello_preset(&book.registry_snapshot()))
     } else {
         RoomServer::hello(replayed, crate::model::store::build_fingerprint(), book.template_revision())
-            .with_preset(crate::room::hello::hello_preset(&book.registry_snapshot()))
+            .with_preset(crate::room::hello::hello_preset(&book.registry_snapshot()).for_secure_room())
     };
     write_json(&mut write, &hello).await?;
     // The replayed status can be minutes old: ask for a current one.
