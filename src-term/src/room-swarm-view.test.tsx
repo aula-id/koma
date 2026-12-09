@@ -3,7 +3,7 @@ import { testRender } from "@opentui/react/test-utils"
 import { act, useState } from "react"
 import { RoomView } from "./room.tsx"
 import { say, type Line } from "./room-turns.ts"
-import type { ChecklistSlot, HelloInfo, LandDryRun, LaneInfo, SpendInfo, SwarmStatus, SwarmTask, TargetAsk, TargetValue } from "./room-link.ts"
+import type { ChecklistSlot, HelloInfo, LandDryRun, LaneInfo, SpendInfo, SwarmStatus, SwarmTask } from "./room-link.ts"
 import { themeFor } from "./theme.ts"
 
 const theme = themeFor("dark")
@@ -258,101 +258,16 @@ test("a dry run that would refuse shows why and offers only a way back", async (
   expect(answers).toEqual([false])
 })
 
-const ask: TargetAsk = { reason: "", current: "feat/login", default_branch: "main", candidates: ["feat/login", "main", "release/2.4"], repo: true }
-
-test("the ultracode target ask: rows, then the No-default confirm; Enter and Esc set nothing", async () => {
-  const picks: [TargetValue | null, boolean][] = []
-  const over = { checklist: [], ask, onTarget: (t: TargetValue | null, c: boolean) => picks.push([t, c]) }
-  let r = await open(110, 30, "", over)
-  let text = await r.shows("Where should this work land?")
-  expect(text).toContain("Ultracode works on ultra/3f2a/integration. When you say so")
-  expect(text).toContain("▸ feat/login   current branch")
-  expect(text).toContain("main   default branch")
-  expect(text).toContain("release/2.4")
-  expect(text).toContain("+ new branch from feat/login")
-  expect(text).toContain("↑↓ choose · Enter pick · Esc not now")
-  await r.press(() => r.view.mockInput.pressEnter())
-  text = await r.shows("Set the target branch to feat/login?")
-  expect(text).toContain("Code work starts from feat/login and lands there after you confirm the land.")
-  expect(text).toContain("▸ [ No, not now ]")
-  expect(text).toContain("Enter = No · y = Yes · Esc = No")
-  expect(text).not.toContain("default branch.")
-  await r.press(() => r.view.mockInput.pressEnter())
-  expect(picks).toEqual([[null, false]])
-  await r.close()
-  // Esc on the rows is "not now" too.
-  picks.length = 0
-  r = await open(110, 30, "", over)
-  await r.shows("Where should this work land?")
-  await r.press(() => r.view.mockInput.pressEscape())
-  await r.close()
-  expect(picks).toEqual([[null, false]])
-})
-
-test("with a target already set, Esc and No on the ultracode card keep it: no clear is sent", async () => {
-  const picks: [TargetValue | null, boolean][] = []
-  const kept: string[] = []
-  const setSlot = [{ slot: "target_branch", hard: true, value: { kind: "branch" as const, name: "feat/login" }, set_by: "user" as const }]
-  const over = { checklist: setSlot, ask, onTarget: (t: TargetValue | null, c: boolean) => picks.push([t, c]), onKeepTarget: () => kept.push("kept") }
-  let r = await open(110, 30, "", over)
-  await r.shows("Where should this work land?")
-  await r.press(() => r.view.mockInput.pressEscape())
-  await r.close()
-  r = await open(110, 30, "", over)
-  await r.shows("Where should this work land?")
-  await r.press(() => r.view.mockInput.pressEnter())
-  await r.shows("Set the target branch to feat/login?")
-  await r.press(() => r.view.mockInput.pressEnter())
-  await r.close()
-  expect(picks).toEqual([])
-  expect(kept).toEqual(["kept", "kept"])
-})
-
-test("picking main shows the default-branch warning, and y sets it with the default-branch confirm", async () => {
-  const picks: [TargetValue | null, boolean][] = []
-  const r = await open(110, 30, "", { checklist: [], ask, onTarget: (t: TargetValue | null, c: boolean) => picks.push([t, c]) })
-  await r.shows("Where should this work land?")
-  await r.press(() => r.view.mockInput.pressArrow("down"))
-  await r.press(() => r.view.mockInput.pressEnter())
-  const text = await r.shows("Set the target branch to main?")
-  expect(text).toContain("⚠ main is your default branch. Landing will fast-forward main itself")
-  expect(text).toContain("(still only after a separate land confirm; nothing is pushed).")
-  await r.press(() => r.view.mockInput.pressKeys(["y"]))
-  await r.close()
-  expect(picks).toEqual([[{ kind: "branch", name: "main" }, true]])
-})
-
-test("a new branch is typed in its own row, validated, and recorded with its base", async () => {
-  const picks: [TargetValue | null, boolean][] = []
-  const r = await open(110, 30, "", { checklist: [], ask, onTarget: (t: TargetValue | null, c: boolean) => picks.push([t, c]) })
-  await r.shows("Where should this work land?")
-  for (let i = 0; i < 3; i++) await r.press(() => r.view.mockInput.pressArrow("down"))
-  await r.press(() => r.view.mockInput.pressEnter())
-  await r.press(() => r.view.mockInput.typeText("main"))
-  await r.press(() => r.view.mockInput.pressEnter())
-  expect(await r.shows("main already exists.")).toContain("main already exists.")
-  for (let i = 0; i < 4; i++) await r.press(() => r.view.mockInput.pressBackspace())
-  await r.press(() => r.view.mockInput.typeText("feat/swarm"))
-  await r.press(() => r.view.mockInput.pressEnter())
-  const text = await r.shows("Create feat/swarm from feat/login when you land?")
-  expect(text).toContain("Setting it writes nothing to git.")
-  await r.press(() => r.view.mockInput.pressKeys(["y"]))
-  await r.close()
-  expect(picks).toEqual([[{ kind: "new", name: "feat/swarm", from: "feat/login" }, false]])
-})
-
-test("an empty target shows the red strip and header, and a detached HEAD has no Yes", async () => {
+test("an empty target shows the red strip and header, and says goal when there are several repos", async () => {
   let r = await open(110, 30, "", { checklist: [{ slot: "target_branch", hard: true }] })
   let text = await r.shows("✗ no target · /target")
   await r.close()
   expect(text).toContain("✗ target branch not set · code work waits · /target")
-  const picks: unknown[] = []
-  r = await open(110, 30, "", { checklist: [], ask: { ...ask, detached: "3f2a91c" }, onTarget: (t: unknown) => picks.push(t) })
-  text = await r.shows("detached at 3f2a91c")
-  expect(text).not.toContain("[ Yes")
-  await r.press(() => r.view.mockInput.pressEscape())
+  // With several repos the same words say goal, so the user is not told to pick a branch.
+  r = await open(110, 30, "", { checklist: [{ slot: "target_branch", hard: true }], repos: 3 })
+  text = await r.shows("✗ no goal · /target")
   await r.close()
-  expect(picks).toEqual([null])
+  expect(text).toContain("✗ goal not set · team work waits · /target")
 })
 
 test("/status in the swarm layout shows the checklist rows first", async () => {

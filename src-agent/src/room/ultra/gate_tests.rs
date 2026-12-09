@@ -114,7 +114,7 @@ pub(super) fn three_edits(_phase: &str, t: &Task) -> Vec<(String, String)> {
 #[test]
 fn three_tasks_one_reject_one_conflict_all_integrated_and_landed_on_the_users_target() {
     let mut r = rig("e2e");
-    r.co.set_target(Target { kind: "new".into(), name: Some("feat/swarm".into()), from: Some("main".into()) }, false).expect("target");
+    r.co.set_target(Target { kind: "new".into(), name: Some("feat/swarm".into()), from: Some("main".into()), ..Default::default() }, false).expect("target");
     let main_before = git(&r.repo, &["rev-parse", "main"]);
     start(&mut r, three_tasks(), PASSING);
     drive(&mut r, &three_edits, "t2", &[("t1", "src/one/x_test.txt", "a test the tester added\n")]);
@@ -192,7 +192,7 @@ fn a_coding_daemon_git_transaction_completes_during_a_long_fake_test_run() {
     use crate::room::git::lock;
     let dir = repo("long-run");
     let root = temp("long-run-room");
-    let env = GitEnv { repo: dir.clone(), room8: "r00m1234".into(), worktrees_dir: root.join("worktrees") };
+    let env = GitEnv { repo: dir.clone(), room8: "r00m1234".into(), worktrees_dir: root.join("worktrees"), slug: String::new() };
     let head = git(&dir, &["rev-parse", "HEAD"]);
     std::fs::create_dir_all(&env.worktrees_dir).expect("mkdir");
     let test_wt = env.worktree_path(&env.test_worktree_name()).expect("path");
@@ -513,9 +513,9 @@ fn land_is_fast_forward_only_needs_a_clean_tree_and_main_needs_its_own_confirm()
 #[test]
 fn land_refuses_when_the_target_moved_and_keeps_the_integration_branch() {
     let mut r = rig("land-moved");
-    r.co.set_target(Target { kind: "branch".into(), name: Some("work".into()), from: None }, true).ok();
+    r.co.set_target(Target { kind: "branch".into(), name: Some("work".into()), from: None, ..Default::default() }, true).ok();
     git(&r.repo, &["branch", "work"]);
-    r.co.set_target(Target { kind: "branch".into(), name: Some("work".into()), from: None }, true).expect("target");
+    r.co.set_target(Target { kind: "branch".into(), name: Some("work".into()), from: None, ..Default::default() }, true).expect("target");
     start(&mut r, one_task(), PASSING);
     drive(&mut r, &|_, _| vec![("src/one/x.txt".into(), "x\n".into())], "", &[]);
     ok(&r.co.call(&Caller::Chief, "group_finish", &json!({ "report": "integrated and tested" })).value);

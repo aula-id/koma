@@ -211,7 +211,7 @@ export function coderWindow(count: number, slots: number, top: number): { start:
 
 // ---- the changes box ----
 
-export type ChangeRow = { coder: string; task: string; file: string; adds: number; dels: number; deleted: boolean }
+export type ChangeRow = { coder: string; task: string; file: string; adds: number; dels: number; deleted: boolean; /** The holder task's repo (short name). Only with several repos. */ repo?: string }
 
 const linesOf = (text: unknown) => (typeof text === "string" && text.length ? text.split("\n").length - (text.endsWith("\n") ? 1 : 0) : 0)
 
@@ -247,7 +247,14 @@ const SCAN = 400
 export function changeRows(lines: Line[], swarm?: SwarmStatus): ChangeRow[] {
   const out = new Map<string, ChangeRow>()
   const holder = new Map<string, string>()
-  for (const t of swarm?.tasks ?? []) if (t.owner && !SETTLED.includes(t.phase) && !holder.has(t.owner)) holder.set(t.owner, t.id)
+  const several = (swarm?.repos?.length ?? 0) > 1
+  const repoOf = new Map<string, string>()
+  for (const t of swarm?.tasks ?? []) {
+    if (t.owner && !SETTLED.includes(t.phase) && !holder.has(t.owner)) {
+      holder.set(t.owner, t.id)
+      if (several && t.repo) repoOf.set(t.owner, swarm!.repos!.find((r) => r.repo === t.repo)?.short || t.repo.split("/").filter(Boolean).pop() || t.repo)
+    }
+  }
   const from = Math.max(0, lines.length - SCAN)
   for (let i = lines.length - 1; i >= from; i--) {
     const line = lines[i]!
@@ -260,7 +267,7 @@ export function changeRows(lines: Line[], swarm?: SwarmStatus): ChangeRow[] {
       const key = `${line.author}\0${touch.path}`
       const row = out.get(key)
       if (row) { row.adds += touch.adds; row.dels += touch.dels; row.deleted ||= touch.deleted }
-      else out.set(key, { coder: shortName(line.author), task: holder.get(line.author) ?? "", file: touch.path, adds: touch.adds, dels: touch.dels, deleted: touch.deleted })
+      else out.set(key, { coder: shortName(line.author), task: holder.get(line.author) ?? "", file: touch.path, adds: touch.adds, dels: touch.dels, deleted: touch.deleted, ...(repoOf.has(line.author) ? { repo: repoOf.get(line.author) } : {}) })
     }
   }
   return [...out.values()].slice(0, CHANGE_ROWS)
@@ -275,10 +282,11 @@ export function tailPath(path: string, width: number): string {
   return width <= 1 ? "…" : `…${chars.slice(chars.length - (width - 1)).join("")}`
 }
 
-/** One changes row of `inner` characters. Casual: `coder login.tsx +14−2`. Ultracode: `alice t2 src/auth/refresh.ts +12 −1`. */
+/** One changes row of `inner` characters. Casual: `coder login.tsx +14−2`. Ultracode: `alice t2 src/auth/refresh.ts +12 −1`; with several repos `alice t2 player · src/auth/refresh.ts +12 −1`. */
 export function changeLine(row: ChangeRow, inner: number, swarm: boolean, nameW: number): Seg[] {
   const delta = row.deleted ? "deleted" : swarm ? `+${row.adds} −${row.dels}` : `+${row.adds}−${row.dels}`
-  const head = `${clip(row.coder, nameW).padEnd(nameW)} ${swarm ? `${row.task.padEnd(3)} ` : ""}`
+  const where = swarm && row.repo ? `${tailPath(row.repo, 10)} · ` : ""
+  const head = `${clip(row.coder, nameW).padEnd(nameW)} ${swarm ? `${row.task.padEnd(3)} ${where}` : ""}`
   const room = Math.max(1, inner - [...head].length - [...delta].length - 1)
   const file = swarm ? tailPath(row.file, room) : clip(base(row.file), room)
   const gap = Math.max(1, inner - [...head].length - [...file].length - [...delta].length)

@@ -17,7 +17,7 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
 use super::store::{self, phase, Task};
-use super::{env_of, latest_code, task_of_key, R};
+use super::{latest_code, task_env, task_of_key, R};
 use crate::room::git::journal;
 use crate::room::shelf::Shelf;
 use crate::room::types::AssignmentStatus;
@@ -305,6 +305,8 @@ pub fn drop_goal(conn: &Connection, reason: &str) -> R<Outcome> {
         closed.extend(drop_one(conn, t, &reason)?);
     }
     store::meta_del(conn, HOLD_GOAL)?;
+    // Nothing is live now: the goal is over, so the lock is released. Integrated work stays and /land still works.
+    super::goal::settle_dropped(conn)?;
     let ids: Vec<String> = live.iter().map(|t| t.id.clone()).collect();
     let kept = all.iter().filter(|t| t.phase == phase::INTEGRATED).count();
     let tell = format!(
@@ -486,7 +488,7 @@ pub fn task_diff(conn: &Connection, shelf: &Shelf, id: &str, round: Option<usize
     let diff = match noted.filter(|n| !n.starts_with("diff too large")) {
         Some(text) => text,
         // The note is only a convenience (and a huge diff is kept as a file list there): the commit is still in the repository.
-        None => env_of(conn).and_then(|env| crate::gitx::diff(&env.repo, &base, &head).ok()).unwrap_or_default(),
+        None => task_env(conn, &t).and_then(|env| crate::gitx::diff(&env.repo, &base, &head).ok()).unwrap_or_default(),
     };
     let (diff, truncated) = cut(&diff, DIFF_CAP);
     let int = |k: &str| result.get(k).and_then(serde_json::Value::as_i64).unwrap_or(0);
@@ -500,7 +502,7 @@ pub fn task_diff(conn: &Connection, shelf: &Shelf, id: &str, round: Option<usize
         rounds: rows.len(),
         phase: t.phase.clone(),
         owner,
-        branch: t.branch.clone().unwrap_or_else(|| env_of(conn).map(|e| e.task_branch(&t.id)).unwrap_or_default()),
+        branch: t.branch.clone().unwrap_or_else(|| task_env(conn, &t).map(|e| e.task_branch(&t.id)).unwrap_or_default()),
         base,
         head,
         adds: int("adds"),

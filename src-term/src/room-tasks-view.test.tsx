@@ -340,3 +340,32 @@ test("casual has no /tasks", async () => {
   expect(text).toContain("no command /tasks")
   expect(text).not.toContain("ultra · ultracode · tasks")
 })
+
+test("a confirm over /tasks keeps the page on screen with the confirm at the bottom, and the page ignores keys", async () => {
+  const calls: Call[] = []
+  const spec = { title: "Drop everything?", lines: [{ text: "This cannot be undone." }], yes: "Yes", no: "No" } as any
+  let show!: (on: boolean) => void
+  function Late() {
+    const [on, setOn] = useState(false)
+    show = setOn
+    return <Harness initial="/tasks" over={{ tasks: { data: none, io: recorder(calls) }, overlay: on ? { spec, onAnswer: () => {} } : null }} />
+  }
+  let view!: Awaited<ReturnType<typeof testRender>>
+  await act(async () => { view = await testRender(<Late />, { width: 120, height: 40 }) })
+  const settle = async () => { await act(async () => { await new Promise((r) => setTimeout(r, 60)); await view.renderOnce(); await new Promise((r) => setTimeout(r, 30)); await view.renderOnce() }) }
+  await settle()
+  await act(async () => { await view.mockInput.pressEnter() })
+  await settle()
+  await act(async () => { show(true) })
+  await settle()
+  const text = view.captureCharFrame()
+  const rows = text.split("\n")
+  expect(text).toContain("login form")
+  expect(text).toContain("Pause everything")
+  expect(rows.findIndex((row) => row.includes("Drop everything?"))).toBeGreaterThan(rows.findIndex((row) => row.includes("login form")))
+  // Esc belongs to the confirm: the page behind does not go back (no clear).
+  await act(async () => { await view.mockInput.pressEscape() })
+  await settle()
+  await act(async () => { await view.dispose() })
+  expect(calls).toEqual([])
+})

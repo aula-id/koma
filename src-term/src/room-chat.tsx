@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react"
-import { useKeyboard, useTerminalDimensions } from "@opentui/react"
+import { useTerminalDimensions } from "@opentui/react"
+import { useKeyboard } from "./room-inert.ts"
 import type { Theme } from "./theme.ts"
 import type { ChecklistSlot, LaneInfo, LineupMember, SpendInfo } from "./room-link.ts"
-import { checklistRows, NO_TARGET_ROW } from "./room-checklist.ts"
+import { checklistRows, NO_GOAL_CHAT, NO_REPO_CHAT, NO_TARGET_ROW } from "./room-checklist.ts"
 import { clip } from "./room-status.ts"
 import { agentRows, agentsTitle, casualWidths, limitLine, tooSmall, type ChangeRow } from "./room-agents.ts"
 import { AgentsBox, ChangesBox, SmallNote } from "./room-agents.tsx"
@@ -52,20 +53,20 @@ export function ChatBody({ transcript, table, lineup, spend, changes, tick, stri
 }
 
 /** The checklist rows, in the card and at the top of `/status`. */
-export function ChecklistRows({ slots, theme }: { slots: ChecklistSlot[]; theme: Theme }) {
-  const rows = checklistRows(slots)
+export function ChecklistRows({ slots, theme, repos = 0, noRepo = false }: { slots: ChecklistSlot[]; theme: Theme; repos?: number; noRepo?: boolean }) {
+  const rows = checklistRows(slots, repos, noRepo)
   return (
     <box flexDirection="column" flexShrink={0}>
       <text fg={theme.dim} wrapMode="none">Before code work</text>
       {rows.length === 0 ? <text fg={theme.dim} wrapMode="none">Nothing to set.</text> : rows.map((row, i) => (
-        <text key={i} fg={row === NO_TARGET_ROW ? theme.error : row.startsWith("✓") ? theme.success : theme.fg} wrapMode="none">{row}</text>
+        <text key={i} fg={row === NO_TARGET_ROW || row === NO_GOAL_CHAT || row === NO_REPO_CHAT ? theme.error : row.startsWith("✓") ? theme.success : theme.fg} wrapMode="none">{row}</text>
       ))}
     </box>
   )
 }
 
 /** `/checklist`: the rows, full screen. `t` asks for the target card, Esc or q goes back. */
-export function ChecklistCard({ slots, preset, theme, onTarget, onBack }: { slots: ChecklistSlot[]; preset: string; theme: Theme; onTarget: () => void; onBack: () => void }) {
+export function ChecklistCard({ slots, preset, theme, repos = 0, noRepo = false, onTarget, onBack }: { slots: ChecklistSlot[]; preset: string; theme: Theme; repos?: number; noRepo?: boolean; onTarget: () => void; onBack: () => void }) {
   useKeyboard((key) => {
     if (key.eventType === "release") return
     if (key.name === "escape" || key.name === "q") onBack()
@@ -74,7 +75,7 @@ export function ChecklistCard({ slots, preset, theme, onTarget, onBack }: { slot
   return (
     <box flexDirection="column" flexGrow={1} backgroundColor={theme.bg} paddingTop={1}>
       <box flexDirection="column" border borderStyle="rounded" borderColor={theme.dim} title={` ultra · ${preset} · checklist `} titleColor={theme.accent} paddingLeft={1} paddingRight={1} flexShrink={0}>
-        <ChecklistRows slots={slots} theme={theme} />
+        <ChecklistRows slots={slots} theme={theme} repos={repos} noRepo={noRepo} />
         <text> </text>
         <text fg={theme.dim} wrapMode="none">t set target branch · Esc back</text>
       </box>

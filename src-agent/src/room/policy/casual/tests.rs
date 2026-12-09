@@ -96,7 +96,7 @@ fn is_err(v: &Value) -> bool {
 }
 
 fn branch(name: &str) -> Target {
-    Target { kind: "branch".into(), name: Some(name.into()), from: None }
+    Target { kind: "branch".into(), name: Some(name.into()), from: None, ..Default::default() }
 }
 
 fn rows(co: &Coordinator) -> i64 {
@@ -154,14 +154,16 @@ fn the_chief_gets_the_casual_delegate_enum_and_no_target_tool() {
 }
 
 #[test]
-fn ask_target_branch_in_another_roles_tools_is_refused_at_load() {
-    let mut tree = source::embedded_tree("casual");
+fn the_goal_tools_in_another_roles_tools_are_refused_at_load() {
     let chief_tools = source::embedded_tree("ultracode")["roles/chief/tools.toml"].clone();
-    let ask = chief_tools[chief_tools.find("[[tool]]\nname = \"ask_target_branch\"").expect("ask")..].split("[[tool]]").nth(1).expect("block").to_string();
-    let coder = format!("{}\n[[tool]]{}", tree["roles/coder/tools.toml"], ask);
-    tree.insert("roles/coder/tools.toml".into(), coder);
-    let err = load::build_base("casual", &tree).expect_err("refused");
-    assert!(err.contains("chief-only"), "{err}");
+    for tool in ["propose_goal", "clear_goal", "propose_git_init"] {
+        let mut tree = source::embedded_tree("casual");
+        let block = chief_tools[chief_tools.find(&format!("[[tool]]\nname = \"{tool}\"")).expect("tool")..].split("[[tool]]").nth(1).expect("block").to_string();
+        let coder = format!("{}\n[[tool]]{}", tree["roles/coder/tools.toml"], block);
+        tree.insert("roles/coder/tools.toml".into(), coder);
+        let err = load::build_base("casual", &tree).expect_err("refused");
+        assert!(err.contains("chief-only") && err.contains(tool), "{tool}: {err}");
+    }
 }
 
 #[test]
@@ -210,7 +212,7 @@ fn casual_has_no_target_to_set_or_clear() {
 fn no_model_tool_can_fill_the_slot() {
     let co = coordinator(casual_with(1, false), None);
     // Neither a coordinator tool nor a forged one writes a hard slot.
-    for tool in ["set_target", "group_set_target", "ask_target_branch", "put_checklist"] {
+    for tool in ["set_target", "group_set_target", "ask_target_branch", "propose_goal", "clear_goal", "propose_git_init", "put_checklist"] {
         let out = co.call(&Caller::Chief, tool, &json!({ "name": "main", "reason": "x" }));
         assert!(is_err(&out.value), "{tool}");
     }
@@ -769,7 +771,7 @@ fn the_target_frames_round_trip_on_the_wire() {
     assert_eq!(serde_json::from_str::<RoomClient>(&text).expect("back"), set);
     // confirm_default_branch is optional on the wire.
     let bare: RoomClient = serde_json::from_str(r#"{"set_target":{"target":{"kind":"workspace"}}}"#).expect("bare");
-    assert_eq!(bare, RoomClient::SetTarget { target: Target { kind: "workspace".into(), name: None, from: None }, confirm_default_branch: false });
+    assert_eq!(bare, RoomClient::SetTarget { target: Target { kind: "workspace".into(), name: None, from: None, ..Default::default() }, confirm_default_branch: false });
     for frame in [RoomClient::ClearTarget, RoomClient::GetChecklist, RoomClient::AskTarget] {
         let text = serde_json::to_string(&frame).expect("json");
         assert_eq!(serde_json::from_str::<RoomClient>(&text).expect("back"), frame);

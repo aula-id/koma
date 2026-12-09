@@ -186,7 +186,7 @@ async fn a_wipe_needs_a_fresh_token_then_stops_the_room_removes_the_git_work_and
     let conn = rusqlite::Connection::open(&db).unwrap();
     crate::room::ultra::store::migrate(&conn).unwrap();
     let repo_dir = repo("wipe-wire");
-    let env = GitEnv { repo: repo_dir.clone(), room8: "room-1".chars().take(8).collect(), worktrees_dir: tmp.path().join("wt") };
+    let env = GitEnv { repo: repo_dir.clone(), room8: "room-1".chars().take(8).collect(), worktrees_dir: tmp.path().join("wt"), slug: String::new() };
     crate::room::ultra::write_env(&conn, &env).unwrap();
     drop(conn);
     let op = |kind: GitKind, args: serde_json::Value, id: &str| GitOp { op_id: id.into(), kind, args };
@@ -599,4 +599,66 @@ fn a_status_frame_carries_busy_lanes_and_at_most_48_rows_with_the_idle_rest_coun
     // Few lanes: all of them, nothing counted.
     let (kept, more) = crate::room::wire::window_lanes((0..5).map(|n| lane(n, "idle")).collect(), None);
     assert_eq!((kept.len(), more), (5, 0));
+}
+
+#[test]
+fn the_goal_frames_round_trip_with_their_wire_shape() {
+    use crate::room::ultra::goal::{GoalPreview, GoalRepoRow};
+    for frame in [
+        RoomClient::GoalDraft { branch: "feat/x".into(), scope: vec!["a".into(), "rpx/b".into()] },
+        RoomClient::SetGoal { token: "g1".into(), confirm_default_branch: true },
+        RoomClient::GoalDecline { token: "g1".into() },
+        RoomClient::GitInit { token: "g2".into(), yes: false },
+    ] {
+        let back: RoomClient = serde_json::from_value(serde_json::to_value(&frame).unwrap()).unwrap();
+        assert_eq!(back, frame);
+    }
+    // `confirm_default_branch` may be left out.
+    let bare: RoomClient = serde_json::from_value(serde_json::json!({"set_goal": {"token": "g1"}})).unwrap();
+    assert_eq!(bare, RoomClient::SetGoal { token: "g1".into(), confirm_default_branch: false });
+    assert_eq!(serde_json::to_value(RoomClient::GoalDecline { token: "t".into() }).unwrap(), serde_json::json!({"goal_decline": {"token": "t"}}));
+
+    let preview = GoalPreview {
+        token: "g1".into(),
+        branch: "feat/x".into(),
+        reason: "r".into(),
+        by_chief: true,
+        rows: vec![GoalRepoRow { repo: "a".into(), short: "a".into(), from: "main".into(), base12: "abc".into(), ok: true, ..Default::default() }],
+        available: vec![("a".into(), "a".into())],
+        ..Default::default()
+    };
+    let proposal = RoomServer::from_event(RoomEvent::GoalProposal(Box::new(preview.clone())));
+    assert_eq!(proposal, RoomServer::GoalProposal(preview));
+    let json = serde_json::to_value(&proposal).unwrap();
+    assert_eq!(json["goal_proposal"]["rows"][0]["short"], "a");
+    assert_eq!(json["goal_proposal"]["needs_default_confirm"], false);
+    let back: RoomServer = serde_json::from_value(json).unwrap();
+    assert_eq!(back, proposal);
+    let closed = RoomServer::from_event(RoomEvent::GoalProposalClosed { token: "g1".into(), outcome: "set".into() });
+    assert_eq!(serde_json::to_value(&closed).unwrap(), serde_json::json!({"goal_closed": {"token": "g1", "outcome": "set"}}));
+    let init = RoomServer::from_event(RoomEvent::GitInitProposal { token: "g2".into(), dir: "app".into(), path: "/w/app".into(), reason: "r".into() });
+    let back: RoomServer = serde_json::from_value(serde_json::to_value(&init).unwrap()).unwrap();
+    assert_eq!(back, init);
+}
+
+#[tokio::test]
+async fn the_goal_frames_reach_the_actor_as_user_messages() {
+    let tmp = Tmp::new("wire-goal");
+    let mut bench = ultra_bench(&tmp);
+    let (_r, mut w, _reader, _) = bench.attach().await;
+    write(&mut w, &RoomClient::GoalDraft { branch: "feat/x".into(), scope: vec!["a".into()] }).await;
+    write(&mut w, &RoomClient::SetGoal { token: "g1".into(), confirm_default_branch: true }).await;
+    write(&mut w, &RoomClient::GoalDecline { token: "g1".into() }).await;
+    write(&mut w, &RoomClient::GitInit { token: "g2".into(), yes: true }).await;
+    let told = actor_msgs(&mut bench, 300).await;
+    assert_eq!(
+        told,
+        vec![
+            ActorMsg::GoalDraft { branch: "feat/x".into(), scope: vec!["a".into()] },
+            ActorMsg::SetGoal { token: "g1".into(), confirm_default_branch: true },
+            ActorMsg::GoalDecline { token: "g1".into() },
+            ActorMsg::GitInit { token: "g2".into(), yes: true },
+        ]
+    );
+    bench.stop();
 }

@@ -246,7 +246,7 @@ impl RoomActor {
                 ids.insert(crate::room::ultra::task_of_key(&q.assignment.dispatch_key).map_or_else(|| q.assignment.avatar.clone(), |(_, t)| t.to_string()));
             }
         }
-        if self.coordinator.git_env().is_some() {
+        if self.coordinator.room_git().is_some() {
             let coders: Vec<String> = self
                 .coordinator
                 .policy()

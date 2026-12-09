@@ -21,7 +21,7 @@ use rusqlite::Connection;
 use serde_json::json;
 
 use super::store::{self, phase, Task};
-use super::{code_key, cfg, env_of, latest_code, review_key, reviews_of, R};
+use super::{code_key, cfg, env_for, latest_code, review_key, reviews_of, room_of, task_env, R};
 use crate::room::git::{journal, GitKind, GitOp};
 use crate::room::policy::{checklist, target, SlotDecl};
 use crate::room::registry::Registry;
@@ -84,7 +84,7 @@ pub fn code_prompt(t: &Task, branch: &str) -> String {
         id = t.id,
         title = t.title,
         spec = t.spec,
-        owned = if t.owned_paths.is_empty() { "(any)".to_string() } else { t.owned_paths.join(", ") },
+        owned = if t.owned_paths.is_empty() { "(any)".to_string() } else { t.local_paths().join(", ") },
     )
 }
 
@@ -94,7 +94,9 @@ pub fn step(c: &StepCtx<'_>) -> R<Vec<Effect>> {
     if checklist::refusal(c.conn, &SLOTS).is_some() {
         return Ok(Vec::new());
     }
-    let Some(_env) = env_of(c.conn) else { return Ok(Vec::new()) };
+    if room_of(c.conn).is_none() {
+        return Ok(Vec::new());
+    }
     let cfg = cfg(c.registry);
     let tasks = store::tasks_of(c.conn, &c.work.id)?;
     let holds = super::user::Holds::load(c.conn)?;
@@ -126,10 +128,12 @@ fn cleanup(c: &StepCtx<'_>) -> R<Vec<Effect>> {
     if rows.is_empty() {
         return Ok(Vec::new());
     }
-    let env = env_of(c.conn).ok_or("no repository")?;
     let mut fx = Vec::new();
     for (key, author) in rows {
         let task = key.trim_start_matches(super::user::CLEANUP).to_string();
+        // The repo the task lives in; a task row that is gone leaves the single repo `.`.
+        let repo = store::task(c.conn, &task)?.map_or_else(|| crate::room::git::DOT.to_string(), |t| t.repo);
+        let env = env_for(c.conn, &repo).ok_or("no repository")?;
         if super::user::open_ops(c.conn, &task) > 0 || (!author.is_empty() && !(c.lane_idle)(&author)) {
             continue;
         }
@@ -142,7 +146,7 @@ fn cleanup(c: &StepCtx<'_>) -> R<Vec<Effect>> {
         if failed >= CLEANUP_TRIES {
             continue;
         }
-        let to = super::gate::int_head(c.conn).or_else(|| store::meta_get(c.conn, super::META_BASE_COMMIT)).unwrap_or_default();
+        let to = super::gate::int_head(c.conn, &repo).or_else(|| store::repo_get(c.conn, &repo, store::RepoCol::BaseCommit)).unwrap_or_default();
         let op = GitOp {
             op_id: format!("{prefix}{}", tried.len() + 1),
             kind: GitKind::ReleaseLane,
@@ -152,7 +156,8 @@ fn cleanup(c: &StepCtx<'_>) -> R<Vec<Effect>> {
                 "branch": env.task_branch(&task),
                 "to": to,
             }),
-        };
+        }
+        .in_repo(&repo);
         if author.is_empty() {
             // Nothing was ever checked out for it: only the branch can be left.
             store::meta_del(c.conn, &key)?;
@@ -181,7 +186,7 @@ fn code_complete(c: &StepCtx<'_>, t: &Task) -> R<Vec<Effect>> {
     if journal::exists(c.conn, &op_id) {
         return Ok(Vec::new());
     }
-    let env = env_of(c.conn).ok_or("no repository")?;
+    let env = task_env(c.conn, t).ok_or("no repository")?;
     let op = GitOp {
         op_id,
         kind: GitKind::CommitLane,
@@ -191,9 +196,10 @@ fn code_complete(c: &StepCtx<'_>, t: &Task) -> R<Vec<Effect>> {
             "worktree": env.lane_worktree_name(&c.registry.alias_of(&owner)),
             "title": t.title,
             "base": t.base_commit,
-            "owned_paths": t.owned_paths,
+            "owned_paths": t.local_paths(),
         }),
-    };
+    }
+    .in_repo(&t.repo);
     journal::insert_intent(c.conn, &op)?;
     Ok(vec![Effect::Git(op)])
 }
@@ -243,7 +249,7 @@ fn review(c: &StepCtx<'_>, t: &Task, cfg: &super::Cfg, used: &mut HashSet<String
     used.insert(reviewer.clone());
     let head12 = t.head12();
     let rkey = super::review_record_key(&t.id, &head12);
-    let owned = if t.owned_paths.is_empty() { "(any)".to_string() } else { t.owned_paths.join(", ") };
+    let owned = if t.owned_paths.is_empty() { "(any)".to_string() } else { t.local_paths().join(", ") };
     let round_text = round.to_string();
     let prompt = c
         .registry
@@ -319,12 +325,7 @@ pub(super) fn rework(c: &StepCtx<'_>, t: &Task, cfg: &super::Cfg, must_fix: Vec<
 
 /// Queued tasks whose dependencies are integrated go to idle coders.
 fn fan_out(c: &StepCtx<'_>, cfg: &super::Cfg, used: &mut HashSet<String>, holds: &super::user::Holds) -> R<Vec<Effect>> {
-    let env = env_of(c.conn).ok_or("no repository")?;
-    // The integration branch must exist before a lane is cut from it.
-    let integration_ready = journal::with_prefix(c.conn, "integration:")?.iter().any(|r| r.state == journal::DONE);
-    if !integration_ready {
-        return Ok(Vec::new());
-    }
+    let Some(room) = room_of(c.conn) else { return Ok(Vec::new()) };
     let tasks = store::tasks_of(c.conn, &c.work.id)?;
     let active = |t: &Task| t.owner.is_some() && matches!(t.phase.as_str(), phase::QUEUED | phase::CODING | phase::REWORK);
     let coding = tasks.iter().filter(|t| active(t)).count();
@@ -332,7 +333,8 @@ fn fan_out(c: &StepCtx<'_>, cfg: &super::Cfg, used: &mut HashSet<String>, holds:
     if free == 0 {
         return Ok(Vec::new());
     }
-    let running_paths: Vec<&String> = tasks.iter().filter(|t| t.holds() || active(t)).flat_map(|t| t.owned_paths.iter()).collect();
+    // Paths are relative to their repo, so two paths clash only in the same repo.
+    let running_paths: Vec<(&String, &String)> = tasks.iter().filter(|t| t.holds() || active(t)).flat_map(|t| t.owned_paths.iter().map(move |p| (&t.repo, p))).collect();
     let integrated = |id: &str| tasks.iter().any(|t| t.id == id && t.phase == phase::INTEGRATED);
     // A task still being freed (dropped or retried) is not cut again until its old branch is gone.
     let cleaning: Vec<(String, String)> = store::meta_with_prefix(c.conn, super::user::CLEANUP)?
@@ -341,11 +343,11 @@ fn fan_out(c: &StepCtx<'_>, cfg: &super::Cfg, used: &mut HashSet<String>, holds:
         .collect();
     let mut ready: Vec<&Task> = tasks
         .iter()
-        .filter(|t| t.phase == phase::QUEUED && t.owner.is_none() && !holds.has(&t.id) && !cleaning.iter().any(|(id, _)| *id == t.id) && t.depends_on.iter().all(|d| integrated(d)))
+        .filter(|t| t.phase == phase::QUEUED && t.owner.is_none() && !holds.has(&t.id) && super::gate::int_head(c.conn, &t.repo).is_some() && !cleaning.iter().any(|(id, _)| *id == t.id) && t.depends_on.iter().all(|d| integrated(d)))
         .collect();
     // Prefer tasks that do not overlap running ones; plan order otherwise.
     ready.sort_by_key(|t| {
-        let clash = t.owned_paths.iter().any(|p| running_paths.iter().any(|r| crate::room::policy::paths::overlaps(p, r)));
+        let clash = t.owned_paths.iter().any(|p| running_paths.iter().any(|(repo, r)| **repo == t.repo && crate::room::policy::paths::overlaps(p, r)));
         (clash, t.seq)
     });
     // A lane whose task just landed is still being freed (reset, detached, its branch deleted): not yet idle.
@@ -374,12 +376,15 @@ fn fan_out(c: &StepCtx<'_>, cfg: &super::Cfg, used: &mut HashSet<String>, holds:
             _ => free_coder(None),
         };
         let Some(coder) = coder else { break };
+        // The integration branch of the task's repo exists (the filter above), so its env exists too.
+        let Some(env) = room.env(&t.repo) else { continue };
         let attempt = journal::with_prefix(c.conn, &format!("prepare:{}:", t.id))?.len() + 1;
         let op = GitOp {
             op_id: format!("prepare:{}:{attempt}", t.id),
             kind: GitKind::PrepareLane,
             args: json!({ "task": t.id, "avatar": coder, "worktree": env.lane_worktree_name(&c.registry.alias_of(coder)) }),
-        };
+        }
+        .in_repo(&t.repo);
         store::assign(c.conn, &t.id, coder, &env.task_branch(&t.id))?;
         store::meta_del(c.conn, &format!("{}{}", super::user::AVOID, t.id))?;
         journal::insert_intent(c.conn, &op)?;

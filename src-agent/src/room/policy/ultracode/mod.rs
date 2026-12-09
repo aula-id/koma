@@ -294,6 +294,10 @@ impl PresetPolicy for UltracodePolicy {
         ultra::recover::recover(conn, shelf, registry)
     }
 
+    fn chief_addon(&self, conn: &Connection, registry: &Registry) -> Option<String> {
+        ultra::goal::chief_addon(conn, registry)
+    }
+
     fn lane_root(&self, conn: &Connection, registry: &Registry, avatar: &str) -> LaneRoot {
         ultra::lane_root(conn, registry, avatar)
     }

@@ -35,10 +35,76 @@ CREATE TABLE IF NOT EXISTS ultra_merge_queue(
   task_id TEXT UNIQUE, candidate TEXT, tested_on TEXT, state TEXT, attempts INTEGER DEFAULT 0, updated INTEGER);
 CREATE TABLE IF NOT EXISTS ultra_git_ops(
   op_id TEXT PRIMARY KEY, kind TEXT, args TEXT, state TEXT, result TEXT, created INTEGER, updated INTEGER);
-CREATE TABLE IF NOT EXISTS ultra_meta(key TEXT PRIMARY KEY, value TEXT);";
+CREATE TABLE IF NOT EXISTS ultra_meta(key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS ultra_repos(
+  repo TEXT PRIMARY KEY,
+  path TEXT NOT NULL,
+  base_branch TEXT, base_commit TEXT,
+  integration_branch TEXT,
+  int_head TEXT,
+  test_command TEXT,
+  landed TEXT,
+  missing INTEGER DEFAULT 0);";
 
+/// Add `col` to `table` unless it is there: SQLite has no `ADD COLUMN IF NOT EXISTS`.
+fn add_column_if_missing(conn: &Connection, table: &str, col: &str, decl: &str) -> R<()> {
+    let have = conn
+        .prepare(&format!("PRAGMA table_info({table})"))
+        .and_then(|mut s| s.query_map([], |r| r.get::<_, String>(1)).map(|rows| rows.filter_map(Result::ok).collect::<Vec<_>>()))
+        .map_err(err)?;
+    if !have.iter().any(|c| c == col) {
+        conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {col} {decl}")).map_err(err)?;
+    }
+    Ok(())
+}
+
+/// The keys a single-repo room kept in `ultra_meta` before the per-repo table: `(meta key, column)`.
+const LEGACY_REPO_KEYS: [(&str, &str); 6] = [
+    ("base_branch", "base_branch"),
+    ("base_commit", "base_commit"),
+    ("integration_branch", "integration_branch"),
+    ("int_head", "int_head"),
+    ("test_command", "test_command"),
+    ("landed", "landed"),
+];
+
+/// Create the tables and bring an older room up to date. Idempotent; one savepoint, so a half-applied
+/// migration is never left behind (a savepoint nests inside the caller's transaction).
 pub fn migrate(conn: &Connection) -> R<()> {
-    conn.execute_batch(DDL).map_err(err)
+    conn.execute_batch("SAVEPOINT ultra_migrate").map_err(err)?;
+    match migrate_inner(conn) {
+        Ok(()) => conn.execute_batch("RELEASE ultra_migrate").map_err(err),
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK TO ultra_migrate; RELEASE ultra_migrate");
+            Err(e)
+        }
+    }
+}
+
+fn migrate_inner(conn: &Connection) -> R<()> {
+    conn.execute_batch(DDL).map_err(err)?;
+    for table in ["ultra_tasks", "ultra_merge_queue", "ultra_git_ops"] {
+        add_column_if_missing(conn, table, "repo", "TEXT NOT NULL DEFAULT '.'")?;
+    }
+    // A single-repo room recorded its repo and its base, integration head, test command and landed sha in
+    // `ultra_meta`. It becomes a scope of one: the repo `.`.
+    let none_yet = conn.query_row("SELECT COUNT(*) FROM ultra_repos", [], |r| r.get::<_, i64>(0)).map_err(err)? == 0;
+    if let (true, Some(path)) = (none_yet, meta_get(conn, "repo")) {
+        conn.execute("INSERT INTO ultra_repos(repo, path, missing) VALUES ('.', ?1, 0)", [&path]).map_err(err)?;
+        for (key, col) in LEGACY_REPO_KEYS {
+            if let Some(value) = meta_get(conn, key) {
+                conn.execute(&format!("UPDATE ultra_repos SET {col} = ?1 WHERE repo = '.'"), [value]).map_err(err)?;
+            }
+            meta_del(conn, key)?;
+        }
+        if meta_get(conn, "root").is_none() {
+            meta_set(conn, "root", &path)?;
+        }
+        if meta_get(conn, "goal_seq").is_none() {
+            meta_set(conn, "goal_seq", "1")?;
+        }
+    }
+    Ok(())
 }
 
 /// Task phases.
@@ -73,6 +139,8 @@ pub struct Task {
     pub spec: String,
     pub owned_paths: Vec<String>,
     pub depends_on: Vec<String>,
+    /// The repo the task lives in (`.` in a room opened inside a repo).
+    pub repo: String,
     pub owner: Option<String>,
     pub branch: Option<String>,
     pub base_commit: Option<String>,
@@ -94,13 +162,20 @@ impl Task {
         self.owner.is_some() && phase::holds_worktree(&self.phase)
     }
 
+    /// The owned paths as the task's repo sees them. `put_plan` stores them relative to the repo already, so
+    /// this is the list as it is: stripping the repo name again would cut a real folder of that name
+    /// (repo `app`, path `app/x`).
+    pub fn local_paths(&self) -> Vec<String> {
+        self.owned_paths.clone()
+    }
+
     /// The short head the review and diff keys carry.
     pub fn head12(&self) -> String {
         self.head_commit.as_deref().unwrap_or("").chars().take(12).collect()
     }
 }
 
-const COLS: &str = "id, work_id, seq, title, spec, owned_paths, depends_on, owner, branch, base_commit, head_commit, phase, review_round, conflict_round, adds, dels, files, drop_reason, updated";
+const COLS: &str = "id, work_id, seq, title, spec, owned_paths, depends_on, owner, branch, base_commit, head_commit, phase, review_round, conflict_round, adds, dels, files, drop_reason, updated, repo";
 
 fn list(text: Option<String>) -> Vec<String> {
     text.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
@@ -127,6 +202,7 @@ fn task_from(r: &Row<'_>) -> rusqlite::Result<Task> {
         files: r.get::<_, Option<i64>>(16)?.unwrap_or(0),
         drop_reason: r.get(17)?,
         updated: r.get::<_, Option<i64>>(18)?.unwrap_or(0),
+        repo: r.get::<_, Option<String>>(19)?.unwrap_or_else(|| ".".to_string()),
     })
 }
 
@@ -153,14 +229,15 @@ pub struct NewTask<'a> {
     pub spec: &'a str,
     pub owned_paths: &'a [String],
     pub depends_on: &'a [String],
+    pub repo: &'a str,
 }
 
 pub fn insert_task(conn: &Connection, t: &NewTask<'_>) -> R<()> {
     let owned = serde_json::to_string(t.owned_paths).map_err(|e| e.to_string())?;
     let deps = serde_json::to_string(t.depends_on).map_err(|e| e.to_string())?;
     conn.execute(
-        "INSERT INTO ultra_tasks(id, work_id, seq, title, spec, owned_paths, depends_on, phase, updated) VALUES (?1,?2,?3,?4,?5,?6,?7,'queued',?8)",
-        params![t.id, t.work_id, t.seq, t.title, t.spec, owned, deps, now_ms()],
+        "INSERT INTO ultra_tasks(id, work_id, seq, title, spec, owned_paths, depends_on, phase, updated, repo) VALUES (?1,?2,?3,?4,?5,?6,?7,'queued',?8,?9)",
+        params![t.id, t.work_id, t.seq, t.title, t.spec, owned, deps, now_ms(), t.repo],
     )
     .map_err(|e| format!("task '{}' could not be stored (is the id already used?): {e}", t.id))?;
     Ok(())
@@ -324,14 +401,17 @@ pub struct QueueRow {
     pub candidate: String,
     /// The integration head the candidate was tested on.
     pub tested_on: String,
+    pub repo: String,
 }
 
 /// Join the queue at the back. A task already queued is replaced and goes to the back.
 pub fn queue_push(conn: &Connection, task: &str, candidate: &str, tested_on: &str) -> R<()> {
+    // The row lives in the repo of its task.
+    let repo = self::task(conn, task)?.map_or_else(|| ".".to_string(), |t| t.repo);
     conn.execute("DELETE FROM ultra_merge_queue WHERE task_id = ?1", [task]).map_err(err)?;
     conn.execute(
-        "INSERT INTO ultra_merge_queue(task_id, candidate, tested_on, state, attempts, updated) VALUES (?1, ?2, ?3, 'ready', 0, ?4)",
-        params![task, candidate, tested_on, now_ms()],
+        "INSERT INTO ultra_merge_queue(task_id, candidate, tested_on, state, attempts, updated, repo) VALUES (?1, ?2, ?3, 'ready', 0, ?4, ?5)",
+        params![task, candidate, tested_on, now_ms(), repo],
     )
     .map_err(err)?;
     Ok(())
@@ -342,15 +422,115 @@ pub fn queue_remove(conn: &Connection, task: &str) -> R<()> {
     Ok(())
 }
 
-/// The queue, first in line first.
+/// The queue of every repo, first in line first.
 pub fn queue(conn: &Connection) -> R<Vec<QueueRow>> {
     let mut stmt = conn
-        .prepare("SELECT seq, task_id, COALESCE(candidate, ''), COALESCE(tested_on, '') FROM ultra_merge_queue ORDER BY seq")
+        .prepare("SELECT seq, task_id, COALESCE(candidate, ''), COALESCE(tested_on, ''), repo FROM ultra_merge_queue ORDER BY seq")
         .map_err(err)?;
-    let rows = stmt.query_map([], |r| Ok(QueueRow { seq: r.get(0)?, task_id: r.get(1)?, candidate: r.get(2)?, tested_on: r.get(3)? })).map_err(err)?;
+    let rows = stmt
+        .query_map([], |r| Ok(QueueRow { seq: r.get(0)?, task_id: r.get(1)?, candidate: r.get(2)?, tested_on: r.get(3)?, repo: r.get(4)? }))
+        .map_err(err)?;
     rows.collect::<Result<Vec<_>, _>>().map_err(err)
+}
+
+/// One repo's queue, first in line first.
+pub fn queue_of(conn: &Connection, repo: &str) -> R<Vec<QueueRow>> {
+    Ok(queue(conn)?.into_iter().filter(|q| q.repo == repo).collect())
 }
 
 pub fn queue_row(conn: &Connection, task: &str) -> R<Option<QueueRow>> {
     Ok(queue(conn)?.into_iter().find(|q| q.task_id == task))
+}
+
+// ---- the repos of the room ----
+
+/// One row of `ultra_repos`: a repo of the room and what the engine keeps about it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RepoRow {
+    pub repo: String,
+    pub path: String,
+    pub base_branch: Option<String>,
+    pub base_commit: Option<String>,
+    pub integration_branch: Option<String>,
+    /// The integration branch's head, kept in step with every fast-forward, so the stepper never reads git.
+    pub int_head: Option<String>,
+    pub test_command: Option<String>,
+    /// Set once the work was landed on the target: its sha.
+    pub landed: Option<String>,
+    pub missing: bool,
+}
+
+/// The per-repo values `repo_set` writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RepoCol {
+    BaseBranch,
+    BaseCommit,
+    Integration,
+    IntHead,
+    TestCommand,
+    Landed,
+}
+
+impl RepoCol {
+    fn column(self) -> &'static str {
+        match self {
+            RepoCol::BaseBranch => "base_branch",
+            RepoCol::BaseCommit => "base_commit",
+            RepoCol::Integration => "integration_branch",
+            RepoCol::IntHead => "int_head",
+            RepoCol::TestCommand => "test_command",
+            RepoCol::Landed => "landed",
+        }
+    }
+}
+
+const REPO_COLS: &str = "repo, path, base_branch, base_commit, integration_branch, int_head, test_command, landed, missing";
+
+fn repo_from(r: &Row<'_>) -> rusqlite::Result<RepoRow> {
+    Ok(RepoRow {
+        repo: r.get(0)?,
+        path: r.get(1)?,
+        base_branch: r.get(2)?,
+        base_commit: r.get(3)?,
+        integration_branch: r.get(4)?,
+        int_head: r.get(5)?,
+        test_command: r.get(6)?,
+        landed: r.get(7)?,
+        missing: r.get::<_, Option<i64>>(8)?.unwrap_or(0) != 0,
+    })
+}
+
+pub fn repo_row(conn: &Connection, id: &str) -> R<Option<RepoRow>> {
+    conn.query_row(&format!("SELECT {REPO_COLS} FROM ultra_repos WHERE repo = ?1"), [id], repo_from).optional().map_err(err)
+}
+
+/// Every repo of the room, in id order.
+pub fn repo_rows(conn: &Connection) -> R<Vec<RepoRow>> {
+    let mut stmt = conn.prepare(&format!("SELECT {REPO_COLS} FROM ultra_repos ORDER BY repo")).map_err(err)?;
+    let rows = stmt.query_map([], repo_from).map_err(err)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(err)
+}
+
+/// Record repo `id` at `path`. A repo already recorded keeps its path (the wipe needs the first one) and
+/// has its `missing` flag set to `missing`.
+pub fn upsert_repo(conn: &Connection, id: &str, path: &str, missing: bool) -> R<()> {
+    conn.execute(
+        "INSERT INTO ultra_repos(repo, path, missing) VALUES (?1, ?2, ?3) ON CONFLICT(repo) DO UPDATE SET missing = excluded.missing",
+        params![id, path, missing as i64],
+    )
+    .map_err(err)?;
+    Ok(())
+}
+
+/// Set one per-repo value. An empty value clears it.
+pub fn repo_set(conn: &Connection, id: &str, col: RepoCol, value: &str) -> R<()> {
+    let value = Some(value).filter(|v| !v.is_empty());
+    conn.execute(&format!("UPDATE ultra_repos SET {} = ?2 WHERE repo = ?1", col.column()), params![id, value]).map_err(err)?;
+    Ok(())
+}
+
+/// One per-repo value, `None` when unset or empty.
+pub fn repo_get(conn: &Connection, id: &str, col: RepoCol) -> Option<String> {
+    let sql = format!("SELECT {} FROM ultra_repos WHERE repo = ?1", col.column());
+    conn.query_row(&sql, [id], |r| r.get::<_, Option<String>>(0)).optional().ok().flatten().flatten().filter(|v| !v.is_empty())
 }

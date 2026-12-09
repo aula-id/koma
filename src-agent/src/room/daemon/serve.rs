@@ -430,6 +430,18 @@ async fn handle_conn(
                     RoomClient::AskTarget => {
                         let _ = to_actor.send(ActorMsg::AskTarget { reason: String::new(), by_chief: false });
                     }
+                    RoomClient::GoalDraft { branch, scope } => {
+                        let _ = to_actor.send(ActorMsg::GoalDraft { branch, scope });
+                    }
+                    RoomClient::SetGoal { token, confirm_default_branch } => {
+                        let _ = to_actor.send(ActorMsg::SetGoal { token, confirm_default_branch });
+                    }
+                    RoomClient::GoalDecline { token } => {
+                        let _ = to_actor.send(ActorMsg::GoalDecline { token });
+                    }
+                    RoomClient::GitInit { token, yes } => {
+                        let _ = to_actor.send(ActorMsg::GitInit { token, yes });
+                    }
                     RoomClient::LandPreview => {
                         let _ = to_actor.send(ActorMsg::LandPreview);
                     }

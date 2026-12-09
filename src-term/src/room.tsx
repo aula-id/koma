@@ -9,30 +9,35 @@ import { CLOSED, chosen, completion, dismissed, moved, popupView, type PopupStat
 import { syntaxStyles } from "./syntax.ts"
 import { capLines, forSide, mountedFrom, reduceLines, say, teamCount, userCount, type Item, type Line, type Screen } from "./room-turns.ts"
 import { saveScreen, savedScreen, splitLayout } from "./room-screen.ts"
-import { RoomLink, type BudgetEdit, type BudgetView, type FieldError, type SpendInfo, type ChecklistSlot, type DraftError, type DraftResult, type EventInfo, type HelloInfo, type LaneInfo, type LandDryRun, type LaneRow, type MinionBrief, type MinionDraft, type MinionsPage, type ModelChoice, type NoteRow, type Proposal, type RoomFrame, type SwarmStatus, type TargetAsk, type TargetValue, type TaskAction, type TaskDiff, type TaskWhy } from "./room-link.ts"
+import { RoomLink, type BudgetEdit, type BudgetView, type FieldError, type SpendInfo, type ChecklistSlot, type DraftError, type DraftResult, type EventInfo, type HelloInfo, type LaneInfo, type LandDryRun, type LaneRow, type MinionBrief, type MinionDraft, type MinionsPage, type ModelChoice, type NoteRow, type Proposal, type RoomFrame, type SwarmStatus, type GitInitAsk, type GoalPreview, type TaskAction, type TaskDiff, type TaskWhy } from "./room-link.ts"
 import { busySummary, clip, eventCells, laneCells, laneHeader, phaseMark, standing } from "./room-status.ts"
 import { classify } from "./room-suggest.ts"
 import { paletteWindowRows } from "./palette.ts"
 import { ModelPicker } from "./room-model.tsx"
 import { MinionPanel } from "./room-minion.tsx"
 import { OwnProposal } from "./room-minion.ts"
-import { SavePrompt } from "./room-save.tsx"
+import { SaveOverlay } from "./room-save.tsx"
+import { ConfirmOverlay } from "./room-overlay.tsx"
+import type { OverlaySpec } from "./room-overlay.ts"
 import { NotesPanel } from "./room-notes.tsx"
 import { BrowseScreen, type BrowseData, type OpenItem } from "./room-browse.tsx"
 import { openRoom, openUltraRoom, retireUltraRoom, roomRunning, stopRoom, stopUltraRoom } from "./paths.ts"
 import type { UltraCard } from "./protocol.ts"
-import { EMPTY_SHELF, FALLBACK_CARDS, LEGACY_SPLASH, escBacksOut, wipeFailure, wipeSplash } from "./ultra-pick.ts"
-import { ClearConfirm, LegacyStop, PresetPicker } from "./ultra-pick.tsx"
+import { EMPTY_SHELF, FALLBACK_CARDS, LEGACY_SPLASH, clearSpec, escBacksOut, wipeFailure, wipeSplash } from "./ultra-pick.ts"
+import { LegacyStop, PresetPicker } from "./ultra-pick.tsx"
 import type { WipeInfo } from "./room-link.ts"
-import { LaneView, LandCard, SwarmBody, SwarmTargetCard } from "./room-swarm.tsx"
+import { LaneView, LandOverlay, SwarmBody } from "./room-swarm.tsx"
+import { GoalOverlay } from "./room-goal.tsx"
+import { answerGoal, gitInitSpec } from "./room-goal.ts"
 import { findLane } from "./room-swarm.ts"
 import { changeRows, laneCard, tooSmall } from "./room-agents.ts"
 import { UltraTooSmall } from "./room-agents.tsx"
 import { TasksView, type TasksData, type TasksIo } from "./room-tasks.tsx"
+import { InertContext, useKeyboard as usePageKeys } from "./room-inert.ts"
 import { ChatBody, ChecklistCard, ChecklistRows, useSpinner } from "./room-chat.tsx"
 import { BudgetPanel } from "./room-budget.tsx"
 import { parseRaise, spendLabel, spendRows } from "./room-budget.ts"
-import { headerTarget, targetName, targetSlot, targetStrip } from "./room-checklist.ts"
+import { headerTarget, repoCountOf, targetName, targetSlot, targetStrip } from "./room-checklist.ts"
 import { vocabFor } from "./room-vocab.ts"
 import { prettyText, toolDigest } from "./room-pretty.ts"
 import { OpeningSplash } from "./loading.tsx"
@@ -93,7 +98,13 @@ export function RoomScreen({
   const [screen, setScreenNow] = useState<Screen>(() => savedScreen())
   const [hello, setHello] = useState<HelloInfo | null>(null)
   const [checklist, setChecklist] = useState<ChecklistSlot[]>([])
-  const [ask, setAsk] = useState<TargetAsk | null>(null)
+  // The goal overlay (chief proposal or `/target`) and the git-init question, until answered.
+  const [goal, setGoal] = useState<GoalPreview | null>(null)
+  const [gitAsk, setGitAsk] = useState<GitInitAsk | null>(null)
+  // How many repos the room has, as far as the daemon has said (0 = not known yet).
+  const [repoCount, setRepoCount] = useState(0)
+  // The daemon offered `git init`: the room has no repository yet.
+  const [noRepo, setNoRepo] = useState(false)
   const [budget, setBudget] = useState<BudgetView | null>(null)
   const draftFor = useRef<"budget" | "minion">("minion")
   const [budgetCheck, setBudgetCheck] = useState<{ ok: boolean; errors: FieldError[] } | null>(null)
@@ -183,9 +194,12 @@ export function RoomScreen({
           setScreenNow(savedScreen(frame.preset))
         } else if (frame.type === "checklist") {
           setChecklist(frame.slots)
-          // A filled slot answers the card, wherever it was set from.
-          if (frame.slots.some((s) => s.slot === "target_branch" && s.value)) setAsk(null)
-        } else if (frame.type === "target_ask") setAsk(frame.ask)
+        } else if (frame.type === "goal_proposal") {
+          // The daemon resends an open proposal on reconnect; the same token keeps what the user is editing.
+          setGoal((current) => current && current.token === frame.preview.token ? current : frame.preview)
+          if (frame.preview.available.length) { setRepoCount(frame.preview.available.length); setNoRepo(false) }
+        } else if (frame.type === "goal_closed") setGoal((current) => current && (!frame.token || current.token === frame.token) ? null : current)
+        else if (frame.type === "git_init_proposal") { setGitAsk(frame.ask); setNoRepo(true) }
         applyFrame(frame, setLines, setLanes, setSwim, setShelf, setMap, setPhase, setCounts, setModels, setNotice, setRoster, setFlash, setInserted, setBrowse, setItem, setNotes)
       },
       (text) => { if (!dead && !leaving.current) setPhase(text) },
@@ -217,7 +231,7 @@ export function RoomScreen({
         setPhase(wipeFailure(cards, from, error))
         return
       }
-      setLines([]); setHello(null); setChecklist([]); setAsk(null); setProposal(null); setDry(null); setTaskDiff(null); setTaskWhy(null); setTaskResult(null); setSwarm(undefined); setReady(false)
+      setLines([]); setHello(null); setChecklist([]); setGoal(null); setGitAsk(null); setProposal(null); setDry(null); setTaskDiff(null); setTaskWhy(null); setTaskResult(null); setSwarm(undefined); setReady(false)
       setBrowse(EMPTY_SHELF.browse); setNotes(EMPTY_SHELF.notes); setItem(EMPTY_SHELF.item)
       setSw(null)
       setChosen(null)
@@ -308,21 +322,19 @@ export function RoomScreen({
     />
   }
   if (sw?.stage === "ask") return <OpeningSplash theme={theme} escBack />
-  if (sw?.stage === "confirm" && chosen) {
-    const { info } = sw
-    return <ClearConfirm theme={theme} current={chosen} info={info} onAnswer={(yes) => {
-      if (!yes) { setSw(null); return }
-      setSw({ stage: "wiping" })
-      link.current?.wipe(info.token)
-    }} />
-  }
   if (sw?.stage === "wiping" && chosen) return <LegacySplash theme={theme} lines={[wipeSplash(cards, chosen)]} />
   if (going || (!ready && !failed)) return <OpeningSplash theme={theme} escBack={!going} />
 
+  const wipe = sw?.stage === "confirm" && chosen ? sw.info : null
   return (
     <RoomView
       theme={theme}
       syntaxStyle={syntaxStyle}
+      overlay={wipe && chosen ? { spec: clearSpec(chosen, wipe), onAnswer: (yes) => {
+        if (!yes) { setSw(null); return }
+        setSw({ stage: "wiping" })
+        link.current?.wipe(wipe.token)
+      } } : null}
       lines={lines}
       screen={screen}
       onScreen={setScreen}
@@ -349,15 +361,19 @@ export function RoomScreen({
       onSetModel={(avatar, lane, model) => { setNotice(""); link.current?.setModel(avatar, lane, model) }}
       hello={hello}
       checklist={checklist}
-      ask={ask}
+      goal={goal ? {
+        preview: goal,
+        onDraft: (branch, scope) => link.current?.goalDraft(branch, scope),
+        onAnswer: (yes) => {
+          setGoal(null)
+          answerGoal(link.current, goal, yes)
+        },
+      } : null}
+      gitInit={gitAsk ? { ask: gitAsk, onAnswer: (yes) => { setGitAsk(null); link.current?.gitInit(gitAsk.token, yes) } } : null}
+      repos={repoCountOf(swarm, repoCount)}
+      noRepo={noRepo && repoCountOf(swarm, repoCount) === 0}
       onAskTarget={() => link.current?.askTarget()}
       onGetChecklist={() => link.current?.getChecklist()}
-      onKeepTarget={() => setAsk(null)}
-      onTarget={(target, confirmDefault) => {
-        setAsk(null)
-        if (target) link.current?.setTarget(target, confirmDefault)
-        else link.current?.clearTarget()
-      }}
       ultra={ultra}
       proposal={proposal}
       onPropose={(avatar, lane, choice) => { setNotice(""); link.current?.proposeModel(avatar, lane, choice) }}
@@ -416,7 +432,7 @@ export type Roster = { table: LaneInfo[]; events: EventInfo[]; nowMs: number }
 export type Panes = { lanes: string; swim: string; shelf: string; map: string } & Partial<Roster>
 
 /** The room, drawn from plain data. The screen above owns the link; this owns the layout. */
-export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScreen = () => {}, panes, counts, phase, draft, onDraft, onSend, models = { choices: [], lanes: [] }, notice = "", flash = "", inserted = null, onPaste = () => {}, onPasteImage = () => {}, onInterrupt = () => {}, onStop = () => {}, browse = null, item = null, notes, onBrowse = () => {}, onOpenItem = () => {}, onOpenModels = () => {}, onSetModel = () => {}, hello = null, checklist = [], ask = null, onAskTarget = () => {}, onGetChecklist = () => {}, onTarget = () => {}, onKeepTarget = () => {}, ultra = false, proposal = null, onPropose = () => {}, onDecide = () => {}, onClear, budget = null, budgetCheck = null, spend = null, onOpenBudget = () => {}, onBudgetDraft = () => {}, onProposeBudget = () => {}, onGoalBudget = () => {}, minion = null, swarm, dry = null, onLandDry = () => {}, onLandAnswer = () => {}, tasks }: {
+export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScreen = () => {}, panes, counts, phase, draft, onDraft, onSend, models = { choices: [], lanes: [] }, notice = "", flash = "", inserted = null, onPaste = () => {}, onPasteImage = () => {}, onInterrupt = () => {}, onStop = () => {}, browse = null, item = null, notes, onBrowse = () => {}, onOpenItem = () => {}, onOpenModels = () => {}, onSetModel = () => {}, hello = null, checklist = [], goal = null, gitInit = null, repos = 0, noRepo = false, onAskTarget = () => {}, onGetChecklist = () => {}, ultra = false, proposal = null, onPropose = () => {}, onDecide = () => {}, onClear, budget = null, budgetCheck = null, spend = null, onOpenBudget = () => {}, onBudgetDraft = () => {}, onProposeBudget = () => {}, onGoalBudget = () => {}, minion = null, swarm, dry = null, onLandDry = () => {}, onLandAnswer = () => {}, tasks, overlay = null }: {
   theme: Theme
   syntaxStyle?: SyntaxStyle
   lines: Line[]
@@ -454,14 +470,17 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   hello?: Partial<HelloInfo> | null
   /** The checklist slots the daemon last sent (casual). */
   checklist?: ChecklistSlot[]
-  /** The target card's facts while it is open. */
-  ask?: TargetAsk | null
+  /** The goal overlay while it is open: the daemon's preview, an edit's new draft, and the answer (yes sets it; no declines). */
+  goal?: { preview: GoalPreview; onDraft: (branch: string, scope: string[]) => void; onAnswer: (yes: boolean) => void } | null
+  /** The git-init question while it is open. */
+  gitInit?: { ask: GitInitAsk; onAnswer: (yes: boolean) => void } | null
+  /** How many repos the room has (0 = unknown). Only more than one changes the header and the rows. */
+  repos?: number
+  /** The room has no git repository (the daemon offered `git init`). */
+  noRepo?: boolean
+  /** `/target`: ask the daemon for the goal overlay. */
   onAskTarget?: () => void
   onGetChecklist?: () => void
-  /** The card's answer: a target to set, or null for "not now". */
-  onTarget?: (target: TargetValue | null, confirmDefault: boolean) => void
-  /** Esc / "No" on a target card while a target is set: close the card, leave the slot alone. */
-  onKeepTarget?: () => void
   /** An ultra room: a model choice is proposed, then answered yes or no. */
   ultra?: boolean
   proposal?: Proposal | null
@@ -484,6 +503,8 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   onLandAnswer?: (yes: boolean) => void
   /** `/tasks` (ultracode): what the daemon answered and the calls the dashboard makes. None: the room has no such dashboard. */
   tasks?: { data: TasksData; io: TasksIo }
+  /** A confirm the screen opens (`/clear`): drawn full width just above the composer, and it owns the keys until answered. */
+  overlay?: { spec: OverlaySpec; onAnswer: (yes: boolean) => void } | null
   /** The `/minion` panel's data and calls. None: the room has no such panel. */
   minion?: {
     page: MinionsPage | null
@@ -527,6 +548,16 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   const tick = useSpinner(coded && working)
   useIdleCollect(() => !working, IDLE_COLLECT_MS)
   const [full, setFull] = useState<FullView | null>(null)
+  // Every yes/no outside a panel is one overlay above the composer (spec section 5). A panel (budget, model, minion, tasks) shows its own.
+  const saveOpen = Boolean(proposal) && (proposal!.what === "goal_budget" ? full !== "budget" : ultra && full !== "budget" && full !== "model" && full !== "minion")
+  const landOpen = Boolean(dry) && swarmLayout && full !== "tasks"
+  const overlayNode: ReactNode = overlay
+    ? <ConfirmOverlay theme={theme} spec={overlay.spec} onAnswer={overlay.onAnswer} />
+    : goal && swarmLayout ? <GoalOverlay theme={theme} preview={goal.preview} onDraft={goal.onDraft} onAnswer={goal.onAnswer} />
+    : gitInit && swarmLayout ? <ConfirmOverlay theme={theme} spec={gitInitSpec(gitInit.ask)} onAnswer={gitInit.onAnswer} />
+    : saveOpen ? <SaveOverlay theme={theme} proposal={proposal!} onAnswer={onDecide} />
+    : landOpen ? <LandOverlay dry={dry!} theme={theme} onAnswer={onLandAnswer} />
+    : null
   const [popup, setPopup] = useState<PopupState>(CLOSED)
   const options = popupView(draft, popup, vocab.roster)
   const lastKey = useRef({ name: "", at: 0 })
@@ -544,11 +575,8 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
 
   useKeyboard((key) => {
     if (key.eventType === "release") return
-    // The ultracode target card answers its own keys.
-    if (swarmLayout && ask) return
-    if (dry && swarmLayout) return
-    // A save card the chief opened answers its own keys (the model and minion panels have theirs).
-    if (ultra && proposal && full !== "model" && full !== "minion") return
+    // An overlay owns the keys while it is open (the panels have their own).
+    if (overlayNode) return
     if (full) {
       if ((full === "status" || full === "checklist" || full === "lane") && (key.name === "escape" || key.name === "q")) setFull(null)
       return
@@ -711,8 +739,6 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   if (view === "budget") {
     return <BudgetPanel theme={theme} view={budget} check={budgetCheck} proposal={proposal} onDraft={onBudgetDraft} onSave={onProposeBudget} onDecide={onDecide} onBack={() => setFull(null)} />
   }
-  // `/budget +5` asks outside the panel: the same No-default prompt, over the room.
-  if (proposal && proposal.what === "goal_budget") return <SavePrompt theme={theme} proposal={proposal} onAnswer={onDecide} />
   if (view === "model") {
     return <ModelPicker theme={theme} choices={models.choices} lanes={models.lanes} notice={notice} onSet={onSetModel} onBack={() => setFull(null)} ultra={ultra} proposal={proposal} onPropose={onPropose} onDecide={onDecide} />
   }
@@ -726,50 +752,48 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
       />
     )
   }
-  // Esc / "No" never clears a target that is already set: only an explicit Yes on a choice changes it.
-  const pickTarget = (target: TargetValue | null, confirmDefault: boolean) => {
-    if (!target && targetSlot(checklist)?.value) onKeepTarget()
-    else onTarget(target, confirmDefault)
-  }
-  // A proposal the chief made, while no panel of its own is open: the card replaces the room, like the target card.
-  if (ultra && proposal) return <SavePrompt theme={theme} proposal={proposal} onAnswer={onDecide} />
+  // A confirm while a full page is open: the page stays, and the confirm sits under it at the bottom, where no composer is.
+  const over = (page: ReactNode): ReactNode => overlayNode ? (
+    <box flexDirection="column" flexGrow={1} backgroundColor={theme.bg}>
+      <box flexDirection="column" flexGrow={1} flexShrink={1} overflow="hidden"><InertContext.Provider value={true}>{page}</InertContext.Provider></box>
+      <box flexDirection="column" flexShrink={0}>{overlayNode}</box>
+    </box>
+  ) : page
   if (view === "shelf" && coded && notes) {
-    return <NotesPanel theme={theme} preset={vocab.preset} notes={notes.data} onRefresh={notes.onRefresh} onDelete={notes.onDelete} onBack={() => setFull(null)} />
+    return over(<NotesPanel theme={theme} preset={vocab.preset} notes={notes.data} onRefresh={notes.onRefresh} onDelete={notes.onDelete} onBack={() => setFull(null)} />)
   }
   if (view === "shelf" || view === "trajectory" || view === "report") {
-    return <BrowseScreen view={view} theme={theme} syntaxStyle={ownStyle} data={browse} item={item} onOpenItem={onOpenItem} onRefresh={onBrowse} onBack={() => setFull(null)} />
+    return over(<BrowseScreen view={view} theme={theme} syntaxStyle={ownStyle} data={browse} item={item} onOpenItem={onOpenItem} onRefresh={onBrowse} onBack={() => setFull(null)} />)
   }
   if (view === "tasks" && swarmLayout && tasks) {
-    return <TasksView theme={theme} swarm={swarm} spend={spend} lanes={panes.table ?? []} target={targetName(checklist)} data={tasks.data} io={tasks.io} onBack={() => setFull(null)} />
+    return over(<TasksView theme={theme} swarm={swarm} spend={spend} lanes={panes.table ?? []} target={targetName(checklist)} data={tasks.data} io={tasks.io} onBack={() => setFull(null)} />)
   }
-  if (dry && swarmLayout) return <LandCard dry={dry} theme={theme} onAnswer={onLandAnswer} />
   if (view === "lane" && swarmLayout) {
     const tile = laneCard(panes.table ?? [], hello?.lineup, swarm, laneOpen, true)
-    return <LaneView tile={tile} theme={theme} onBack={() => setFull(null)} transcript={<Transcript lines={lines.filter((l) => l.author === laneOpen)} theme={theme} syntaxStyle={ownStyle} reduced={pressure.reduced} empty={["Nothing from this lane yet."]} scrollers={scrollers.current} ink={vocab.ink} />} />
+    return over(<LaneView tile={tile} theme={theme} onBack={() => setFull(null)} transcript={<Transcript lines={lines.filter((l) => l.author === laneOpen)} theme={theme} syntaxStyle={ownStyle} reduced={pressure.reduced} empty={["Nothing from this lane yet."]} scrollers={scrollers.current} ink={vocab.ink} />} />)
   }
   if (view === "checklist") {
-    return <ChecklistCard slots={checklist} preset={vocab.preset} theme={theme} onTarget={() => { setFull(null); onAskTarget() }} onBack={() => setFull(null)} />
+    return over(<ChecklistCard slots={checklist} preset={vocab.preset} theme={theme} repos={repos} noRepo={noRepo} onTarget={() => { setFull(null); onAskTarget() }} onBack={() => setFull(null)} />)
   }
   if (view && view !== "minion" && view !== "lane" && view !== "tasks") {
     const lines = ultra ? spendRows(spend) : []
     const top = coded || lines.length ? (
       <box flexDirection="column" flexShrink={0}>
-        {coded && checklist.length > 0 ? <ChecklistRows slots={checklist} theme={theme} /> : null}
+        {coded && checklist.length > 0 ? <ChecklistRows slots={checklist} theme={theme} repos={repos} noRepo={noRepo} /> : null}
         {lines.map((line, i) => <text key={i} fg={i === 0 ? theme.fg : theme.dim} wrapMode="none">{line}</text>)}
       </box>
     ) : undefined
-    return <FullScreenView view={view} theme={theme} panes={panes} counts={counts} phase={phase} head={vocab.head} ink={vocab.ink} top={top} onBack={() => setFull(null)} />
+    return over(<FullScreenView view={view} theme={theme} panes={panes} counts={counts} phase={phase} head={vocab.head} ink={vocab.ink} top={top} onBack={() => setFull(null)} />)
   }
-  if (swarmLayout && ask) return <SwarmTargetCard ask={ask} integration={swarm?.integration.branch ?? ""} theme={theme} onPick={pickTarget} />
 
   const ready = phase === "connected"
   // With the suggestion list open the composer takes most of a short screen; a transcript
   // squeezed into one or two rows would paint messages over each other, so it waits.
   // The popup sizes itself to its matches (SuggestPopup): reserve the same rows, not a fixed window.
-  const popupHeight = options.open ? paletteWindowRows(height, options.rows.length) + 2 : 0
+  const popupHeight = options.open && !overlayNode ? paletteWindowRows(height, options.rows.length) + 2 : 0
   const draftRows = Math.min(Math.max(1, Math.floor(height / 2) - 2), Math.max(1, draft.split("\n").length))
   const composerRows = 1 + 1 + popupHeight + draftRows + 2 + 2
-  const roomy = !options.open || height - composerRows >= MIN_TRANSCRIPT_ROWS
+  const roomy = !(options.open && !overlayNode) || height - composerRows >= MIN_TRANSCRIPT_ROWS
   // Hidden, not unmounted: the scroll position and every mounted card survive the popup opening.
   const body = (
     <box flexDirection="column" flexGrow={1} flexBasis={0} minHeight={0} overflow="hidden">
@@ -783,7 +807,7 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
             changes={changes}
             lineup={hello?.lineup}
             tick={tick}
-            strip={targetStrip(checklist)}
+            strip={targetStrip(checklist, repos)}
             banner={banner}
             transcript={<Transcript lines={chiefLines} theme={theme} syntaxStyle={ownStyle} reduced={pressure.reduced} empty={vocab.empty} scrollers={scrollers.current} ink={vocab.ink} />}
           />
@@ -795,7 +819,7 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
             spend={spend}
             changes={changes}
             tick={tick}
-            strip={targetStrip(checklist)}
+            strip={targetStrip(checklist, repos)}
             banner={banner}
             transcript={<Transcript lines={lines} theme={theme} syntaxStyle={ownStyle} reduced={pressure.reduced} empty={vocab.empty} scrollers={scrollers.current} ink={vocab.ink} />}
           />
@@ -815,12 +839,13 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   return (
     <box flexDirection="column" flexGrow={1} backgroundColor={theme.bg}>
       <RoomLive.Provider value={working}>{body}</RoomLive.Provider>
+      {overlayNode}
       <RoomComposer
         theme={theme}
         draft={draft}
         onDraft={onDraft}
         onSubmit={submit}
-        focused
+        focused={!overlayNode}
         ready={ready}
         inserted={inserted}
         onPaste={onPaste}
@@ -836,9 +861,9 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
           </box>
         }
         hint={hint ? { text: hint, color: theme.warn } : flash ? { text: flash, color: theme.warn } : banner && !coded ? { text: banner.text, color: spendInk } : null}
-        status={escNotice ? { text: "Esc again clears the draft", color: theme.warn } : ready ? withSpend(coded ? chatStatus(checklist, theme) : { text: `${tally(counts, width - 4 >= 70)}${mark}`, color: theme.success }) : { text: phase, color: phase === "the room closed" ? theme.warn : theme.dim }}
-        popupOpen={options.open}
-        popup={options.open ? (
+        status={escNotice ? { text: "Esc again clears the draft", color: theme.warn } : ready ? withSpend(coded ? chatStatus(checklist, theme, repos) : { text: `${tally(counts, width - 4 >= 70)}${mark}`, color: theme.success }) : { text: phase, color: phase === "the room closed" ? theme.warn : theme.dim }}
+        popupOpen={options.open && !overlayNode}
+        popup={options.open && !overlayNode ? (
           <SuggestPopup
             rows={options.rows.map((row) => ({ label: row.label, detail: row.detail }))}
             selected={options.selected}
@@ -931,7 +956,7 @@ function FullScreenView({ view, theme, panes, counts, phase, onBack, head = "sec
   const goalBox = useRef<ScrollBoxRenderable | null>(null)
   const eventBox = useRef<ScrollBoxRenderable | null>(null)
   const tabs = height < TAB_BELOW
-  useKeyboard((key) => {
+  usePageKeys((key) => {
     if (key.eventType === "release") return
     if (key.name === "tab") {
       if (typeof key.preventDefault === "function") key.preventDefault()
@@ -1187,8 +1212,8 @@ export function inkFor(author: string, theme: Theme, ink?: Record<string, string
 }
 
 /** The right of the Koma row in the chat layout: the target, red while it is empty. */
-function chatStatus(slots: ChecklistSlot[], theme: Theme): { text: string; color: string } {
-  const head = headerTarget(slots)
+function chatStatus(slots: ChecklistSlot[], theme: Theme, repos = 0): { text: string; color: string } {
+  const head = headerTarget(slots, repos)
   return head ? { text: head.text, color: head.tone === "error" ? theme.error : theme.success } : { text: "", color: theme.dim }
 }
 

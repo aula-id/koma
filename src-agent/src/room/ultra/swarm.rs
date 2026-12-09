@@ -10,7 +10,7 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
 use super::store::{self, phase};
-use super::{R, META_INT_HEAD, META_INTEGRATION, META_LANDED, META_TEST_COMMAND};
+use super::R;
 
 /// Rows of the task list on the wire.
 pub const TASK_WINDOW: usize = 64;
@@ -46,6 +46,9 @@ pub struct SwarmTask {
     /// Why a blocked or dropped task is so: its first line, cut.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub note: String,
+    /// The repo this task lives in. Left out for a room with one repo (`.`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub repo: String,
 }
 
 fn is_zero_f64(v: &f64) -> bool {
@@ -67,6 +70,17 @@ pub struct Integration {
     pub head: String,
     /// Tasks integrated so far.
     pub ahead: usize,
+}
+
+/// One repo of a goal with several repos: its own integration branch, queue and test command.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoStatus {
+    pub repo: String,
+    pub short: String,
+    pub integration: Integration,
+    pub queue: usize,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub test_command: String,
 }
 
 /// How many tasks are in each stage of the pipeline, over the whole plan.
@@ -104,6 +118,9 @@ pub struct SwarmStatus {
     /// The user paused everything.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub goal_held: bool,
+    /// Every repo of the goal. Only sent when there are several.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repos: Vec<RepoStatus>,
 }
 
 fn title_of(text: &str) -> String {
@@ -123,7 +140,8 @@ fn settled(phase_: &str) -> bool {
 /// The room's swarm picture, or `None` while there is no plan and nothing landed.
 pub fn build(conn: &Connection) -> R<Option<SwarmStatus>> {
     let all = store::all_tasks(conn)?;
-    let landed = store::meta_get(conn, META_LANDED).is_some();
+    let repos = store::repo_rows(conn)?;
+    let landed = repos.iter().any(|r| r.landed.is_some());
     let mut counts = SwarmCounts { total: all.len(), ..Default::default() };
     for t in &all {
         match t.phase.as_str() {
@@ -165,10 +183,35 @@ pub fn build(conn: &Connection) -> R<Option<SwarmStatus>> {
         .take(QUEUE_WINDOW)
         .map(|q| QueueEntry { task: q.task_id.clone(), owner: owner_of(&q.task_id), state: "ready".into() })
         .collect();
+    // The integration branch shown is the first repo's (the only one of a room opened inside a repo).
+    let first = repos.iter().find(|r| r.repo == crate::room::git::DOT).or_else(|| repos.first());
     let integration = Integration {
-        branch: store::meta_get(conn, META_INTEGRATION).unwrap_or_default(),
-        head: store::meta_get(conn, META_INT_HEAD).unwrap_or_default().chars().take(12).collect(),
+        branch: first.and_then(|r| r.integration_branch.clone()).unwrap_or_default(),
+        head: first.and_then(|r| r.int_head.clone()).unwrap_or_default().chars().take(12).collect(),
         ahead: counts.integrated,
+    };
+    let repo_list: Vec<RepoStatus> = if repos.len() > 1 {
+        let last = |s: &str| s.rsplit('/').next().unwrap_or(s).to_string();
+        repos
+            .iter()
+            .map(|r| {
+                let name = if r.repo == crate::room::git::DOT { last(&r.path) } else { last(&r.repo) };
+                let clash = repos.iter().filter(|o| o.repo != r.repo && o.repo != crate::room::git::DOT && last(&o.repo) == name).count() > 0;
+                RepoStatus {
+                    repo: r.repo.clone(),
+                    short: if clash && r.repo != crate::room::git::DOT { r.repo.clone() } else { name },
+                    integration: Integration {
+                        branch: r.integration_branch.clone().unwrap_or_default(),
+                        head: r.int_head.clone().unwrap_or_default().chars().take(12).collect(),
+                        ahead: all.iter().filter(|t| t.repo == r.repo && t.phase == phase::INTEGRATED).count(),
+                    },
+                    queue: queue.iter().filter(|q| q.repo == r.repo).count(),
+                    test_command: r.test_command.clone().unwrap_or_default(),
+                }
+            })
+            .collect()
+    } else {
+        Vec::new()
     };
     Ok(Some(SwarmStatus {
         phase: phase_name.to_string(),
@@ -189,20 +232,23 @@ pub fn build(conn: &Connection) -> R<Option<SwarmStatus>> {
                 dependents: super::user::dependents_of(&all, &t.id),
                 has_commits: t.head_commit.is_some(),
                 note: if matches!(t.phase.as_str(), phase::BLOCKED | phase::DROPPED) { title_of(t.drop_reason.as_deref().unwrap_or("")) } else { String::new() },
+                repo: if t.repo == crate::room::git::DOT { String::new() } else { t.repo.clone() },
             })
             .collect(),
         task_count: all.len(),
         merge_queue,
         queue_total: queue.len(),
         integration,
-        test_command: store::meta_get(conn, META_TEST_COMMAND).unwrap_or_default(),
+        test_command: first.and_then(|r| r.test_command.clone()).unwrap_or_default(),
         goal_held: holds.goal,
+        repos: repo_list,
     }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::room::ultra::store::RepoCol;
 
     fn db() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
@@ -212,7 +258,7 @@ mod tests {
 
     fn add(conn: &Connection, n: usize, title: &str) {
         let id = format!("t{n}");
-        store::insert_task(conn, &store::NewTask { id: &id, work_id: "w", seq: n as i64, title, spec: "s", owned_paths: &[], depends_on: &[] }).unwrap();
+        store::insert_task(conn, &store::NewTask { id: &id, work_id: "w", seq: n as i64, title, spec: "s", owned_paths: &[], depends_on: &[], repo: "." }).unwrap();
     }
 
     #[test]
@@ -255,12 +301,36 @@ mod tests {
     }
 
     #[test]
+    fn repos_are_sent_for_two_repos_and_left_out_for_one() {
+        let conn = db();
+        store::upsert_repo(&conn, ".", "/r", false).unwrap();
+        add(&conn, 1, "a");
+        let one = build(&conn).unwrap().unwrap();
+        assert!(one.repos.is_empty());
+        assert_eq!(one.tasks[0].repo, "");
+        assert!(!serde_json::to_string(&one).unwrap().contains("\"repos\""));
+        store::upsert_repo(&conn, "/w/api", "/w/api", false).unwrap();
+        store::insert_task(&conn, &store::NewTask { id: "t2", work_id: "w", seq: 2, title: "b", spec: "s", owned_paths: &[], depends_on: &[], repo: "/w/api" }).unwrap();
+        store::queue_push(&conn, "t2", "c", "h").unwrap();
+        let two = build(&conn).unwrap().unwrap();
+        assert_eq!(two.repos.len(), 2);
+        let api = two.repos.iter().find(|r| r.repo == "/w/api").unwrap();
+        assert_eq!((api.short.as_str(), api.queue), ("api", 1));
+        assert_eq!(two.tasks[0].repo, "");
+        assert_eq!(two.tasks[1].repo, "/w/api");
+        let json = serde_json::to_value(&two).unwrap();
+        assert!(json["repos"][0]["integration"]["branch"].is_string());
+        assert_eq!(json["tasks"][1]["repo"], "/w/api");
+    }
+
+    #[test]
     fn landed_and_done_are_told_apart() {
         let conn = db();
         add(&conn, 1, "a");
         store::set_phase(&conn, "t1", phase::INTEGRATED).unwrap();
         assert_eq!(build(&conn).unwrap().unwrap().phase, "done");
-        store::meta_set(&conn, META_LANDED, "abc").unwrap();
+        store::upsert_repo(&conn, ".", "/r", false).unwrap();
+        store::repo_set(&conn, ".", RepoCol::Landed, "abc").unwrap();
         assert_eq!(build(&conn).unwrap().unwrap().phase, "landed");
     }
 }

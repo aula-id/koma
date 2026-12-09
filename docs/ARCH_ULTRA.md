@@ -140,6 +140,10 @@ A `code-reviewer` who is not the author gets a read-only `review` assignment roo
 - **Why.** `TaskWhy{task}` returns a timeline capped at 200 events: reviews with verdict and must-fix, test results with a failing excerpt, conflict rounds, and the cause of a drop or block.
 - Neither read appears in status frames. They are sent only when asked.
 
+### 7.7 Several repos (M16)
+
+A room may open in a folder that is not a repo. Repos below it are found up to 3 levels deep (skipping `node_modules`, `target`, `dist`, `build`, `vendor` and anything inside a found repo). A goal has a scope (a set of repos) and one branch name for all of them; only the user's yes fills the slot. Each repo in scope has its own integration branch, test lease, merge queue and worktrees. `/land` is all-or-nothing: every touched repo is checked first (clean tree, fresh tests, fast-forward possible), one failing repo stops all, and a single journaled op moves every repo, so a crash between two fast-forwards finishes the rest once on restart. Nothing is cleaned when a goal ends; starting the next goal lists and does the cleanup after one yes. The end-to-end tests are in `room/ultra/multi_repo_e2e_tests.rs`, and `--daemon-selftest` for ultracode also runs a two-repo pass.
+
 ## 8. Wipe
 
 `/clear` deletes the current room and is truly destructive: unmerged ultracode work is destroyed and no backup or recovery ref is kept. The confirm says so and its default is No.

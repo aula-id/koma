@@ -1,7 +1,8 @@
 import { useMemo, useState } from "react"
 import { useKeyboard, useTerminalDimensions } from "@opentui/react"
 import type { Theme } from "./theme.ts"
-import { saveKey, type SaveChoice } from "./room-model.ts"
+import { ConfirmOverlay } from "./room-overlay.tsx"
+import { OVERLAY_CHROME, overlayCap, overlayWrapped, type OverlayLine, type OverlaySpec } from "./room-overlay.ts"
 import type { Proposal } from "./room-link.ts"
 import { atEnd, briefRows, maxOffset, READ_FIRST, scrollOffset, sizeLabel, wrapBrief } from "./room-brief.ts"
 
@@ -25,63 +26,55 @@ export function draftFacts(proposal: Proposal): string[] {
 }
 
 /**
- * The save prompt every global save shares: the title, what it does, then No and Yes with No
- * highlighted. Nothing is saved until Yes is answered; the answer goes to `onAnswer`.
+ * The save prompt every global save shares, as an overlay: the title, what it does, then No and Yes
+ * with No highlighted. Nothing is saved until Yes is answered; the answer goes to `onAnswer`.
  *
  * A proposal that carries a brief shows all of it, because that text will end up in a system
- * prompt. A brief taller than the card scrolls inside it (PgUp/PgDn), and Yes is ignored, with a
- * flash, until the last row has been shown. No and Esc are never held back.
+ * prompt. A brief taller than its window scrolls (PgUp/PgDn), and Yes is ignored, with a flash,
+ * until the last row has been shown. No and Esc are never held back.
  */
-export function SavePrompt({ theme, proposal, onAnswer }: { theme: Theme; proposal: Proposal; onAnswer: (yes: boolean) => void }) {
+export function SaveOverlay({ theme, proposal, onAnswer }: { theme: Theme; proposal: Proposal; onAnswer: (yes: boolean) => void }) {
   const { width, height } = useTerminalDimensions()
-  const [selected, setSelected] = useState<SaveChoice>("no")
   const [offset, setOffset] = useState(0)
   const [flash, setFlash] = useState("")
   const brief = briefOf(proposal)
   const facts = draftFacts(proposal)
   const room = Math.max(10, width - 8)
   const rows = useMemo(() => (brief ? wrapBrief(brief, room) : []), [brief, room])
-  // The card keeps the title, facts, chips and hint on screen; the brief takes what is left.
-  const visible = Math.max(3, Math.min(14, height - 14 - facts.length - proposal.warnings.length))
-  const answer = (yes: boolean) => {
-    if (yes && brief && !atEnd(offset, rows.length, visible)) {
+  const [no, yes] = proposal.what === "remove" ? ["No, keep", "Yes, delete"] : ["No, discard", "Yes, save"]
+  const spec = useMemo<OverlaySpec>(() => ({
+    title: proposal.title,
+    lines: [
+      ...facts.flatMap((text) => text.split("\n")).map((text): OverlayLine => ({ text })),
+      { text: proposal.body, tone: "dim" },
+      ...proposal.warnings.map((text): OverlayLine => ({ text, tone: "warn" })),
+    ],
+    no,
+    yes,
+    keys: brief && rows.length > 3 ? "enter answers · tab switches · y saves · esc discards · pgup/pgdn reads" : "enter answers · tab switches · y saves · esc discards",
+  }), [proposal, facts, no, yes, brief, rows.length])
+  // The overlay keeps its lines, chips and hint on screen; the brief takes what is left of its 60%.
+  const used = brief ? overlayWrapped(spec, width).length : 0
+  const visible = Math.max(3, Math.min(14, overlayCap(height) - OVERLAY_CHROME - used - 2))
+  const answer = (isYes: boolean) => {
+    if (isYes && brief && !atEnd(offset, rows.length, visible)) {
       setFlash(READ_FIRST)
       return
     }
-    onAnswer(yes)
+    onAnswer(isYes)
   }
   useKeyboard((key) => {
-    if (key.eventType === "release") return
-    if (brief) {
-      const moved = scrollOffset(offset, key, rows.length, visible)
-      if (moved !== null) {
-        setOffset(moved)
-        setFlash("")
-        return
-      }
+    if (!brief || key.eventType === "release") return
+    const moved = scrollOffset(offset, key, rows.length, visible)
+    if (moved !== null) {
+      setOffset(moved)
+      setFlash("")
     }
-    const next = saveKey(selected, key)
-    if (next.answer === "yes" && brief && !atEnd(offset, rows.length, visible)) {
-      setFlash(READ_FIRST)
-      return
-    }
-    setSelected(next.selected)
-    if (next.answer) onAnswer(next.answer === "yes")
   })
-  const [no, yes] = proposal.what === "remove" ? ["No, keep", "Yes, delete"] : ["No, discard", "Yes, save"]
-  const chip = (which: SaveChoice, label: string) => (
-    <text
-      fg={selected === which ? theme.selFg : theme.fg}
-      bg={selected === which ? theme.selBg : undefined}
-      onMouseDown={() => answer(which === "yes")}
-    >{selected === which ? `▸ [ ${label} ]` : `  [ ${label} ]`}</text>
-  )
   const shown = briefRows(rows, offset, visible)
   const more = rows.length > visible
   return (
-    <box flexDirection="column" flexGrow={1} backgroundColor={theme.bg} paddingTop={1} paddingLeft={2} gap={1}>
-      <text fg={theme.accent} wrapMode="word">{proposal.title}</text>
-      {facts.length ? <text fg={theme.fg} wrapMode="none">{facts.join("\n")}</text> : null}
+    <ConfirmOverlay theme={theme} spec={spec} onAnswer={answer} extra={brief ? visible + 2 + (flash ? 1 : 0) : flash ? 1 : 0}>
       {brief ? (
         <box flexDirection="column" flexShrink={0}>
           <text fg={theme.dim} wrapMode="none">{`Brief (added after the lane's own instructions) · ${sizeLabel(brief.length)}${more ? ` · rows ${offset + 1}-${offset + shown.length} of ${rows.length}` : ""}`}</text>
@@ -89,14 +82,10 @@ export function SavePrompt({ theme, proposal, onAnswer }: { theme: Theme; propos
           {more && offset < maxOffset(rows.length, visible) ? <text fg={theme.dim} wrapMode="none">… PgDn for more</text> : null}
         </box>
       ) : null}
-      <text fg={theme.dim} wrapMode="word">{proposal.body}</text>
-      {proposal.warnings.map((w, i) => <text key={i} fg={theme.warn} wrapMode="word">{w}</text>)}
-      <box flexDirection="row" gap={4}>
-        {chip("no", no)}
-        {chip("yes", yes)}
-      </box>
       {flash ? <text fg={theme.warn} wrapMode="none">{flash}</text> : null}
-      <text fg={theme.dim} wrapMode="none">{brief && more ? "enter answers · tab switches · y saves · esc discards · pgup/pgdn reads" : "enter answers · tab switches · y saves · esc discards"}</text>
-    </box>
+    </ConfirmOverlay>
   )
 }
+
+/** The old name, kept for callers that have not moved. */
+export const SavePrompt = SaveOverlay

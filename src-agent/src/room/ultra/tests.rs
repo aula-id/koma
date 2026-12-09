@@ -43,13 +43,18 @@ pub(crate) fn git(dir: &Path, args: &[&str]) -> String {
 
 pub(crate) fn repo(tag: &str) -> PathBuf {
     let dir = temp(tag);
-    git(&dir, &["init", "-q", "-b", "main"]);
+    init_repo_at(&dir);
+    dir
+}
+
+/// A repo with one commit on `main` in the existing folder `dir`.
+pub(crate) fn init_repo_at(dir: &Path) {
+    git(dir, &["init", "-q", "-b", "main"]);
     std::fs::create_dir_all(dir.join("src")).expect("mkdir");
     std::fs::write(dir.join("src/a.txt"), "a\n").expect("write");
     std::fs::write(dir.join("README.md"), "readme\n").expect("write");
-    git(&dir, &["add", "."]);
-    git(&dir, &["commit", "-q", "-m", "one"]);
-    dir
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "-q", "-m", "one"]);
 }
 
 pub(crate) fn ultracode_with(edit: impl Fn(&mut BTreeMap<String, String>)) -> Registry {
@@ -59,12 +64,14 @@ pub(crate) fn ultracode_with(edit: impl Fn(&mut BTreeMap<String, String>)) -> Re
 }
 
 fn branch(name: &str) -> Target {
-    Target { kind: "branch".into(), name: Some(name.into()), from: None }
+    Target { kind: "branch".into(), name: Some(name.into()), from: None, ..Default::default() }
 }
 
 pub(crate) struct Rig {
     pub co: Arc<Coordinator>,
     pub env: GitEnv,
+    /// Every repo of the room (the one repo `.` for a rig opened inside a repo).
+    pub room: crate::room::git::RoomGit,
     pub repo: PathBuf,
     pub root: PathBuf,
     registry: Registry,
@@ -78,8 +85,22 @@ pub(crate) struct Rig {
 pub(crate) fn rig_with(tag: &str, registry: Registry) -> Rig {
     let repo = repo(tag);
     let root = temp(&format!("{tag}-room"));
-    let env = GitEnv { repo: repo.clone(), room8: "r00m1234".into(), worktrees_dir: root.join("worktrees") };
-    Rig::open(registry, repo, root, env)
+    let env = GitEnv { repo: repo.clone(), room8: "r00m1234".into(), worktrees_dir: root.join("worktrees"), slug: String::new() };
+    Rig::open(registry, repo, root, crate::room::git::RoomGit::single(env))
+}
+
+/// A room opened in a folder that is not a repo, with one repo at each of `ids` (paths below the folder).
+pub(crate) fn rig_multi(tag: &str, ids: &[&str]) -> Rig {
+    let folder = temp(tag);
+    let root = temp(&format!("{tag}-room"));
+    let mut room = crate::room::git::RoomGit::empty(folder.clone(), "r00m1234".into(), root.join("worktrees"));
+    for id in ids {
+        let dir = folder.join(id);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        init_repo_at(&dir);
+        room = room.with_repo(id, dir);
+    }
+    Rig::open(ultracode_with(|_| {}), folder, root, room)
 }
 
 pub(crate) fn rig(tag: &str) -> Rig {
@@ -87,7 +108,8 @@ pub(crate) fn rig(tag: &str) -> Rig {
 }
 
 impl Rig {
-    fn open(registry: Registry, repo: PathBuf, root: PathBuf, env: GitEnv) -> Rig {
+    fn open(registry: Registry, repo: PathBuf, root: PathBuf, room: crate::room::git::RoomGit) -> Rig {
+        let env = room.first().cloned().unwrap_or_default();
         let db = root.join("room.sqlite");
         let handle = Arc::new(RegistryHandle::from_registry(registry.clone()));
         let policy = crate::room::policy::resolve(&registry.preset.workflow).expect("policy");
@@ -95,18 +117,24 @@ impl Rig {
             Coordinator::new(WorkStore::open(&db).expect("store"), Arc::new(Shelf::open(&db).expect("shelf")), handle)
                 .with_policy(policy)
                 .with_workspace(Some(repo.clone()))
-                .with_git_env(Some(env.clone())),
+                .with_room_git(Some(room.clone())),
         );
-        Rig { co, env, repo, root, registry, rec: Reconciler::new(), started: Vec::new(), flags: Vec::new(), ran: Vec::new() }
+        Rig { co, env, room, repo, root, registry, rec: Reconciler::new(), started: Vec::new(), flags: Vec::new(), ran: Vec::new() }
     }
 
     /// A restart: the same files, a new process.
     pub(crate) fn reopen(&self) -> Rig {
-        Rig::open(self.registry.clone(), self.repo.clone(), self.root.clone(), self.env.clone())
+        Rig::open(self.registry.clone(), self.repo.clone(), self.root.clone(), self.room.clone())
     }
 
     pub(crate) fn set_target(&self) {
-        self.co.set_target(branch("main"), true).expect("target");
+        // A room opened inside a repo takes the older frame; a room with several repos confirms a goal over all of them.
+        if self.room.repos.len() == 1 && self.room.repos.contains_key(crate::room::git::DOT) {
+            self.co.set_target(branch("main"), true).expect("target");
+        } else {
+            let draft = crate::room::ultra::goal::GoalDraft { branch: "main".into(), scope: self.room.repos.keys().cloned().collect(), ..Default::default() };
+            self.co.set_goal(&draft, true).expect("goal");
+        }
     }
 
     pub(crate) fn plan(&mut self, tasks: Value) -> Value {
@@ -136,7 +164,7 @@ impl Rig {
         for e in effects {
             match e {
                 Effect::Git(op) => {
-                    let result = ops::execute(&self.env, &op);
+                    let result = ops::execute_room(&self.room, &op);
                     self.ran.push(op.clone());
                     let next = self.co.git_done(&op.op_id, &result);
                     self.apply(next);
@@ -175,11 +203,17 @@ impl Rig {
         }
     }
 
-    fn worktree_of(&self, avatar: &str) -> PathBuf {
-        self.env.worktree_path(&self.env.lane_worktree_name(&self.registry.alias_of(avatar))).expect("path")
+    pub(crate) fn worktree_of(&self, avatar: &str) -> PathBuf {
+        self.worktree_in(avatar, crate::room::git::DOT)
     }
 
-    fn complete(&self, a: &crate::room::work::Assignment, refs: Value) -> Value {
+    /// `avatar`'s lane worktree in repo `repo`.
+    pub(crate) fn worktree_in(&self, avatar: &str, repo: &str) -> PathBuf {
+        let env = self.room.env(repo).or_else(|| self.room.first()).expect("repo");
+        env.worktree_path(&env.lane_worktree_name(&self.registry.alias_of(avatar))).expect("path")
+    }
+
+    pub(crate) fn complete(&self, a: &crate::room::work::Assignment, refs: Value) -> Value {
         let out = self.co.call(
             &Caller::Lane { avatar: a.avatar.clone(), assignment_id: a.id.clone() },
             "group_task_complete",
@@ -198,7 +232,7 @@ impl Rig {
         let work = self.co.active_work().expect("work");
         let (_, a) = latest_code(&work, task).expect("code run");
         assert!(a.status.is_pending(), "the run already ended");
-        let wt = self.worktree_of(&owner);
+        let wt = self.worktree_in(&owner, &t.repo);
         for (path, text) in edits {
             let file = wt.join(path);
             std::fs::create_dir_all(file.parent().expect("parent")).expect("mkdir");
@@ -1037,7 +1071,7 @@ mod actor {
             Arc::new(RegistryHandle::from_registry(r.registry.clone())),
             Arc::new(Quiet),
             Arc::new(NoBuiltins),
-            RoomConfig { git: Some(r.env.clone()), workspace: Some(r.repo.clone()), ..RoomConfig::default() },
+            RoomConfig { git: Some(crate::room::git::RoomGit::single(r.env.clone())), workspace: Some(r.repo.clone()), ..RoomConfig::default() },
         );
         room.to_actor.send(ActorMsg::Effects(out.effects)).expect("send");
         until(&r, "the integration branch", |r| r.rows().iter().any(|row| row.op.kind == GitKind::CreateBranch && row.state == "done")).await;
@@ -1062,7 +1096,7 @@ mod actor {
             Arc::new(RegistryHandle::from_registry(r.registry.clone())),
             Arc::new(Quiet),
             Arc::new(NoBuiltins),
-            RoomConfig { git: Some(r.env.clone()), workspace: Some(r.repo.clone()), ..RoomConfig::default() },
+            RoomConfig { git: Some(crate::room::git::RoomGit::single(r.env.clone())), workspace: Some(r.repo.clone()), ..RoomConfig::default() },
         );
         room.to_actor.send(ActorMsg::Effects(out.effects)).expect("send");
         until(&r, "the dropped op", |r| r.rows().iter().any(|row| row.state == "failed")).await;
@@ -1181,3 +1215,24 @@ mod gate_tests;
 
 #[path = "user_tests.rs"]
 mod user_tests;
+
+#[path = "multi_repo_tests.rs"]
+mod multi_repo_tests;
+
+#[path = "land_multi_tests.rs"]
+mod land_multi_tests;
+
+#[path = "goal_gate_tests.rs"]
+mod goal_gate_tests;
+
+#[path = "goal_tests.rs"]
+mod goal_tests;
+
+#[path = "plan_scope_tests.rs"]
+mod plan_scope_tests;
+
+#[path = "multi_repo_e2e_tests.rs"]
+mod multi_repo_e2e_tests;
+
+#[path = "fix3_tests.rs"]
+mod fix3_tests;

@@ -139,6 +139,9 @@ pub(super) fn valid_ident(s: &str, allow_dash: bool) -> bool {
             .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
 }
 
+/// Tools that only the chief may have: they open an overlay for the user, or change the goal.
+const CHIEF_ONLY: [&str; 4] = ["ask_target_branch", "propose_goal", "clear_goal", "propose_git_init"];
+
 /// Parse every recognised file in `tree`. Files that fail validation are
 /// dropped and recorded in `warnings`.
 pub fn parse(tree: &Tree, warnings: &mut Vec<String>) -> Parsed {
@@ -151,9 +154,10 @@ pub fn parse(tree: &Tree, warnings: &mut Vec<String>) -> Parsed {
                 Err(e) => warnings.push(format!("{path}: {e}")),
             },
             ["roles", id, "tools.toml"] if valid_ident(id, true) => match parse_tools(text) {
-                // Only the chief may ask the user for the target branch.
-                Ok(tools) if *id != "chief" && tools.iter().any(|t| t.handler == "ask_target_branch") => {
-                    warnings.push(format!("{path}: ask_target_branch is a chief-only tool"))
+                // Only the chief may ask the user for a goal, clear it or suggest a git init.
+                Ok(tools) if *id != "chief" && tools.iter().any(|t| CHIEF_ONLY.contains(&t.handler.as_str())) => {
+                    let name = tools.iter().find(|t| CHIEF_ONLY.contains(&t.handler.as_str())).map(|t| t.handler.clone()).unwrap_or_default();
+                    warnings.push(format!("{path}: {name} is a chief-only tool"))
                 }
                 Ok(tools) => out.roles.entry((*id).to_string()).or_default().tools = Some(tools),
                 Err(e) => warnings.push(format!("{path}: {e}")),

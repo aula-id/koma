@@ -199,3 +199,17 @@ test("/lane's card reads from the same row as the box", () => {
     .toEqual({ name: "bob", mark: "◐", status: "t1 review", task: "login form · r2", stats: "$0.31" })
   expect(laneCard(table, undefined, undefined, "nobody", true)).toBeNull()
 })
+
+test("change_rows_carry_the_repo_with_several_repos", () => {
+  const lines: Line[] = [msg("coder-alice", call("1", "edit", { path: "src/login.tsx", old: "a", new: "a\nb" }))]
+  const holder = task("t2", "coding", "coder-alice", { repo: "player" })
+  const one = changeRows(lines, swarm([holder]))
+  expect(one[0]!.repo).toBeUndefined()
+  const several = { ...swarm([holder]), repos: [{ repo: "player", short: "player", branch: "", head: "", queue: 0, test_command: "" }, { repo: "app", short: "app", branch: "", head: "", queue: 0, test_command: "" }] }
+  const rows = changeRows(lines, several)
+  expect(rows[0]!.repo).toBe("player")
+  const text = changeLine(rows[0]!, 60, true, 5).map((s) => s.text).join("")
+  expect(text).toContain("alice t2  player · src/login.tsx")
+  // Single repo: the line is today's.
+  expect(changeLine(one[0]!, 60, true, 5).map((s) => s.text).join("")).not.toContain("·")
+})

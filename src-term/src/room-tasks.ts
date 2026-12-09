@@ -2,7 +2,7 @@ import type { LaneInfo, SpendInfo, SwarmStatus, SwarmTask, TaskDiff, TaskWhy } f
 import { clip, type Tone } from "./room-status.ts"
 import { money } from "./room-budget.ts"
 import { phaseRows, taskMark, taskWord } from "./room-swarm.ts"
-import { shortName } from "./room-agents.ts"
+import { shortName, tailPath } from "./room-agents.ts"
 
 /**
  * The `/tasks` dashboard (ultracode only) as plain data: the list, the menu a task offers in its
@@ -23,8 +23,21 @@ export function goalLine(swarm: SwarmStatus | undefined, spend: SpendInfo | null
   return `Goal  ${phases}${cost}${swarm?.goal_held ? " · paused" : ""}`
 }
 
-/** One task row, cut to `width`: `● t2  token refresh   alice  code    +120 −4  5f  $0.84`. */
-export function taskLine(task: SwarmTask, width: number): { text: string; tone: Tone } {
+/** Width of the repo column: a short name of at most 12 characters and a space. */
+export const REPO_COL = 13
+
+/** The short repo name a task row shows, or undefined (no column) unless the goal has several repos. */
+export function repoColumn(task: SwarmTask, swarm: SwarmStatus | undefined): string | undefined {
+  const repos = swarm?.repos
+  if (!repos || repos.length < 2) return undefined
+  const id = task.repo ?? ""
+  const short = repos.find((r) => r.repo === id)?.short || id.split("/").filter(Boolean).pop() || "."
+  return tailPath(short, REPO_COL - 1)
+}
+
+/** One task row, cut to `width`: `● t2  token refresh   alice  code    +120 −4  5f  $0.84`.
+ * With `repo` (several repos only) a short-name column follows the id: `● t2  player      token refresh …`. */
+export function taskLine(task: SwarmTask, width: number, repo?: string): { text: string; tone: Tone } {
   const mark = taskMark(task)
   const glyph = task.held ? "‖" : mark.glyph
   const word = (task.held ? "held" : taskWord(task)).padEnd(8)
@@ -32,9 +45,9 @@ export function taskLine(task: SwarmTask, width: number): { text: string; tone: 
   const files = (task.files ? `${task.files}f` : "").padEnd(4)
   const cost = money(task.spend_usd ?? 0).padStart(7)
   const owner = shortName(task.owner || "—").slice(0, 9).padEnd(9)
-  const fixed = 2 + 4 + 1 + 9 + 1 + 8 + 1 + 10 + 1 + 4 + 1 + 7 + 1
+  const fixed = 2 + 4 + 1 + 9 + 1 + 8 + 1 + 10 + 1 + 4 + 1 + 7 + 1 + (repo === undefined ? 0 : REPO_COL)
   const title = clip(task.title, Math.max(8, width - fixed)).padEnd(Math.max(8, Math.min(30, width - fixed)))
-  return { text: `${glyph} ${task.id.padEnd(4)}${title} ${owner} ${word} ${delta} ${files} ${cost}`.trimEnd(), tone: task.held ? "warn" : mark.tone }
+  return { text: `${glyph} ${task.id.padEnd(4)}${repo === undefined ? "" : repo.padEnd(REPO_COL)}${title} ${owner} ${word} ${delta} ${files} ${cost}`.trimEnd(), tone: task.held ? "warn" : mark.tone }
 }
 
 export type GoalAction = "hold" | "resume" | "drop" | "land"

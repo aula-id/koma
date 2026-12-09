@@ -57,14 +57,39 @@ additionalProperties = false
 avatar = { type = "string", description = "The coder to stop, such as coder" }
 
 [[tool]]
-name = "ask_target_branch"
-handler = "ask_target_branch"
-description = "Ask the user to confirm the branch the finished work lands on (the target branch). It writes nothing: the user answers on a card, and you see their answer as your next input. Call it when put_plan is refused for lack of a target; until they answer, stay read-only."
+name = "propose_goal"
+handler = "propose_goal"
+description = "Propose a goal for the team: which repos it covers and ONE branch name used in every repo (an existing branch, or a new one from each repo's current branch). It writes nothing: the user sees the goal on screen and answers y or n, and you see their answer as your next input. Until they say yes, put_plan and the coders are not available."
+[tool.schema]
+type = "object"
+required = ["repos", "branch", "reason"]
+additionalProperties = false
+[tool.schema.properties]
+repos = { type = "array", minItems = 1, items = { type = "string" }, description = "Repo names from the list in your prompt, or \"*\" for all of them" }
+branch = { type = "string", minLength = 1, maxLength = 200, description = "The one branch name for every repo, such as feat/login" }
+reason = { type = "string", minLength = 1, maxLength = 500 }
+
+[[tool]]
+name = "clear_goal"
+handler = "clear_goal"
+description = "Empty the goal. Allowed any time no work is in flight (refused while coders have started). Nothing is cleaned up: the old goal's worktrees and tasks stay until a new goal is confirmed."
 [tool.schema]
 type = "object"
 required = ["reason"]
 additionalProperties = false
 [tool.schema.properties]
+reason = { type = "string", minLength = 1, maxLength = 500 }
+
+[[tool]]
+name = "propose_git_init"
+handler = "propose_git_init"
+description = "Suggest running git init in a folder that is not a repository yet. It writes nothing and runs nothing: the user sees it on screen, and only their yes runs it. A new repo has no commits, so make a first commit before it can be in a goal."
+[tool.schema]
+type = "object"
+required = ["dir", "reason"]
+additionalProperties = false
+[tool.schema.properties]
+dir = { type = "string", minLength = 1, description = "The folder, relative to the workspace folder. \".\" is the workspace folder itself" }
 reason = { type = "string", minLength = 1, maxLength = 500 }
 
 [[tool]]
@@ -78,9 +103,9 @@ additionalProperties = false
 [tool.schema.properties]
 text = { type = "string", minLength = 1, maxLength = 4000 }
 
-# The Chief only manages: it reads, remembers, looks things up and delegates. Changing files,
-# running commands and driving the browser belong to the specialists. Schemas advertised to the model come from the compiled tools.
-# Every specialist gets the same host set, web and browser included.
+# With no goal the Chief is a normal coding agent in the folder: it reads, edits, runs commands and
+# (while no goal is in flight) uses git, like in a coding chat. With a goal it coordinates the coders and
+# leaves code changes to them. Schemas advertised to the model come from the compiled tools.
 [[tool]]
 name = "read"
 handler = "read"
@@ -190,5 +215,54 @@ type = "object"
 name = "load_image"
 handler = "load_image"
 description = "Look at an image file."
+[tool.schema]
+type = "object"
+
+[[tool]]
+name = "write"
+handler = "write"
+description = "Create or overwrite a file on this host."
+[tool.schema]
+type = "object"
+
+[[tool]]
+name = "edit"
+handler = "edit"
+description = "Edit a file on this host."
+[tool.schema]
+type = "object"
+
+[[tool]]
+name = "delete"
+handler = "delete"
+description = "Delete a file on this host."
+[tool.schema]
+type = "object"
+
+[[tool]]
+name = "bash"
+handler = "bash"
+description = "Run a foreground shell command on this host."
+[tool.schema]
+type = "object"
+
+[[tool]]
+name = "bash_output"
+handler = "bash_output"
+description = "Poll a background bash job."
+[tool.schema]
+type = "object"
+
+[[tool]]
+name = "bash_kill"
+handler = "bash_kill"
+description = "Stop a background bash job."
+[tool.schema]
+type = "object"
+
+[[tool]]
+name = "cd"
+handler = "cd"
+description = "Change this lane's working directory."
 [tool.schema]
 type = "object"

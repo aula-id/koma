@@ -231,13 +231,17 @@ pub fn build_record(kind: &str, args: &Args) -> Result<Map<String, Value>, Shelf
         }),
         "plan" => {
             let Some(Value::Array(tasks)) = args.get("tasks") else { return fail("tasks must be an array") };
-            json!({
+            let mut record = json!({
                 "kind": kind,
                 "goal": text(args, "goal", false, 20000)?,
                 "test_command": text(args, "test_command", false, 2000)?,
                 "tasks": tasks,
                 "updated": updated,
-            })
+            });
+            if let Some(commands) = args.get("test_commands").filter(|c| c.is_object()) {
+                record["test_commands"] = commands.clone();
+            }
+            record
         }
         "review" => {
             let verdict = text_req(args, "verdict", 16)?.to_lowercase();

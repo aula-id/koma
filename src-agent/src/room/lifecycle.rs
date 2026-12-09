@@ -81,10 +81,11 @@ pub fn summarize(db: &Path) -> WipeSummary {
             }
         }
     }
-    if let Some(env) = crate::room::ultra::env_of(&conn) {
+    for row in ustore::repo_rows(&conn).unwrap_or_default() {
+        let Some(env) = crate::room::ultra::env_for(&conn, &row.repo) else { continue };
         let integration = env.integration_branch();
-        if let Some(base) = ustore::meta_get(&conn, crate::room::ultra::META_BASE_COMMIT) {
-            out.integration_ahead = crate::gitx::numstat(&env.repo, &base, &format!("refs/heads/{integration}")).map(|(_, _, files)| files.len() as i64).unwrap_or(0);
+        if let Some(base) = row.base_commit.as_deref() {
+            out.integration_ahead += crate::gitx::numstat(&env.repo, base, &format!("refs/heads/{integration}")).map(|(_, _, files)| files.len() as i64).unwrap_or(0);
         }
     }
     out
@@ -134,10 +135,24 @@ pub fn mark_wiping(parent_dir: &Path, preset: &str, room: &str, next: Option<&st
 /// changes are destroyed; nothing is kept. A room without a git environment has nothing to do.
 pub fn destroy_git(db: &Path) -> Result<usize, String> {
     let Ok(conn) = rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) else { return Ok(0) };
-    let Some(env) = crate::room::ultra::env_of(&conn) else { return Ok(0) };
+    let Some(room) = crate::room::ultra::room_of_all(&conn) else { return Ok(0) };
     drop(conn);
-    // A test run in flight would hold the test worktree: stop it before anything is removed.
-    crate::room::git::testrun::kill_running(&env.worktrees_dir);
+    // A test run in flight would hold a test worktree: stop it before anything is removed.
+    crate::room::git::testrun::kill_running(&room.worktrees_dir);
+    let mut removed = 0;
+    // Every repo the room ever recorded, not only the ones in the current scope.
+    for env in room.repos.values() {
+        removed += destroy_repo(env)?;
+    }
+    Ok(removed)
+}
+
+/// Remove this room's worktrees and `ultra/<room8>/*` branches from one repo, under its lock. Returns the
+/// worktrees removed. A repo that is gone from disk has nothing to remove.
+pub fn destroy_repo(env: &crate::room::git::GitEnv) -> Result<usize, String> {
+    if !crate::gitx::is_repo(&env.repo) {
+        return Ok(0);
+    }
     let lock = crate::room::git::lock::for_dir(&env.repo).ok_or_else(|| "this folder is not a git repository".to_string())?;
     let _held = lock.acquire(crate::room::git::lock::ROOM_WAIT).map_err(|e| e.to_string())?;
     let mut removed = 0;

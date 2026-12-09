@@ -21,6 +21,9 @@ use crate::room::registry::{is_host_handler, Registry};
 use crate::room::shelf::Shelf;
 use crate::room::work::{Caller, Coordinator};
 
+/// Whether the lane `(avatar, kind)` may run git in bash now. Asked on every call.
+pub type GitGate = std::sync::Arc<dyn Fn(&str, LaneKind) -> bool + Send + Sync>;
+
 /// The seam to koma's built-in tools (`execute_tool`). The room runs its own
 /// tools; everything else goes here. The real implementation wraps a
 /// `ToolCtx`; tests use a stub.
@@ -40,6 +43,8 @@ pub trait BuiltinHost: Send + Sync {
     fn bind_registry(&self, _registry: std::sync::Arc<crate::room::registry::RegistryHandle>) {}
     /// Hands the host the function that says where each lane's tools are rooted (ultracode worktrees).
     fn bind_lane_roots(&self, _roots: crate::room::ultra::LaneRootFn) {}
+    /// Hands the host the function that says whether a lane may run git in bash now (the chief, with no goal in flight).
+    fn bind_git_gate(&self, _gate: GitGate) {}
     /// What a lane's system prompt says about skills: that they are found with `skill_find`, the
     /// pinned ones, and the bodies of those the lane has loaded. Empty when there are none.
     fn skills_note(&self, _avatar: &str, _kind: LaneKind) -> String {
@@ -366,6 +371,100 @@ impl RoomToolRouter {
         ToolRun { result: json!({ "ok": true, "note": "asked the user; wait for their answer" }).to_string(), ..Default::default() }
     }
 
+    /// The Chief proposes a goal: the repos and the one branch name. It writes nothing: the user sees the
+    /// overlay and answers y or n, and the answer reaches the Chief as its next input.
+    fn run_propose_goal(&self, args: &Value) -> ToolRun {
+        let fail = |text: String| ToolRun { result: format!("error: {text}"), ..Default::default() };
+        if !self.lane.is_chief {
+            return fail("only the Chief may propose a goal".to_string());
+        }
+        let Some(room) = self.coordinator.room_now() else { return fail(crate::room::ultra::NO_REPOS.to_string()) };
+        if room.repos.is_empty() {
+            return fail(crate::room::ultra::NO_REPOS.to_string());
+        }
+        let names: Vec<String> = args.get("repos").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
+        let branch = args.get("branch").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        let reason = args.get("reason").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        if names.is_empty() {
+            return fail("propose_goal needs at least one repo".to_string());
+        }
+        if branch.is_empty() {
+            return fail("propose_goal needs a branch name".to_string());
+        }
+        let scope = match crate::room::ultra::goal::resolve_repos(&room, &names) {
+            Ok(scope) => scope,
+            Err(e) => return fail(e),
+        };
+        if let Some(locked) = self.coordinator.goal_locked() {
+            return fail(locked);
+        }
+        self.tell_actor(ActorMsg::ProposeGoal { draft: crate::room::ultra::goal::GoalDraft { branch, scope, reason, by_chief: true } });
+        ToolRun {
+            result: json!({ "ok": true, "note": "The user sees the goal and answers y or n. Wait for their answer; it arrives as your next input." }).to_string(),
+            ..Default::default()
+        }
+    }
+
+    /// The Chief empties the goal. Allowed whenever no goal work is in flight; nothing is cleaned.
+    fn run_clear_goal(&self, args: &Value) -> ToolRun {
+        if !self.lane.is_chief {
+            return ToolRun { result: "error: only the Chief may clear the goal".to_string(), ..Default::default() };
+        }
+        let reason = args.get("reason").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        if reason.is_empty() {
+            return ToolRun { result: "error: clear_goal needs a reason".to_string(), ..Default::default() };
+        }
+        match self.coordinator.clear_goal_by_chief() {
+            Ok(()) => {
+                self.tell_actor(ActorMsg::ClearGoalByChief { reason });
+                ToolRun { result: json!({ "ok": true, "note": "The goal is cleared. Nothing was cleaned up: the old goal's worktrees and tasks stay until a new goal is confirmed." }).to_string(), ..Default::default() }
+            }
+            Err(e) => ToolRun { result: format!("error: {e}"), ..Default::default() },
+        }
+    }
+
+    /// The Chief suggests `git init` in a folder. Only the user's yes runs it, never the Chief.
+    fn run_propose_git_init(&self, args: &Value) -> ToolRun {
+        let fail = |text: String| ToolRun { result: format!("error: {text}"), ..Default::default() };
+        if !self.lane.is_chief {
+            return fail("only the Chief may propose git init".to_string());
+        }
+        let Some(room) = self.coordinator.room_now() else { return fail(crate::room::ultra::NO_REPOS.to_string()) };
+        let raw = args.get("dir").and_then(Value::as_str).unwrap_or("").trim();
+        let reason = args.get("reason").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        if raw.is_empty() || reason.is_empty() {
+            return fail("propose_git_init needs a dir and a reason".to_string());
+        }
+        let dir = if raw == "." { ".".to_string() } else { match crate::room::policy::paths::normalize(raw, Some(&room.root)) {
+            Ok(d) => d,
+            Err(e) => return fail(e),
+        } };
+        let path = if dir == "." { room.root.clone() } else { room.root.join(&dir) };
+        if !path.is_dir() {
+            return fail(format!("{dir} is not a folder here"));
+        }
+        if dir != "." && dir.split('/').count() > crate::room::git::discover::MAX_DEPTH {
+            return fail(format!("{dir} is too deep: repos are looked for at most {} folders down", crate::room::git::discover::MAX_DEPTH));
+        }
+        if crate::gitx::is_repo(&path) {
+            return fail(format!("{dir} is a git repository already, or inside one"));
+        }
+        // A folder that holds a repo (the root, when repos sit below it) or sits inside one is never a place to init.
+        let canon = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let here = canon(&path);
+        if room.repos.values().any(|env| {
+            let repo = canon(&env.repo);
+            repo.starts_with(&here) || here.starts_with(&repo)
+        }) {
+            return fail(format!("{dir} holds a git repository or is inside one: pick a folder with no repo in it"));
+        }
+        self.tell_actor(ActorMsg::ProposeGitInit { dir, reason });
+        ToolRun {
+            result: json!({ "ok": true, "note": "The user sees the git init and answers y or n. Wait for their answer; it arrives as your next input." }).to_string(),
+            ..Default::default()
+        }
+    }
+
     fn run_message_user(&self, args: &Value) -> ToolRun {
         match args.get("text").and_then(Value::as_str) {
             Some(text) if !text.trim().is_empty() => {
@@ -440,6 +539,12 @@ impl ToolRouter for RoomToolRouter {
             self.run_coordinator(name, &args)
         } else if name == "ask_target_branch" {
             self.run_ask_target(&args)
+        } else if name == "propose_goal" {
+            self.run_propose_goal(&args)
+        } else if name == "clear_goal" {
+            self.run_clear_goal(&args)
+        } else if name == "propose_git_init" {
+            self.run_propose_git_init(&args)
         } else if name == "message_user" {
             self.run_message_user(&args)
         } else if name == "room_stop" {
