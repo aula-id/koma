@@ -1,0 +1,33 @@
+---
+title: Ultracode
+description: A swarm of coders with review, tests and a merge queue.
+---
+
+# Ultracode
+
+:::warning[Not released yet]
+`/ultra` is hidden until it ships. Ultracode needs a git repository. The test, merge and land steps below are being finished. Re-check this page against the code before release.
+:::
+
+Ultracode is for bigger changes. The chief writes a plan of tasks. Coders work on them at the same time, each in its own worktree: a separate checkout of your repository. Your own folder is not touched until you say so.
+
+## The steps
+
+1. **Plan.** The chief writes tasks. Each names the files it owns and what it waits for. You can have any number of tasks.
+2. **Code.** Coders take tasks. Koma, not the model, makes every git commit. The helpers never run git.
+3. **Review.** A reviewer who did not write the code tries to find a reason it must not merge. A rejection sends the task back to its coder.
+4. **Test.** Koma runs your test command on the combined result. A tester also judges the tests. Both must pass.
+5. **Merge.** Passing tasks join an integration branch one at a time. Only code that was tested as merged is accepted.
+6. **Land.** At the end koma asks to fast-forward your target branch onto the result. The answer starts as No. Koma only fast-forwards, needs a clean working tree and never pushes.
+
+If two tasks conflict, the coder resolves it and the change is reviewed and tested again. If a task keeps failing, it is blocked and the chief asks you what to do.
+
+## Target branch
+
+As in Casual, nothing is written until the target branch is set. The plan starts from the tip of the target. `/target` sets it. The branch you land on is always this one.
+
+## Commands
+
+`/model`, `/minion`, `/preset`, `/status`, `/budget`, `/target`, `/checklist`, `/plan`, `/lane <name>`, `/queue`, `/land`, `/leave`.
+
+`/lane <name>` opens one helper's full conversation. `/queue` shows the merge queue. `/land` reopens the land question.

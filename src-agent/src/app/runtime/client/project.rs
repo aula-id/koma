@@ -722,6 +722,7 @@ fn push_snapshot_if_changed(
     };
     let sdlc_open = if is_sdlc { fg.sdlc_open } else { None };
     let sdlc_sealed = if is_sdlc { fg.sdlc_sealed } else { None };
+    let ultra = fg.ultra.as_ref().map(|m| m.preset.clone());
 
     // --- Snapshot (structural): fingerprint session + transcript + title + palette ---
     let fp = {
@@ -842,6 +843,7 @@ fn push_snapshot_if_changed(
         sdlc_branch.hash(&mut h);
         sdlc_open.hash(&mut h);
         sdlc_sealed.hash(&mut h);
+        ultra.hash(&mut h);
         h.finish()
     };
     if last.snapshot_fp == Some(fp) {
@@ -921,6 +923,7 @@ fn push_snapshot_if_changed(
         sdlc_branch.hash(&mut h);
         sdlc_open.hash(&mut h);
         sdlc_sealed.hash(&mut h);
+        ultra.hash(&mut h);
         h.finish()
     };
     let meta_unchanged = last.last_meta_fp == Some(meta_fp);
@@ -1056,6 +1059,7 @@ fn push_snapshot_if_changed(
                 sdlc_branch,
                 sdlc_open,
                 sdlc_sealed,
+                ultra,
             };
             if let Ok(json) = serde_json::to_string(&env) {
                 push(json);

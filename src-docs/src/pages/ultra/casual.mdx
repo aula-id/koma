@@ -1,0 +1,32 @@
+---
+title: Casual
+description: A small team working in your own folder.
+---
+
+# Casual
+
+:::warning[Not released yet]
+`/ultra` is hidden until it ships.
+:::
+
+Casual is the team for everyday work: a chief, a clerk and a coder. They work in your own folder, beside your chat.
+
+## Pick a branch first
+
+Before anyone can change a file, the room needs to know which branch the work is for. This is the target branch.
+
+Until you set it, the team can read and investigate but cannot write. Set it with `/target`, or answer the question the chief asks. koma lists your branches. If the folder is not a git repository, the target is simply the folder.
+
+If you switch branches in your own folder while the room is open, the target is cleared and queued code work is cancelled. The chief asks you again.
+
+`/checklist` shows what is set.
+
+## How it works
+
+You ask. The chief decides what the coder should do. Several coders can work side by side if you allow it with `/budget`. Each one owns separate files, and a change outside those files is refused.
+
+There is no review step and no merge queue. When the work is done, the chief tells you what changed. Commit it from your chat when you are happy.
+
+## Commands
+
+`/model`, `/minion`, `/preset`, `/status`, `/budget`, `/target`, `/checklist`, `/leave`.

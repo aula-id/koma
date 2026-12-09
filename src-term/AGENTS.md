@@ -572,3 +572,28 @@ is wrong.
   forbids screen-level save prompts). The footer must say `Discard (esc)`.
 - The suspended screen keeps `Exit (esc)`, because the button is labelled that
   way.
+
+## /ultra (dev-gated until the release flip; added beside `/security`, which is unchanged)
+
+Design and engine notes are in `docs/ARCH_ULTRA.md`. Until the release flip PR, everything below
+exists only when the coding daemon runs with `KOMA_ULTRA_DEV=1`. Without it `/ultra` is an
+ordinary unknown command, and `/security` behaves exactly as before. Do not edit the `/security`
+notes above for `/ultra` work.
+
+- Presets are `casual` (layout `chat`), `ultracode` (layout `swarm`) and `security`. The layout
+  comes from `hello.layout`, never from a client constant. Do not derive room ids in the client:
+  the coding snapshot field `ultra` (`{preset, room}`) says which room a chat remembers, and
+  `ultra_presets` carries the picker rows (including "you added" counts and `available`).
+- The first `/ultra` in a chat shows the picker inside `RoomScreen` before the open effect (hook
+  order matters, see `session-lifecycle.test.tsx`). Esc leaves nothing behind. A remote transport
+  refuses `/ultra`.
+- Vocabulary (people, tips, empty copy, ink, browse prefixes, the command list) comes from
+  `hello.lineup[]` and the manifest `commands`, keyed by `hello.preset`.
+- Confirm keys: every question that deletes or changes something has No as its default. Enter
+  and Esc mean No, `y` means Yes. This covers the `/preset` wipe, saves from `/minion` and
+  `/model`, `/budget` edits and Land.
+- Memory: the swarm grid shows at most 12 tiles and folds the rest; full views (`/lane`,
+  `/queue`, `/plan`) mount only while open. Keep `NODE_ENV=production` and the steady footprint
+  (`memoryFootprint`).
+- The web GUI is read-only: an `Ultra · <preset>` chip and the reply "/ultra opens in the
+  terminal (koma)." appear only when the snapshot carries `ultra`.
