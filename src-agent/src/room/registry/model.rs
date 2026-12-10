@@ -73,6 +73,7 @@ pub const KNOWN_HANDLERS: &[&str] = &[
     "group_nudge",
     "group_finish",
     "group_task_complete",
+    "task_retry",
     "message_user",
     "room_stop",
     "clerk_flag",

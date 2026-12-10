@@ -91,6 +91,7 @@ pub fn git_done(conn: &Connection, shelf: &Shelf, registry: &Registry, op_id: &s
             Ok(Vec::new())
         }
         (GitKind::CreateBranch, Err(e)) => Ok(vec![flag("chief", format!("the integration branch could not be created: {e}"))]),
+        (GitKind::RunTests, Ok(v)) if row.op.op_id.starts_with(gate::BASELINE) => Ok(gate::baseline_done(v)),
         (GitKind::RunTests, Ok(v)) => {
             // The run's output is kept on the shelf, written once this transaction has committed.
             let (key, body) = gate::run_note(&task_id, v);

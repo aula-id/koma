@@ -32,6 +32,11 @@ pub enum Effect {
     Git(crate::room::git::GitOp),
     /// Tell the Chief something needs it, as a clerk-style flag in its next input.
     Flag { avatar: String, severity: String, note: String },
+    /// Stop the lane that runs this assignment at its turn boundary: the run was closed in the store.
+    StopLane { assignment: String, avatar: String },
+    /// A line for the Chief's next turn that starts no turn by itself. `nonce` makes it land once,
+    /// even across a restart.
+    ChiefNote { work_id: String, nonce: String, text: String },
 }
 
 impl Effect {

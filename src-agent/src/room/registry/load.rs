@@ -140,7 +140,7 @@ pub(super) fn valid_ident(s: &str, allow_dash: bool) -> bool {
 }
 
 /// Tools that only the chief may have: they open an overlay for the user, or change the goal.
-const CHIEF_ONLY: [&str; 4] = ["ask_target_branch", "propose_goal", "clear_goal", "propose_git_init"];
+const CHIEF_ONLY: [&str; 5] = ["ask_target_branch", "propose_goal", "clear_goal", "propose_git_init", "task_retry"];
 
 /// Parse every recognised file in `tree`. Files that fail validation are
 /// dropped and recorded in `warnings`.

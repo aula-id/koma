@@ -565,7 +565,7 @@ fn a_crash_between_the_candidate_commit_and_its_journal_row_settles_from_the_tes
 
 /// One reconcile pass whose effects are handed back instead of run: the caller decides which ones
 /// the process lives to execute.
-fn tick_effects(r: &mut Rig) -> Vec<Effect> {
+pub(super) fn tick_effects(r: &mut Rig) -> Vec<Effect> {
     let busy = r.pending_avatars();
     let observe = |_: &str| Observation { queued: true, ..Observation::default() };
     r.co.reconcile(&mut r.rec, observe, &move |a: &str| !busy.iter().any(|b| b == a), 1).expect("reconcile").effects
@@ -573,7 +573,7 @@ fn tick_effects(r: &mut Rig) -> Vec<Effect> {
 
 /// Tick until a git op of `kind` is emitted, running every other effect; that op is returned unrun
 /// (the process dies holding it).
-fn run_until_held(r: &mut Rig, kind: GitKind) -> GitOp {
+pub(super) fn run_until_held(r: &mut Rig, kind: GitKind) -> GitOp {
     for _ in 0..12 {
         let fx = tick_effects(r);
         let (held, rest): (Vec<Effect>, Vec<Effect>) = fx.into_iter().partition(|e| matches!(e, Effect::Git(o) if o.kind == kind));
@@ -592,8 +592,9 @@ fn two_independent() -> Value {
     ])
 }
 
+/// The rows of `kind`, without the room's baseline run (it is not a task's).
 fn count(r: &Rig, kind: GitKind) -> usize {
-    r.rows().iter().filter(|row| row.op.kind == kind).count()
+    r.rows().iter().filter(|row| row.op.kind == kind && !row.op.op_id.starts_with(super::super::gate::BASELINE)).count()
 }
 
 #[test]
@@ -661,7 +662,7 @@ fn a_restart_between_the_test_run_intent_and_its_result_runs_it_again_once() {
     r2.settle();
     assert_eq!(count(&r2, GitKind::RunTests), 1);
     assert_eq!(r2.ran.iter().filter(|o| o.kind == GitKind::RunTests).count(), 1, "ran once after the restart");
-    assert_eq!(r2.rows().iter().find(|row| row.op.kind == GitKind::RunTests).map(|row| row.state.as_str()), Some("done"));
+    assert_eq!(r2.rows().iter().find(|row| row.op.kind == GitKind::RunTests && row.op.op_id.starts_with("tests:t1:")).map(|row| row.state.as_str()), Some("done"));
     assert_eq!(r2.task("t1").phase, phase::TESTING, "the tester is next, the lease is still held");
     assert_eq!(r2.co.active_work().expect("work").assignments.iter().filter(|a| a.kind == K::Test).count(), 1);
 }
@@ -749,7 +750,7 @@ fn the_tester_works_in_the_test_worktree_and_its_additions_are_committed_in_the_
     // The candidate is rebuilt with the new tests and run once more, with no second tester.
     r.settle();
     assert_eq!(r.rows().iter().filter(|row| row.op.kind == GitKind::BuildCandidate && row.state == "done").count(), 2);
-    assert_eq!(r.rows().iter().filter(|row| row.op.kind == GitKind::RunTests && row.state == "done").count(), 2);
+    assert_eq!(r.rows().iter().filter(|row| row.op.kind == GitKind::RunTests && row.state == "done" && row.op.op_id.starts_with("tests:t1:")).count(), 2);
     assert_eq!(r.started.iter().filter(|a| a.kind == K::Test).count(), 1);
     assert_eq!(r.task("t1").phase, phase::INTEGRATED);
 }

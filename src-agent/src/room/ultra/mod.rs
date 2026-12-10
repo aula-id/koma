@@ -28,6 +28,8 @@
 //! - [`land`]: landing the integrated work on the goal's branch.
 
 pub mod apply;
+pub mod chief_retry;
+pub mod chief_view;
 pub mod entry;
 pub mod gate;
 pub mod goal;
@@ -43,6 +45,7 @@ pub mod recover;
 pub mod stepper;
 pub mod swarm;
 pub mod store;
+pub mod testfail;
 pub mod user;
 
 use std::path::PathBuf;

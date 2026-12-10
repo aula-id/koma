@@ -387,13 +387,22 @@ pub fn put_plan(c: &PlanCtx<'_>) -> R<(Value, Vec<Effect>)> {
         "base": { "branch": base_branch, "commit": base_commit },
         "integration_branch": first_env.integration_branch(),
         "warnings": warnings,
-        "note": "Plan recorded. End your turn: coders start as they are free, and you are woken when tasks need you.",
+        "note": plan_note(&store::all_tasks(conn)?),
     });
     if !single {
         value["bases"] = json!(bases.iter().map(|(r, (b, s))| (r.clone(), json!({ "branch": b, "commit": s }))).collect::<serde_json::Map<_, _>>());
         value["integration_branches"] = json!(repos.iter().filter_map(|r| room.env(r).map(|e| (r.clone(), json!(e.integration_branch())))).collect::<serde_json::Map<_, _>>());
     }
     Ok((value, effects))
+}
+
+/// What the plan reply tells the chief to do next: end the turn, unless tasks are stuck and need it.
+pub(super) fn plan_note(tasks: &[store::Task]) -> String {
+    let blocked = tasks.iter().filter(|t| t.phase == store::phase::BLOCKED).count();
+    if blocked == 0 {
+        return "Plan recorded. End your turn: coders start as they are free, and you are woken when tasks need you.".to_string();
+    }
+    format!("Plan recorded. {blocked} task(s) are still blocked: retry or drop them (task_retry, or a drop in this plan).")
 }
 
 fn parse_drops(args: &Value) -> R<Vec<(String, String)>> {

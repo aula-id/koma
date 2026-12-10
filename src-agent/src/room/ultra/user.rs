@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use super::store::{self, phase, Task};
 use super::{latest_code, task_env, task_of_key, R};
+use super::gate::BASELINE;
 use crate::room::git::journal;
 use crate::room::shelf::Shelf;
 use crate::room::types::AssignmentStatus;
@@ -334,10 +335,15 @@ pub fn base_spec(spec: &str) -> &str {
 }
 
 /// Journal row kinds that belong to one task and carry its id as the second part of their id.
+pub const CHIEF_RETRIES: &str = "chief_retries:";
 const TASK_OPS: [&str; 11] = ["prepare", "commit", "cand", "tests", "ff", "release", "sync", "cstart", "cresolve", "tcommit", "drop"];
-const TASK_META: [&str; 5] = ["retest:", "fail_note:", "conflict_files:", "conflict_note:", "crun:"];
+const TASK_META: [&str; 8] = ["retest:", "fail_note:", "conflict_files:", "conflict_note:", "crun:", "tfail:", "tsig:", CHIEF_RETRIES];
 
 fn belongs(op_id: &str, task: &str) -> bool {
+    // `tests:base:<repo>:<head>` is the room's baseline run, not a run of a task that happens to be called `base`.
+    if op_id.starts_with(BASELINE) {
+        return false;
+    }
     let mut parts = op_id.split(':');
     matches!((parts.next(), parts.next()), (Some(kind), Some(t)) if TASK_OPS.contains(&kind) && t == task)
 }
@@ -550,7 +556,7 @@ pub struct TaskWhyView {
 /// A line is never longer than this in a `TaskWhy` frame.
 const LINE_MAX: usize = 500;
 
-fn short(text: &str, max: usize) -> String {
+pub(super) fn short(text: &str, max: usize) -> String {
     let t = text.trim();
     if t.chars().count() <= max {
         return t.to_string();

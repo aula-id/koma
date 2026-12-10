@@ -878,9 +878,13 @@ impl Coordinator {
         now_ms: u64,
     ) -> R<ReconcileOutcome> {
         let registry = self.registry.current();
-        reconciler.tick_with(&self.store, observe, now_ms, |conn, work| {
-            self.policy.dispatch(&DispatchCtx { conn, shelf: &self.shelf, registry: &registry, work, lane_idle: &lane_idle })
-        })
+        reconciler.tick_with_signals(
+            &self.store,
+            observe,
+            now_ms,
+            |conn, work| self.policy.dispatch(&DispatchCtx { conn, shelf: &self.shelf, registry: &registry, work, lane_idle: &lane_idle }),
+            |conn, work| self.policy.task_signals(conn, work),
+        )
     }
 
     /// A probe lane just wrote to the shelf. If it was a claim or its evidence,
@@ -908,7 +912,18 @@ impl Coordinator {
 
     fn dispatch(&self, caller: &Caller, tool: &str, args: &Value) -> R<Out> {
         match tool {
-            "group_status" => self.store.with_tx(|c| self.status(c)),
+            "group_status" => {
+                let task = args.get("task").and_then(Value::as_str).map(str::to_string);
+                self.store.with_tx(|c| self.status(c, task.as_deref()))
+            }
+            "task_retry" => {
+                require_chief(caller, "Only the coordinator may retry a task")?;
+                let retried = self.store.with_tx(|c| self.policy.task_retry(c, args))?;
+                // The runs the retry closed are stopped at their turn boundary, like the user's retry does.
+                let mut effects: Vec<Effect> = retried.closed.into_iter().map(|c| Effect::StopLane { assignment: c.assignment, avatar: c.avatar }).collect();
+                effects.extend(retried.effects);
+                Ok((retried.value, effects))
+            }
             "group_nudge" => {
                 require_chief(caller, "Only the coordinator may nudge")?;
                 let input: NudgeInput = parse(args)?;
@@ -970,7 +985,7 @@ impl Coordinator {
         super::goals::open_goals_of(&self.shelf)
     }
 
-    fn status(&self, conn: &Connection) -> R<Out> {
+    fn status(&self, conn: &Connection, task: Option<&str>) -> R<Out> {
         let active = store::active_work(conn)?;
         let queue: Vec<ReviewItem> = match &active {
             Some(w) => store::review_items(conn, &w.id)?,
@@ -985,10 +1000,19 @@ impl Coordinator {
             "slots": load.slots, "busy": load.busy, "waiting": load.waiting,
             "mem_available_gb": load.mem_available_gb, "events": load.events,
         });
-        Ok((
-            json!({ "confirmationQueue": queue, "openGoals": self.open_goals()?, "work": work, "resources": resources }),
-            Vec::new(),
-        ))
+        // A preset with tasks adds them to the answer and keeps the assignment prompts to their first line.
+        let tasks = self.policy.task_status(conn, &self.shelf, task)?;
+        let mut work = json!(work);
+        if tasks.is_some() {
+            crate::room::ultra::chief_view::cut_prompts(&mut work);
+        }
+        let mut status = json!({ "confirmationQueue": queue, "openGoals": self.open_goals()?, "work": work, "resources": resources });
+        if let (Some(extra), Some(map)) = (tasks, status.as_object_mut()) {
+            if let Some(extra) = extra.as_object() {
+                map.extend(extra.clone());
+            }
+        }
+        Ok((status, Vec::new()))
     }
 
     fn nudge(&self, conn: &Connection, input: NudgeInput) -> R<Out> {

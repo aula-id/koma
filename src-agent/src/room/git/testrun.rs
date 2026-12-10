@@ -252,11 +252,31 @@ pub fn excerpt(output: &str) -> String {
     tail(&lines[from..].join("\n"), 4096)
 }
 
+/// The test worktree, clean and detached at `commit`: made if it is not there, leftovers of the last
+/// lease swept away.
+fn put_on(env: &GitEnv, path: &Path, commit: &str) -> R<()> {
+    let sha = gitx::rev_parse(&env.repo, commit).ok_or_else(|| format!("'{commit}' is not a commit"))?;
+    if !gitx::is_worktree(&env.repo, path) {
+        let _ = gitx::worktree_prune(&env.repo);
+        std::fs::create_dir_all(&env.worktrees_dir).map_err(|e| format!("cannot create the worktrees folder: {e}"))?;
+        gitx::worktree_add_detached(&env.repo, path, &sha)?;
+    }
+    if gitx::has_merge_head(path) {
+        let _ = gitx::run_ok(path, &["merge", "--abort"]);
+    }
+    gitx::reset_clean_keep_caches(path)?;
+    gitx::checkout_detach(path, &sha)
+}
+
 /// Run the op `RunTests`: `{task, candidate, name, command, timeout_s}`. The test worktree must still
 /// hold the candidate. Returns `{exit_code, timed_out, skipped, command, output, candidate}`.
 pub fn run_tests(env: &GitEnv, op: &GitOp) -> R<Value> {
     let path = env.worktree_path(op.arg("name"))?;
     let candidate = op.arg("candidate");
+    // The baseline run has no candidate build before it: it puts the worktree on the head itself.
+    if op.args.get("baseline").and_then(Value::as_bool).unwrap_or(false) {
+        ops::with_repo_lock(env, || put_on(env, &path, candidate))?;
+    }
     let head = gitx::rev_parse(&path, "HEAD").ok_or_else(|| "the test worktree has no commit".to_string())?;
     if head != candidate {
         return Err(format!("the test worktree moved off the candidate ({head} is not {candidate})"));

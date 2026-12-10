@@ -15,11 +15,25 @@ assignments = { type = "array", minItems = 1, maxItems = 32, items = { type = "o
 [[tool]]
 name = "group_status"
 handler = "group_status"
-description = "Current work, assignments, confirmation queue and open trajectory goals."
+description = "Current work and the state of every task: its phase (queued, coding, review, rework, review_passed, testing, merge_ready, merging, conflict, blocked, integrated, dropped), review round, test failures, owner, why it is stuck (the block reason or the last test failure, shortened), what it depends on and what waits on it. Assignments show their first line only. Read the task phases first: a blocked task needs you. Pass task=<id> for one task's whole history (reviews, test runs with their failing output, conflicts, retries)."
 [tool.schema]
 type = "object"
 additionalProperties = false
 [tool.schema.properties]
+task = { type = "string", description = "A task id: return that task's full history instead of the overview" }
+
+[[tool]]
+name = "task_retry"
+handler = "task_retry"
+description = "Send a blocked task on again. mode=retest keeps the task's branch and sends it back to the test gate: use it when the cause was the test setup (a broken test command, a missing tool), after you have fixed that. mode=redo throws the branch away and queues the task again as new, on another coder if there is one: use it when the work itself was wrong, and say what to do differently in note. At most 2 retries per task; after that tell the user with message_user. A task the user holds is not touched."
+[tool.schema]
+type = "object"
+required = ["id", "mode"]
+additionalProperties = false
+[tool.schema.properties]
+id = { type = "string", minLength = 1, description = "The task id from group_status" }
+mode = { type = "string", enum = ["retest", "redo"] }
+note = { type = "string", maxLength = 2000, description = "For redo: what the coder should do differently" }
 
 [[tool]]
 name = "group_nudge"

@@ -96,6 +96,7 @@ const COORDINATOR_TOOLS: &[&str] = &[
     "group_nudge",
     "group_finish",
     "group_task_complete",
+    "task_retry",
 ];
 
 fn is_shelf_tool(name: &str) -> bool {

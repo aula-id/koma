@@ -113,15 +113,20 @@ impl RoomActor {
         self.finish_removal(out);
     }
 
+    /// The run of `assignment` was closed in the store: stop its lane at its turn boundary.
+    pub(super) fn stop_closed(&mut self, assignment: &str, avatar: &str) {
+        self.assignment_lane.remove(assignment);
+        if let Some(lane) = self.lanes.get_mut(&Slot::new(avatar, LaneKind::Work)).filter(|l| !l.ended && l.assignment_id.as_deref() == Some(assignment)) {
+            let _ = lane.inject.send(LaneInput::Stop);
+        }
+    }
+
     /// A drop or a retry settled in the database: stop the lanes it closed at their turn boundary,
     /// answer the client, and wake the chief once when the user dropped something.
     fn finish_removal(&mut self, out: Outcome) {
         self.refresh_holds();
         for Closed { assignment, avatar } in &out.closed {
-            self.assignment_lane.remove(assignment);
-            if let Some(lane) = self.lanes.get_mut(&Slot::new(avatar, LaneKind::Work)).filter(|l| !l.ended && l.assignment_id.as_deref() == Some(assignment.as_str())) {
-                let _ = lane.inject.send(LaneInput::Stop);
-            }
+            self.stop_closed(assignment, avatar);
         }
         // A request that was still waiting for a slot has nothing to start any more.
         self.purge_unpending();

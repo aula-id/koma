@@ -92,6 +92,9 @@ pub fn new_assignment(conn: &Connection, work: &Work, avatar: &str, kind: Assign
     Ok(a)
 }
 
+/// Who a block flag names: the room and the task in its text, never the coder the task was with.
+pub const ROOM: &str = "room";
+
 fn flag(avatar: &str, note: String) -> Effect {
     Effect::Flag { avatar: avatar.to_string(), severity: "warn".to_string(), note }
 }
@@ -197,9 +200,9 @@ fn code_complete(c: &StepCtx<'_>, t: &Task) -> R<Vec<Effect>> {
     }
     let owner = t.owner.clone().unwrap_or_default();
     if a.status != AssignmentStatus::Completed || a.outcome != Some(Outcome::Passed) {
-        let why = format!("{} ended its run on task {} without a passing result ({:?}, {:?}).", owner, t.id, a.status, a.outcome);
+        let why = format!("the run of {} on task {} ended without a passing result ({:?}, {:?}).", owner, t.id, a.status, a.outcome);
         store::block(c.conn, &t.id, &why)?;
-        return Ok(vec![flag(&owner, why)]);
+        return Ok(vec![flag(ROOM, why)]);
     }
     let op_id = format!("commit:{}:{n}", t.id);
     if journal::exists(c.conn, &op_id) {
@@ -231,7 +234,7 @@ fn review(c: &StepCtx<'_>, t: &Task, cfg: &super::Cfg, used: &mut HashSet<String
     if !rejects.is_empty() {
         let must_fix = must_fix_of(c, &t.id, &rejects);
         let mut fx = vec![task_note(t, "review-failed", &round.to_string(), format!("{} needs changes from review", t.id))];
-        fx.extend(rework(c, t, cfg, must_fix)?);
+        fx.extend(rework(c, t, cfg, must_fix, Cause::Review)?);
         return Ok(fx);
     }
     let reviews = reviews_of(c.work, &t.id, round);
@@ -246,7 +249,7 @@ fn review(c: &StepCtx<'_>, t: &Task, cfg: &super::Cfg, used: &mut HashSet<String
     if reviews.len() >= 4 {
         let why = format!("reviewers ended {} times on task {} without a verdict.", reviews.len(), t.id);
         store::block(c.conn, &t.id, &why)?;
-        return Ok(vec![flag("code-reviewer", why)]);
+        return Ok(vec![flag(ROOM, why)]);
     }
     // Independence: never the author, and never someone who already voted this round.
     let roles = crate::room::policy::resolve(&c.registry.preset.workflow)
@@ -316,14 +319,33 @@ pub(super) fn must_fix_for(shelf: &crate::room::shelf::Shelf, task: &str, voter:
     out
 }
 
-/// A rejected task goes back to its author for another run, or blocks past the limit.
-pub(super) fn rework(c: &StepCtx<'_>, t: &Task, cfg: &super::Cfg, must_fix: Vec<String>) -> R<Vec<Effect>> {
+/// Why a task goes back to its author. Each cause has its own count and its own limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cause {
+    /// A reviewer's rejection, or the daemon's ownership check.
+    Review,
+    /// The project's tests, or the tester, failed on the task.
+    Tests,
+}
+
+/// A rejected task goes back to its author for another run, or blocks past the limit. The review
+/// round counts every return; the failures of the tests are counted apart (`tfail:`), so the rejections
+/// are the rounds that are not test failures, and a failing test run never uses up a review.
+pub(super) fn rework(c: &StepCtx<'_>, t: &Task, cfg: &super::Cfg, must_fix: Vec<String>, cause: Cause) -> R<Vec<Effect>> {
     let next = t.review_round + 1;
     let owner = t.owner.clone().unwrap_or_default();
-    if next > cfg.max_review_rounds {
-        let why = format!("task {} was rejected {} times (limit {}): {}", t.id, next, cfg.max_review_rounds, must_fix.join("; "));
+    let test_fails = super::chief_view::test_failures(c.conn, &t.id);
+    let (count, what) = match cause {
+        Cause::Review => (next.saturating_sub(test_fails), "was rejected"),
+        Cause::Tests => (test_fails + 1, "failed its tests"),
+    };
+    if count > cfg.max_review_rounds {
+        let why = format!("task {} {what} {} times (limit {}): {}", t.id, count, cfg.max_review_rounds, must_fix.join("; "));
         store::block(c.conn, &t.id, &why)?;
-        return Ok(vec![flag(&owner, why)]);
+        return Ok(vec![flag(ROOM, why)]);
+    }
+    if cause == Cause::Tests {
+        store::meta_set(c.conn, &format!("tfail:{}", t.id), &count.to_string())?;
     }
     store::set_review_round(c.conn, &t.id, next)?;
     store::set_phase(c.conn, &t.id, phase::REWORK)?;

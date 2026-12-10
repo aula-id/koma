@@ -1044,6 +1044,13 @@ impl RoomActor {
                     self.inbox.push(InboxItem::ClerkFlag { avatar, severity, note });
                     self.maybe_start_chief();
                 }
+                Effect::StopLane { assignment, avatar } => self.stop_closed(&assignment, &avatar),
+                Effect::ChiefNote { work_id, nonce, text } => {
+                    // It rides with the next turn something else starts: no `maybe_start_chief`.
+                    if self.coordinator.store().remember_nonce(&work_id, &nonce).unwrap_or(true) {
+                        self.inbox.push(InboxItem::Note { text });
+                    }
+                }
                 Effect::Steer { avatar, text } => {
                     // A waiting lane has nothing to steer yet: the text goes with its first turn.
                     if !self.admission.steer(&avatar, &text) {

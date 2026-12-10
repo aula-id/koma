@@ -294,6 +294,18 @@ impl PresetPolicy for UltracodePolicy {
         ultra::recover::recover(conn, shelf, registry)
     }
 
+    fn task_signals(&self, conn: &Connection, work: &Work) -> R<crate::room::transition::TaskSignals> {
+        ultra::chief_view::signals(conn, work)
+    }
+
+    fn task_status(&self, conn: &Connection, shelf: &Shelf, task: Option<&str>) -> R<Option<Value>> {
+        ultra::chief_view::view(conn, shelf, task).map(Some)
+    }
+
+    fn task_retry(&self, conn: &Connection, args: &Value) -> R<ultra::chief_retry::ChiefRetry> {
+        ultra::chief_retry::task_retry(conn, args)
+    }
+
     fn chief_addon(&self, conn: &Connection, registry: &Registry) -> Option<String> {
         ultra::goal::chief_addon(conn, registry)
     }

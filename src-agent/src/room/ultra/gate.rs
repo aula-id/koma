@@ -18,9 +18,9 @@ use std::collections::HashSet;
 use rusqlite::Connection;
 use serde_json::{json, Value};
 
-use super::stepper::{must_fix_of, new_assignment, rework, start, task_note, StepCtx};
+use super::stepper::{must_fix_of, new_assignment, rework, start, task_note, Cause, StepCtx, ROOM};
 use super::store::{self, phase, Task};
-use super::{code_key, latest_code, room_of, task_env, test_key, test_record_key, tests_of, Cfg, R};
+use super::{code_key, latest_code, room_of, task_env, test_key, test_record_key, tests_of, testfail, Cfg, R};
 use crate::room::git::testrun;
 use crate::room::git::{journal, GitEnv, GitKind, GitOp};
 use crate::room::types::{AssignmentKind, AssignmentStatus, Outcome};
@@ -30,6 +30,8 @@ use crate::room::work::{Audience, Effect};
 const INFRA_TRIES: usize = 2;
 /// How many tester runs may end without a report before the task blocks.
 const TESTER_TRIES: usize = 3;
+/// The journal id prefix of the baseline run: the test command on the integration head before any task.
+pub const BASELINE: &str = "tests:base:";
 /// The meta key that marks a task whose candidate was rebuilt because the integration head moved.
 fn retest_key(task: &str) -> String {
     format!("retest:{task}")
@@ -94,8 +96,46 @@ pub fn step(c: &StepCtx<'_>, cfg: &Cfg, used: &mut HashSet<String>) -> R<Vec<Eff
         }
     }
     fx.extend(merge_queue(c, &holds)?);
+    fx.extend(baseline(c, cfg)?);
     fx.extend(grant(c, &holds)?);
     Ok(fx)
+}
+
+// ---- the baseline ----
+
+/// The test command, run once on each repo's unchanged integration head before any task is tested, so a
+/// command that is broken on its own is found before a coder is blamed for it. It uses the test worktree,
+/// so it runs only while no task holds the lease, and a task waits for it (`grant`). Coding does not wait.
+fn baseline(c: &StepCtx<'_>, cfg: &Cfg) -> R<Vec<Effect>> {
+    let tasks = store::tasks_of(c.conn, &c.work.id)?;
+    let repos: std::collections::BTreeSet<&str> = tasks.iter().map(|t| t.repo.as_str()).collect();
+    let mut fx = Vec::new();
+    for repo in repos {
+        let command = store::repo_get(c.conn, repo, store::RepoCol::TestCommand).unwrap_or_default();
+        let Some(head) = int_head(c.conn, repo).filter(|_| !command.trim().is_empty()) else { continue };
+        // Once per repo, and only while the head is the one the goal started on.
+        if tasks.iter().any(|t| t.repo == repo && matches!(t.phase.as_str(), phase::TESTING | phase::MERGING | phase::INTEGRATED)) || !journal::with_prefix(c.conn, &format!("{BASELINE}{repo}:"))?.is_empty() {
+            continue;
+        }
+        let Some(worktree) = room_of(c.conn).and_then(|room| room.env(repo).map(|e| e.test_worktree_name())) else { continue };
+        let op = GitOp {
+            op_id: format!("{BASELINE}{repo}:{head}"),
+            kind: GitKind::RunTests,
+            args: json!({ "task": "", "candidate": head, "name": worktree, "command": command, "timeout_s": cfg.timeout_s, "baseline": true }),
+        }
+        .in_repo(repo);
+        journal::insert_intent(c.conn, &op)?;
+        fx.push(Effect::Git(op));
+    }
+    Ok(fx)
+}
+
+/// A finished baseline run: the chief is told when the command is broken on the unchanged code.
+pub fn baseline_done(ran: &Value) -> Vec<Effect> {
+    match testfail::baseline_problem(ran) {
+        Some(problem) => vec![flag(ROOM, format!("the test command is broken on the unchanged code: {problem}. Nobody has changed anything yet, so this is not the coders' doing: find out how the tests are run (put_plan again with a corrected test_command), before tasks are tested."))],
+        None => Vec::new(),
+    }
 }
 
 // ---- the lease ----
@@ -108,6 +148,10 @@ fn grant(c: &StepCtx<'_>, holds: &super::user::Holds) -> R<Vec<Effect>> {
     // One lease per repo: the repos share no worktree, ref or lock.
     for repo in repos {
         if tasks.iter().any(|t| t.repo == repo && t.phase == phase::TESTING) {
+            continue;
+        }
+        // The baseline run holds the test worktree until it is done.
+        if journal::with_prefix(c.conn, &format!("{BASELINE}{repo}:"))?.iter().any(|r| r.state == journal::INTENT) {
             continue;
         }
         let Some(next) = tasks.iter().filter(|t| t.repo == repo && t.phase == phase::REVIEW_PASSED && !holds.has(&t.id)).min_by_key(|t| (t.updated, t.seq)) else { continue };
@@ -144,7 +188,7 @@ fn testing(c: &StepCtx<'_>, t: &Task, cfg: &Cfg, used: &mut HashSet<String>) -> 
         journal::FAILED => {
             if failed(c.conn, &cand_prefix) >= INFRA_TRIES {
                 let why = format!("the candidate for task {} could not be built {} times: {}", t.id, INFRA_TRIES, cand.result.unwrap_or_default());
-                return block(c, t, "chief", why);
+                return block(c, t, ROOM, why);
             }
             let Some(onto) = int_head(c.conn, &t.repo) else { return Ok(Vec::new()) };
             return emit_candidate(c, &env, t, &onto);
@@ -160,6 +204,7 @@ fn testing(c: &StepCtx<'_>, t: &Task, cfg: &Cfg, used: &mut HashSet<String>) -> 
     let retest = store::meta_get(c.conn, &retest_key(&t.id)).is_some();
 
     // (a) the daemon's own test run.
+    let mut zero_tests: Option<String> = None;
     let tests_prefix = format!("tests:{}:", t.id);
     if !(retest && !cfg.retest_on_move) {
         match journal::get(c.conn, &format!("{tests_prefix}{k}"))? {
@@ -179,7 +224,7 @@ fn testing(c: &StepCtx<'_>, t: &Task, cfg: &Cfg, used: &mut HashSet<String>) -> 
             Some(row) if row.state == journal::INTENT => return Ok(Vec::new()),
             Some(row) if row.state == journal::FAILED => {
                 if failed(c.conn, &tests_prefix) >= INFRA_TRIES {
-                    return block(c, t, "chief", format!("the test run for task {} could not be started {} times: {}", t.id, INFRA_TRIES, row.result.unwrap_or_default()));
+                    return block(c, t, ROOM, format!("the test run for task {} could not be started {} times: {}", t.id, INFRA_TRIES, row.result.unwrap_or_default()));
                 }
                 // The next build gives the run a fresh id.
                 return emit_candidate(c, &env, t, &int_head(c.conn, &t.repo).unwrap_or(onto));
@@ -188,12 +233,21 @@ fn testing(c: &StepCtx<'_>, t: &Task, cfg: &Cfg, used: &mut HashSet<String>) -> 
                 let ran = result_of(&row);
                 let code = ran.get("exit_code").and_then(Value::as_i64);
                 let timed_out = ran.get("timed_out").and_then(Value::as_bool).unwrap_or(false);
+                let command = ran.get("command").and_then(Value::as_str).unwrap_or("");
+                let output = ran.get("output").and_then(Value::as_str).unwrap_or("");
                 if timed_out || code != Some(0) {
-                    let command = ran.get("command").and_then(Value::as_str).unwrap_or("");
-                    let output = ran.get("output").and_then(Value::as_str).unwrap_or("");
                     let how = if timed_out { format!("timed out after {} s", cfg.timeout_s) } else { format!("exited {}", code.map_or("abnormally".to_string(), |c| c.to_string())) };
                     let finding = format!("the project's tests failed on your task merged onto the integration branch (`{command}` {how}):\n{}", testrun::excerpt(output));
-                    return failed_tests(c, t, cfg, retest, finding);
+                    // A command that never got to run, or the same failure on the same code, says nothing about the code.
+                    let broken = match (timed_out, testfail::setup_problem(code, output)) {
+                        (true, _) => None,
+                        (false, Some(problem)) => Some(problem),
+                        (false, None) => repeated_failure(c, t, &onto, output)?,
+                    };
+                    return failed_tests(c, t, cfg, retest, finding, broken);
+                }
+                if !ran.get("skipped").and_then(Value::as_bool).unwrap_or(false) && testfail::zero_tests(output) {
+                    zero_tests = Some(format!("`{command}` exited 0 but ran 0 tests"));
                 }
             }
         }
@@ -205,8 +259,8 @@ fn testing(c: &StepCtx<'_>, t: &Task, cfg: &Cfg, used: &mut HashSet<String>) -> 
             Stage::Wait(fx) => return Ok(fx),
             Stage::Rework(must_fix) => {
                 let round = format!("{}.{}", t.review_round, t.conflict_round);
-                let mut fx = vec![task_note(t, "tests-failed", &round, format!("{} tests failed", t.id))];
-                fx.extend(rework(c, t, cfg, must_fix)?);
+                let mut fx = vec![task_note(t, "tests-failed", &round, format!("{} tests failed", t.id)), chief_note(c, t, &round, &must_fix.join("; "))];
+                fx.extend(rework(c, t, cfg, must_fix, Cause::Tests)?);
                 return Ok(fx);
             }
             Stage::Rebuild => {
@@ -216,22 +270,61 @@ fn testing(c: &StepCtx<'_>, t: &Task, cfg: &Cfg, used: &mut HashSet<String>) -> 
             Stage::Pass => {}
         }
     }
+    // The run's tests, the tester's included, are none: a pass that tested nothing is no pass.
+    if let Some(why) = zero_tests {
+        let finding = format!("the test run on task {} proves nothing: {why}", t.id);
+        return setup_broken(c, t, &why, &finding);
+    }
     pass(c, t, &candidate, &onto)
 }
 
-/// A failing run goes back to the author as a rework, and counts toward the review rounds. A
-/// candidate rebuilt after the integration moved goes back as a merge instead: the author's lane may
-/// have moved on, and the merge puts it back on the task's branch with the new head merged in.
-fn failed_tests(c: &StepCtx<'_>, t: &Task, cfg: &Cfg, retest: bool, finding: String) -> R<Vec<Effect>> {
+/// The same failing output on the same task head and the same integration head as the failure before:
+/// nothing the coder can change is left to try. `None` for a first sight. Remembers this one.
+pub(super) fn repeated_failure(c: &StepCtx<'_>, t: &Task, onto: &str, output: &str) -> R<Option<String>> {
+    let key = format!("tsig:{}", t.id);
+    let sig = testfail::signature(t.head_commit.as_deref().unwrap_or(""), onto, output);
+    let again = store::meta_get(c.conn, &key).as_deref() == Some(sig.as_str());
+    store::meta_set(c.conn, &key, &sig)?;
+    Ok(again.then(|| "the same failure came back on code that did not change".to_string()))
+}
+
+/// The test setup is broken, not the task: block it for the room and the chief. The coder is not told to
+/// rework, and nothing is counted against it.
+fn setup_broken(c: &StepCtx<'_>, t: &Task, why: &str, finding: &str) -> R<Vec<Effect>> {
+    let reason = format!(
+        "task {} is stuck on the test setup, not on its code ({why}). Look at how the tests are run (the test command, the toolchain); retry the task with task_retry (mode retest) once that is fixed. The run said: {}",
+        t.id,
+        testfail::excerpt(finding)
+    );
+    block(c, t, ROOM, reason)
+}
+
+/// A failing run goes back to the author as a rework, and counts toward the test failures (apart from
+/// the review rounds). A candidate rebuilt after the integration moved goes back as a merge instead: the
+/// author's lane may have moved on, and the merge puts it back on the task's branch with the new head
+/// merged in. A run that failed for the test setup (`broken`) blocks the task for the chief instead.
+fn failed_tests(c: &StepCtx<'_>, t: &Task, cfg: &Cfg, retest: bool, finding: String, broken: Option<String>) -> R<Vec<Effect>> {
     store::meta_set(c.conn, &format!("fail_note:{}", t.id), &finding)?;
+    if let Some(why) = broken {
+        return setup_broken(c, t, &why, &finding);
+    }
     let round = format!("{}.{}", t.review_round, t.conflict_round);
-    let mut fx = vec![task_note(t, "tests-failed", &round, format!("{} tests failed", t.id))];
+    let mut fx = vec![task_note(t, "tests-failed", &round, format!("{} tests failed", t.id)), chief_note(c, t, &round, &finding)];
     if retest {
         fx.extend(to_conflict(c, t, cfg, Some(finding))?);
     } else {
-        fx.extend(rework(c, t, cfg, vec![finding])?);
+        fx.extend(rework(c, t, cfg, vec![finding], Cause::Tests)?);
     }
     Ok(fx)
+}
+
+/// What the chief reads of a test failure on its next turn: one per task per round, never a turn of its own.
+fn chief_note(c: &StepCtx<'_>, t: &Task, round: &str, finding: &str) -> Effect {
+    Effect::ChiefNote {
+        work_id: c.work.id.clone(),
+        nonce: format!("ultra-testfail:{}:{}:{round}", c.work.id, t.id),
+        text: format!("Tests failed on task {} (round {round}, coder {}): {}", t.id, t.owner.as_deref().unwrap_or("-"), testfail::excerpt(finding)),
+    }
 }
 
 enum Stage {
@@ -253,7 +346,7 @@ fn tester(c: &StepCtx<'_>, t: &Task, cfg: &Cfg, used: &mut HashSet<String>, k: u
         if runs.len() >= TESTER_TRIES {
             let why = format!("the tester ended {} times on task {} without a report.", runs.len(), t.id);
             store::block(c.conn, &t.id, &why)?;
-            return Ok(Stage::Wait(vec![flag("code-tester", why)]));
+            return Ok(Stage::Wait(vec![flag(ROOM, why)]));
         }
         return Ok(Stage::Wait(start_tester(c, t, used, runs.len() + 1)?));
     };
@@ -277,7 +370,7 @@ fn tester(c: &StepCtx<'_>, t: &Task, cfg: &Cfg, used: &mut HashSet<String>, k: u
         Some((_, row)) if failed(c.conn, &prefix) >= INFRA_TRIES => {
             let why = format!("the tester's tests for task {} could not be committed {} times: {}", t.id, INFRA_TRIES, row.result.unwrap_or_default());
             store::block(c.conn, &t.id, &why)?;
-            Ok(Stage::Wait(vec![flag("chief", why)]))
+            Ok(Stage::Wait(vec![flag(ROOM, why)]))
         }
         found => {
             let attempt = found.map_or(0, |(n, _)| n) + 1;
@@ -382,13 +475,12 @@ fn conflict_found(c: &StepCtx<'_>, t: &Task, cfg: &Cfg, built: &Value) -> R<Vec<
 /// The task goes back to its author to merge the integration head in, or blocks past the limit.
 fn to_conflict(c: &StepCtx<'_>, t: &Task, cfg: &Cfg, note: Option<String>) -> R<Vec<Effect>> {
     let next = t.conflict_round + 1;
-    let owner = t.owner.clone().unwrap_or_default();
     if next > cfg.max_conflict_rounds {
         let why = format!(
             "task {} could not be merged after {} conflict rounds (limit {}). Re-split it, drop it with a reason, or ask the user.",
             t.id, t.conflict_round, cfg.max_conflict_rounds
         );
-        return block(c, t, &owner, why);
+        return block(c, t, ROOM, why);
     }
     store::set_conflict_round(c.conn, &t.id, next)?;
     store::set_phase(c.conn, &t.id, phase::CONFLICT)?;
@@ -426,7 +518,7 @@ fn conflict(c: &StepCtx<'_>, t: &Task) -> R<Vec<Effect>> {
         Some((_, row)) if row.state == journal::INTENT => Ok(Vec::new()),
         Some((n, row)) if row.state == journal::FAILED => {
             if failed(c.conn, &start_prefix) >= INFRA_TRIES {
-                return block(c, t, &owner, format!("the merge into task {}'s branch could not start {} times: {}", t.id, INFRA_TRIES, row.result.unwrap_or_default()));
+                return block(c, t, ROOM, format!("the merge into task {}'s branch could not start {} times: {}", t.id, INFRA_TRIES, row.result.unwrap_or_default()));
             }
             if !author_free(c, t)? {
                 return Ok(Vec::new());
@@ -443,7 +535,7 @@ fn conflict(c: &StepCtx<'_>, t: &Task) -> R<Vec<Effect>> {
             }
             if run.status != AssignmentStatus::Completed || run.outcome != Some(Outcome::Passed) {
                 let why = format!("{owner} ended its merge run on task {} without a passing result ({:?}, {:?}).", t.id, run.status, run.outcome);
-                return block(c, t, &owner, why);
+                return block(c, t, ROOM, why);
             }
             let op_id = format!("cresolve:{}:{cr}:{n}", t.id);
             if journal::exists(c.conn, &op_id) {
@@ -603,7 +695,8 @@ pub fn final_test_refusal(conn: &Connection) -> R<()> {
 pub fn final_test_refusal_of(conn: &Connection, repo: &str) -> R<()> {
     let Some(head) = int_head(conn, repo) else { return Ok(()) };
     let mut latest: Option<Value> = None;
-    for row in journal::with_prefix_in(conn, "tests:", repo)?.into_iter().filter(|r| r.state == journal::DONE) {
+    // The baseline run is the room's own, on a head before any task: it is not a task's run.
+    for row in journal::with_prefix_in(conn, "tests:", repo)?.into_iter().filter(|r| r.state == journal::DONE && !r.op.op_id.starts_with(BASELINE)) {
         let v = result_of(&row);
         if v.get("candidate").and_then(Value::as_str) == Some(head.as_str()) {
             latest = Some(v);

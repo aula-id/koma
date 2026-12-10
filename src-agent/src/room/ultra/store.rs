@@ -371,6 +371,18 @@ pub fn clear_all_votes(conn: &Connection, task: &str) -> R<()> {
 }
 
 /// Forget a round's votes: after a conflict resolution the new head is judged afresh.
+/// Forget the testers' pass and fail verdicts of a task, whatever the round (the chief sent it back to the gate).
+pub fn clear_test_votes(conn: &Connection, task: &str) -> R<()> {
+    conn.execute("DELETE FROM ultra_votes WHERE task_id = ?1 AND verdict IN ('pass', 'fail')", params![task]).map_err(err)?;
+    Ok(())
+}
+
+/// A task leaves the blocked state for `phase`, its block reason cleared.
+pub fn unblock(conn: &Connection, id: &str, phase: &str) -> R<()> {
+    conn.execute("UPDATE ultra_tasks SET phase = ?2, drop_reason = NULL, updated = ?3 WHERE id = ?1", params![id, phase, now_ms()]).map_err(err)?;
+    Ok(())
+}
+
 pub fn clear_votes(conn: &Connection, task: &str, round: u32) -> R<()> {
     conn.execute("DELETE FROM ultra_votes WHERE task_id = ?1 AND round = ?2", params![task, round as i64]).map_err(err)?;
     Ok(())

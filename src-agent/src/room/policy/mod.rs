@@ -236,6 +236,20 @@ pub trait PresetPolicy: Send + Sync {
     fn chief_addon(&self, _conn: &Connection, _registry: &Registry) -> Option<String> {
         None
     }
+    /// What this preset's tasks add to the wake decision (a blocked task, a task still testing).
+    /// Empty for a preset without tasks: its batches then classify by their assignments alone.
+    fn task_signals(&self, _conn: &Connection, _work: &Work) -> R<crate::room::transition::TaskSignals> {
+        Ok(Default::default())
+    }
+    /// The chief's task-aware part of `group_status`: every task, or with `task` that one's history.
+    /// `None` for a preset without tasks, whose status stays as it is.
+    fn task_status(&self, _conn: &Connection, _shelf: &Shelf, _task: Option<&str>) -> R<Option<Value>> {
+        Ok(None)
+    }
+    /// The chief's `task_retry`. Refused by every policy that has no tasks to retry.
+    fn task_retry(&self, _conn: &Connection, _args: &Value) -> R<crate::room::ultra::chief_retry::ChiefRetry> {
+        Err("This room has no tasks to retry.".to_string())
+    }
     /// Whether a chat lane may never write (ultracode: nothing touches the user's branch).
     fn chat_lanes_read_only(&self) -> bool {
         false

@@ -82,6 +82,8 @@ pub(crate) struct Rig {
     /// The room notes the engine posted (`Effect::Visible`), in order.
     pub notes: Vec<String>,
     pub ran: Vec<GitOp>,
+    /// The lines the engine left for the chief's next turn (`Effect::ChiefNote`), in order.
+    pub chief_notes: Vec<String>,
 }
 
 pub(crate) fn rig_with(tag: &str, registry: Registry) -> Rig {
@@ -121,7 +123,7 @@ impl Rig {
                 .with_workspace(Some(repo.clone()))
                 .with_room_git(Some(room.clone())),
         );
-        Rig { co, env, room, repo, root, registry, rec: Reconciler::new(), started: Vec::new(), flags: Vec::new(), notes: Vec::new(), ran: Vec::new() }
+        Rig { co, env, room, repo, root, registry, rec: Reconciler::new(), started: Vec::new(), flags: Vec::new(), notes: Vec::new(), ran: Vec::new(), chief_notes: Vec::new() }
     }
 
     /// A restart: the same files, a new process.
@@ -173,6 +175,7 @@ impl Rig {
                 }
                 Effect::StartLane { assignment, .. } => self.started.push(assignment),
                 Effect::Flag { note, .. } => self.flags.push(note),
+                Effect::ChiefNote { text, .. } => self.chief_notes.push(text),
                 Effect::Visible { text, author, .. } if author == "room" => self.notes.push(text),
                 _ => {}
             }
@@ -1283,3 +1286,6 @@ mod fix3_tests;
 
 #[path = "fix4_tests.rs"]
 mod fix4_tests;
+
+#[path = "fix5_tests.rs"]
+mod fix5_tests;
