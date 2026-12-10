@@ -8,7 +8,7 @@
  */
 
 /** The flash shown when Yes is pressed too early. Canonical: tests and the card share it. */
-export const READ_FIRST = "Read the whole brief first (PgDn)."
+export const READ_FIRST = "Read the whole brief first (↓ or space)."
 
 /** `text` cut into rows of at most `width` cells, keeping its own line breaks. */
 export function wrapBrief(text: string, width: number): string[] {
@@ -47,11 +47,13 @@ export function atEnd(offset: number, total: number, height: number): boolean {
 }
 
 /** Where a scrolling key takes the offset; `null` when the key is not one of them. */
-export function scrollOffset(offset: number, key: { name?: string; ctrl?: boolean; meta?: boolean }, total: number, height: number): number | null {
+export function scrollOffset(offset: number, key: { name?: string; ctrl?: boolean; meta?: boolean; shift?: boolean }, total: number, height: number): number | null {
   if (key.ctrl || key.meta) return null
   const page = Math.max(1, height - 1)
   const max = maxOffset(total, height)
   switch (key.name) {
+    case " ":
+    case "space": return key.shift ? Math.max(0, offset - page) : Math.min(max, offset + page)
     case "pagedown": return Math.min(max, offset + page)
     case "pageup": return Math.max(0, offset - page)
     case "down": return Math.min(max, offset + 1)

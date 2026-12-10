@@ -42,7 +42,7 @@ function ink(theme: Theme, tone: OverlayTone | undefined): string {
 
 /**
  * The yes/no every /ultra decision uses. It is as wide as its parent, has a rounded border and takes
- * the keys while it is open. Taller than 60% of the screen and it scrolls (PgUp/PgDn).
+ * the keys while it is open. Taller than 60% of the screen and it scrolls (space, PgUp/PgDn).
  * `children` are extra rows (a brief, an editor) shown under the lines, `extra` is how many rows they take.
  */
 export function ConfirmOverlay({ theme, spec, onAnswer, children, extra = 0, active = true, tone = "accent" }: {
@@ -59,6 +59,7 @@ export function ConfirmOverlay({ theme, spec, onAnswer, children, extra = 0, act
     if (!active || key.eventType === "release") return
     if (scroll && !key.ctrl && !key.meta) {
       const page = Math.max(1, room - 1)
+      if (key.name === "space" || key.name === " ") return setOffset(key.shift ? Math.max(0, offset - page) : Math.min(max, offset + page))
       if (key.name === "pagedown") return setOffset(Math.min(max, offset + page))
       if (key.name === "pageup") return setOffset(Math.max(0, offset - page))
     }
@@ -87,7 +88,7 @@ export function ConfirmOverlay({ theme, spec, onAnswer, children, extra = 0, act
       {hasYes
         ? <Buttons no={spec.no} yes={spec.yes!} on={yesOn} theme={theme} onNo={() => onAnswer(false)} onYes={() => onAnswer(true)} />
         : <text fg={theme.accent} wrapMode="none" onMouseDown={() => onAnswer(false)}>{`▸ [ ${spec.no} ]`}</text>}
-      <text fg={theme.dim} wrapMode="none">{scroll ? `${keys} · PgUp/PgDn scroll` : keys}</text>
+      <text fg={theme.dim} wrapMode="none">{scroll ? `${keys} · space/PgUp/PgDn scroll` : keys}</text>
     </box>
   )
 }

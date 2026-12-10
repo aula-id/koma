@@ -39,7 +39,7 @@ export function overlayRoom(height: number, extra = 0): number {
   return Math.max(1, overlayCap(height) - OVERLAY_CHROME - extra)
 }
 
-/** The rows on screen from `offset`, and whether some are cut (then PgUp/PgDn scroll). */
+/** The rows on screen from `offset`, and whether some are cut (then space or PgUp/PgDn scroll). */
 export function overlayRows(spec: OverlaySpec, width: number, maxRows: number, offset = 0): { shown: OverlayLine[]; scroll: boolean } {
   const all = overlayWrapped(spec, width)
   const room = Math.max(1, maxRows)

@@ -30,7 +30,7 @@ export function draftFacts(proposal: Proposal): string[] {
  * with No highlighted. Nothing is saved until Yes is answered; the answer goes to `onAnswer`.
  *
  * A proposal that carries a brief shows all of it, because that text will end up in a system
- * prompt. A brief taller than its window scrolls (PgUp/PgDn), and Yes is ignored, with a flash,
+ * prompt. A brief taller than its window scrolls (↓, space, PgUp/PgDn, or the wheel), and Yes is ignored, with a flash,
  * until the last row has been shown. No and Esc are never held back.
  *
  * With `onEdit`, a minion proposal also answers `e`: the caller opens the manual form with the
@@ -55,7 +55,7 @@ export function SaveOverlay({ theme, proposal, onAnswer, onEdit }: { theme: Them
     ],
     no,
     yes,
-    keys: `enter answers · tab switches · y saves · esc discards${editable ? " · e edits" : ""}${brief && rows.length > 3 ? " · pgup/pgdn reads" : ""}`,
+    keys: `enter answers · tab switches · y saves · esc discards${editable ? " · e edits" : ""}${brief && rows.length > 3 ? " · ↓/space reads" : ""}`,
   }), [proposal, facts, no, yes, brief, rows.length, editable])
   // The overlay keeps its lines, chips and hint on screen; the brief takes what is left of its 60%.
   const used = brief ? overlayWrapped(spec, width).length : 0
@@ -77,15 +77,22 @@ export function SaveOverlay({ theme, proposal, onAnswer, onEdit }: { theme: Them
       setFlash("")
     }
   })
+  const wheel = (event: { scroll?: { direction?: string } }) => {
+    const d = event.scroll?.direction
+    const dir = d === "up" ? -1 : d === "down" ? 1 : 0
+    if (!dir || !brief) return
+    setOffset(Math.max(0, Math.min(maxOffset(rows.length, visible), offset + dir * 3)))
+    setFlash("")
+  }
   const shown = briefRows(rows, offset, visible)
   const more = rows.length > visible
   return (
     <ConfirmOverlay theme={theme} spec={spec} onAnswer={answer} extra={brief ? visible + 2 + (flash ? 1 : 0) : flash ? 1 : 0}>
       {brief ? (
-        <box flexDirection="column" flexShrink={0}>
+        <box flexDirection="column" flexShrink={0} onMouseScroll={wheel}>
           <text fg={theme.dim} wrapMode="none">{`Brief (added after the lane's own instructions) · ${sizeLabel(brief.length)}${more ? ` · rows ${offset + 1}-${offset + shown.length} of ${rows.length}` : ""}`}</text>
           <text fg={theme.fg} wrapMode="none">{shown.map((row) => `│ ${row}`).join("\n")}</text>
-          {more && offset < maxOffset(rows.length, visible) ? <text fg={theme.dim} wrapMode="none">… PgDn for more</text> : null}
+          {more && offset < maxOffset(rows.length, visible) ? <text fg={theme.dim} wrapMode="none">… ↓ or space for more</text> : null}
         </box>
       ) : null}
       {flash ? <text fg={theme.warn} wrapMode="none">{flash}</text> : null}

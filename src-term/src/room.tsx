@@ -39,6 +39,7 @@ import { parseRaise, spendLabel, spendRows } from "./room-budget.ts"
 import { goalBranch, headerTarget, repoCountOf, targetSlot, targetStrip } from "./room-checklist.ts"
 import { vocabFor } from "./room-vocab.ts"
 import { prettyText, toolDigest } from "./room-pretty.ts"
+import { useWarningToasts } from "./runtime-warnings.ts"
 import { isTipsCommand, tipsNotice, toggleTips } from "./tips-setting.ts"
 import { OpeningSplash } from "./loading.tsx"
 import { IDLE_COLLECT_MS, ramTone, useIdleCollect, usePressureValve } from "./pressure.ts"
@@ -145,6 +146,8 @@ export function RoomScreen({
     const timer = setTimeout(() => setFlash(""), 5000)
     return () => clearTimeout(timer)
   }, [flash])
+  // A runtime warning shows on the flash line, never on stderr over the screen.
+  useWarningToasts(setFlash)
   const link = useRef<RoomLink | null>(null)
   const leaving = useRef(false)
 
@@ -998,6 +1001,7 @@ function FullScreenView({ view, theme, panes, counts, phase, onBack, head = "sec
     const page = Math.max(1, box.viewport.height - 1)
     if (key.name === "pageup") box.scrollBy(-page)
     else if (key.name === "pagedown") box.scrollBy(page)
+    else if (key.name === "space") box.scrollBy(key.shift ? -page : page)
     else if (key.name === "home") box.scrollTo(0)
     else if (key.name === "end") box.scrollTo(box.scrollHeight)
     else if (key.name === "up") box.scrollBy(-1)
@@ -1075,7 +1079,7 @@ function FullScreenView({ view, theme, panes, counts, phase, onBack, head = "sec
         ) : null}
         {tabs ? [lanes(false), goals, activity][focus] : <>{lanes(true)}{goals}{activity}</>}
       </box>
-      <text fg={theme.dim} wrapMode="none" height={1} flexShrink={0}>{clip("tab panel · pgup/pgdn scroll · esc back", Math.max(1, width - 4))}</text>
+      <text fg={theme.dim} wrapMode="none" height={1} flexShrink={0}>{clip("tab panel · ↑↓ space pgup/pgdn scroll · esc back", Math.max(1, width - 4))}</text>
     </box>
   )
 }

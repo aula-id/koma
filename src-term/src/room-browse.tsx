@@ -160,6 +160,7 @@ export function BrowseScreen({ view, theme, syntaxStyle, data, item, onOpenItem,
       if (name === "escape" || name === "left" || name === "backspace" || name === "q") { back(); return }
       const box = bodyRef.current
       const page = Math.max(1, (box?.viewport.height ?? 10) - 1)
+      if (box && name === "space" && key.shift) { box.scrollBy(-page); return }
       if (box && (name === "pagedown" || name === "space")) { box.scrollBy(page); return }
       if (box && name === "pageup") { box.scrollBy(-page); return }
       if (box && name === "home") { box.scrollTo(0); return }
@@ -404,14 +405,14 @@ function clip(text: string, room: number): string {
 export function hintSegments(detail: boolean, links: boolean, graph: boolean, view: BrowseView, deletes = false, deletable = false): string[] {
   if (detail) {
     const base = links
-      ? ["esc goes back", "enter follows", "↑↓ choose a link, then scroll", "pgup/pgdn/space/home/end scroll"]
-      : ["esc goes back", "↑↓ pgup/pgdn/space/home/end scroll"]
+      ? ["esc goes back", "enter follows", "↑↓ choose a link, then scroll", "space/pgup/pgdn/home/end scroll"]
+      : ["esc goes back", "↑↓ space/pgup/pgdn/home/end scroll"]
     return deletes && deletable ? [base[0]!, "d deletes this note", ...base.slice(1)] : base
   }
   if (graph) return ["esc tree", "t tree", "enter opens", "[ ] goal", "tab next node", "←→↑↓ wheel scroll", "shift+wheel across"]
-  if (view === "trajectory") return ["esc closes", "g graph", "enter opens", "↑↓ pgup/pgdn wheel move", "space or ←→ folds", "click the arrow to fold, the line to open"]
-  if (view === "shelf") return ["esc clears or closes", "type to search", "enter opens", "↑↓ pgup/pgdn wheel move", ...(deletes ? ["ctrl+x deletes a kb/ note"] : []), "click folds or opens"]
-  return ["esc closes", "enter opens", "↑↓ pgup/pgdn wheel move", "← closes", "click folds or opens"]
+  if (view === "trajectory") return ["esc closes", "g graph", "enter opens", "↑↓ wheel pgup/pgdn move", "space or ←→ folds", "click the arrow to fold, the line to open"]
+  if (view === "shelf") return ["esc clears or closes", "type to search", "enter opens", "↑↓ wheel pgup/pgdn move", ...(deletes ? ["ctrl+x deletes a kb/ note"] : []), "click folds or opens"]
+  return ["esc closes", "enter opens", "↑↓ wheel pgup/pgdn move", "← closes", "click folds or opens"]
 }
 
 /** Join what fits: the lowest-priority segments (the end of the list) drop first. */

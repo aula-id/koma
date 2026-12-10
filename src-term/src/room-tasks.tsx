@@ -143,7 +143,7 @@ function Pager({ title, rows, theme, hint, onBack, onKey }: { title: string; row
     if (key.name === "escape" || key.name === "q") onBack()
     else if (key.name === "up" || key.name === "k") setTop(win.start - 1)
     else if (key.name === "down" || key.name === "j") setTop(win.start + 1)
-    else if (key.name === "pageup") setTop(win.start - page + 1)
+    else if (key.name === "pageup" || (key.name === "space" && key.shift)) setTop(win.start - page + 1)
     else if (key.name === "pagedown" || key.name === "space") setTop(win.start + page - 1)
     else if (key.name === "home" || key.name === "g") setTop(0)
     else if (key.name === "end") setTop(rows.length)
@@ -291,7 +291,7 @@ function DiffPager({ id, diff, theme, io, onBack }: { id: string; diff: TaskDiff
   return (
     <Pager
       title={`${id} diff`} rows={rows} theme={theme} onBack={onBack}
-      hint={`↑↓ PgUp PgDn scroll${mine && mine.rounds > 1 ? " · ←→ round" : ""} · Esc back`}
+      hint={`↑↓ space PgUp PgDn scroll${mine && mine.rounds > 1 ? " · ←→ round" : ""} · Esc back`}
       onKey={(name) => {
         if (!mine || mine.rounds < 2) return
         if (name === "left" && mine.round > 0) io.onDiff(id, mine.round - 1)
@@ -304,5 +304,5 @@ function DiffPager({ id, diff, theme, io, onBack }: { id: string; diff: TaskDiff
 function WhyPager({ id, why, theme, onBack }: { id: string; why: TaskWhy | null; theme: Theme; onBack: () => void }) {
   const mine = why && why.task === id ? why : null
   const rows = useMemo(() => (mine ? whyLines(mine) : [{ text: "Reading its story…", tone: "dim" as const }]), [mine])
-  return <Pager title={`${id} why`} rows={rows} theme={theme} onBack={onBack} hint="↑↓ PgUp PgDn scroll · Esc back" />
+  return <Pager title={`${id} why`} rows={rows} theme={theme} onBack={onBack} hint="↑↓ space PgUp PgDn scroll · Esc back" />
 }

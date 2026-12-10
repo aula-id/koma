@@ -120,7 +120,7 @@ test("/status keeps three rows for Goals and Activity at 80x24 and shows tabs un
   const short = await status(80, 18)
   const first = short.frame()
   expect(first).toContain("[Lanes]")
-  expect(first).toContain("tab panel · pgup/pgdn scroll · esc back")
+  expect(first).toContain("tab panel · ↑↓ space pgup/pgdn scroll · esc back")
   await act(async () => { short.view.mockInput.pressTab() })
   await short.settle()
   const goals = short.frame()

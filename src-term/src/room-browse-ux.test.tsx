@@ -233,7 +233,7 @@ test("room-16: arrows scroll the body when there is no link to move to", async (
   const long: OpenItem = { key: "claims/a", revision: 1, updated: 0, content: JSON.stringify({ kind: "claim", summary: Array.from({ length: 40 }, (_, i) => `line-${i}`).join("\n\n") }) }
   const t = await detailOf(long, 100, 20)
   const before = t.text()
-  expect(before).toContain("space/home/end")
+  expect(before).toContain("space/pgup/pgdn/home/end")
   for (let i = 0; i < 6; i++) { await act(async () => { t.screen.mockInput.pressArrow("down") }); await t.settle() }
   expect(t.text()).not.toBe(before)
   await t.done()

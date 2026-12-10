@@ -377,11 +377,14 @@ async function prompt(proposal: Proposal, height = 30, edits?: string[]) {
     if (k === "\x1b") view.mockInput.pressEscape()
     else if (k === "\t") view.mockInput.pressTab()
     else if (k === "\r") await view.mockInput.pressEnter()
+    else if (k === "space") view.mockInput.pressKeys([" "])
+    else if (k === "down") view.mockInput.pressArrow("down")
     else if (k === "pagedown") view.mockInput.pressKey("\x1b[6~")
     else view.mockInput.pressKeys([k])
     await new Promise((r) => setTimeout(r, 40))
   })
-  return { answers, text, key, close: () => act(async () => { await view.dispose() }) }
+  const wheel = (dir: "up" | "down") => act(async () => { await view.mockMouse.scroll(10, 8, dir); await new Promise((r) => setTimeout(r, 40)) })
+  return { answers, text, key, wheel, close: () => act(async () => { await view.dispose() }) }
 }
 
 test("the card shows the brief in full, its facts and the No-default chips", async () => {
@@ -406,7 +409,8 @@ test("a brief taller than the card scrolls, and y is ignored with a flash until 
   let t = await r.text()
   expect(t).toContain("Rule 1:")
   expect(t).not.toContain("Rule 60:")
-  expect(t).toContain("PgDn for more")
+  expect(t).toContain("↓ or space for more")
+  expect(t).toContain("↓/space reads")
   await r.key("y")
   expect(r.answers).toEqual([])
   expect(await r.text()).toContain(READ_FIRST)
@@ -417,6 +421,21 @@ test("a brief taller than the card scrolls, and y is ignored with a flash until 
   for (let i = 0; i < 12; i++) await r.key("pagedown")
   t = await r.text()
   expect(t).toContain("Rule 60:")
+  await r.key("y")
+  expect(r.answers).toEqual([true])
+  await r.close()
+})
+
+test("space, the down arrow and the wheel scroll a long brief", async () => {
+  const r = await prompt(card(), 30)
+  await r.key("space")
+  expect(await r.text()).not.toContain("Rule 1:")
+  await r.key("down")
+  expect(await r.text()).not.toContain("Rule 6:")
+  const before = await r.text()
+  await r.wheel("down")
+  expect(await r.text()).not.toBe(before)
+  for (let i = 0; i < 30; i++) await r.key("space")
   await r.key("y")
   expect(r.answers).toEqual([true])
   await r.close()
