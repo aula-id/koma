@@ -57,7 +57,8 @@ async function mount(initial: Snapshot, width = 80, height = 18) {
   }
   const update = async (fn: (snap: Snapshot) => Snapshot) => { await act(async () => { setSnap(fn) }); await settle() }
   const done = async () => { await act(async () => { await view.dispose() }) }
-  return { view, frame, rowOf, click, update, settle, done, box: () => find(view.renderer.root)! }
+  const until = async (ok: () => boolean) => { for (let i = 0; i < 20 && !ok(); i++) await settle() }
+  return { view, frame, rowOf, click, update, settle, until, done, box: () => find(view.renderer.root)! }
 }
 
 const withSession = (patch: Record<string, unknown>) => (snap: Snapshot): Snapshot => ({ ...snap, sessions: [{ ...snap.sessions[0]!, ...patch } as any] })
@@ -149,6 +150,7 @@ const thinking = (open: boolean) => async () => {
       messages: [{ role: "user", content: "go" }, { role: "assistant", content: "picked one", reasoning: "weighing the options" }],
       total: 2,
     }))
+    await m.until(() => m.frame().includes("picked one") && m.frame().includes(open ? "▾ reasoning" : "▸ reasoning") && (!open || m.frame().includes("weighing the options")))
     expect(m.frame()).toContain("picked one")
     expect(m.frame()).toContain(open ? "▾ reasoning" : "▸ reasoning")
     if (open) expect(m.frame()).toContain("weighing the options")

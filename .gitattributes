@@ -1,0 +1,2 @@
+# Ultra presets are authored with LF; keep them so on Windows checkouts.
+src-misc/ultra/** text eol=lf

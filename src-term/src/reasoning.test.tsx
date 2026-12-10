@@ -32,7 +32,9 @@ async function mount(text: string, opts: { boxWidth?: number; streaming: boolean
     await settle()
   }
   const stream = async (v: boolean) => { await act(async () => { setStreaming(v) }); await settle() }
-  return { frame, click, stream, done: () => act(async () => { await view.dispose() }) }
+  // The markdown body paints a frame after the tail view goes, so wait for the text.
+  const until = async (ok: () => boolean) => { for (let i = 0; i < 20 && !ok(); i++) await settle() }
+  return { frame, click, stream, until, done: () => act(async () => { await view.dispose() }) }
 }
 
 test("the tail wraps to the box it is in, not the terminal", async () => {
@@ -63,6 +65,7 @@ test("a card the reader toggled during streaming stays open when streaming ends"
     await m.click("reasoning")
     expect(m.frame()).toContain("alpha")
     await m.stream(false)
+    await m.until(() => m.frame().includes("alpha"))
     expect(m.frame()).toContain("▾ reasoning")
     expect(m.frame()).toContain("alpha")
   } finally { await m.done() }
