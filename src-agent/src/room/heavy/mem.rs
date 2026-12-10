@@ -21,7 +21,7 @@ impl Machine {
 /// Free + inactive + purgeable memory, in bytes, from `vm_stat` text.
 pub fn parse_vm_stat(text: &str) -> Option<u64> {
     let first = text.lines().next()?;
-    let page: u64 = first.split("page size of").nth(1)?.trim().split_whitespace().next()?.parse().ok()?;
+    let page: u64 = first.split("page size of").nth(1)?.split_whitespace().next()?.parse().ok()?;
     let pages = |name: &str| -> u64 {
         text.lines()
             .find_map(|l| l.strip_prefix(name))

@@ -145,7 +145,7 @@ fn a_command_over_its_memory_budget_is_killed() {
 
 #[test]
 fn resources_report_free_memory_to_a_tenth_of_a_gb_and_the_low_flag() {
-    let plenty = Machine { cores: 8, total: 16 << 30, available: Some((3.14 * GB) as u64) };
+    let plenty = Machine { cores: 8, total: 16 << 30, available: Some((3.15 * GB) as u64) };
     let r = resources_from(&plenty, 2, 1, 3, vec!["x".into()]);
     assert_eq!((r.slots, r.busy, r.waiting, r.low), (2, 1, 3, false));
     assert_eq!(r.mem_available_gb, 3.1);
