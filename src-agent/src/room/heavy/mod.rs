@@ -72,7 +72,7 @@ pub fn build_jobs(cores: usize, slots: usize) -> usize {
 
 /// The least available memory that still counts as plenty: 10% of RAM, but at least 2.5 GB and at most 4 GB.
 pub fn low_threshold(total_ram: u64) -> u64 {
-    (total_ram / 100 * 10).max(5 * 1024 * 1024 * 1024 / 2).min(4 * 1024 * 1024 * 1024)
+    (total_ram / 100 * 10).clamp(5 * 1024 * 1024 * 1024 / 2, 4 * 1024 * 1024 * 1024)
 }
 
 /// Whether `available` memory is below the low threshold. An unknown reading is never low.
