@@ -2,7 +2,7 @@
 //! retry one, and a test run that was never about the code is not blamed on the coder.
 
 use super::gate::{self, BASELINE};
-use super::gate_tests::{drive, run_until_held, start, tick_effects, PASSING};
+use super::gate_tests::{drive, pending_of, run_until_held, start, tick_effects, PASSING};
 use super::*;
 use crate::room::policy;
 use crate::room::transition::{classify_with_tasks, BatchState};
@@ -246,15 +246,47 @@ fn the_same_failure_on_an_unchanged_head_is_a_setup_problem_the_second_time() {
 }
 
 #[test]
-fn a_run_of_zero_tests_does_not_pass_the_gate() {
+fn a_run_of_zero_tests_passes_with_a_note_for_the_chief_and_no_wake() {
     let mut r = rig("f5-zero");
     r.set_target();
     start(&mut r, one(), "git cat-file -e HEAD:README.md && echo running 0 tests");
     drive(&mut r, &|_, _| vec![("src/one/x.txt".to_string(), "x\n".to_string())], "", &[]);
     let t = r.task("t1");
+    assert_eq!(t.phase, phase::INTEGRATED, "{:?}", r.flags);
+    assert!(r.chief_notes.iter().any(|n| n.contains("without a test to prove it") && n.contains("0 tests")), "{:?}", r.chief_notes);
+    assert!(r.flags.iter().any(|f| f.contains("the test command is broken on the unchanged code") && f.contains("0 tests")), "the baseline still says so: {:?}", r.flags);
+    assert!(r.notes.iter().any(|n| n.contains("0 tests ran")), "{:?}", r.notes);
+}
+
+#[test]
+fn a_killed_test_run_is_rerun_once_then_blocks_the_room_naming_the_memory_budget_and_never_blames_the_coder() {
+    let mut r = reviewed("f5-kill", "@fake-kill");
+    let coder_runs = r.started.iter().filter(|a| a.kind == K::Code).count();
+    until_blocked(&mut r);
+    let t = r.task("t1");
     assert_eq!(t.phase, phase::BLOCKED, "{:?}", r.flags);
-    assert!(t.drop_reason.unwrap_or_default().contains("0 tests"));
-    assert!(r.flags.iter().any(|f| f.contains("the test command is broken on the unchanged code") && f.contains("0 tests")), "the baseline said so first: {:?}", r.flags);
+    let runs = r.rows().into_iter().filter(|row| row.op.op_id.starts_with("tests:t1:")).count();
+    assert_eq!(runs, 2, "one run and one more");
+    assert_eq!(r.started.iter().filter(|a| a.kind == K::Code).count(), coder_runs, "no rework run");
+    assert_eq!((t.review_round, fails(&r)), (0, 0));
+    assert!(t.drop_reason.unwrap_or_default().contains("memory budget"));
+    assert!(r.flags.iter().any(|f| f.contains("memory budget") && f.contains("task t1")), "{:?}", r.flags);
+    assert_eq!(r.co.store().with_tx(|c| Ok(store::block_cause(c, "t1"))).expect("cause"), "setup");
+}
+
+#[test]
+fn one_block_is_one_chief_turn_and_a_conflict_is_none() {
+    let mut r = reviewed("f5-oneturn", BROKEN);
+    assert_eq!(until_blocked(&mut r), 1, "one wake");
+    // The flag rides in the wake's turn: it is of the kind that starts no turn by itself.
+    // (The baseline's own flag, "warn", is not a block.)
+    assert_eq!(r.flag_severities.iter().filter(|s| *s == "block").count(), 1, "{:?}", r.flag_severities);
+    // A conflict is the author's merge flow: it is no signal for the chief.
+    r.co.store().with_tx(|c| store::set_phase(c, "t1", phase::CONFLICT)).expect("phase");
+    assert_eq!(wakes_over(&mut r, 3), 0);
+    let work = r.co.active_work().expect("work");
+    let waiting = r.co.store().with_tx(|c| Ok(super::chief_view::signals(c, &work)?.waiting)).expect("signals");
+    assert!(waiting.is_empty(), "{waiting:?}");
 }
 
 // ---- the baseline ----
@@ -431,4 +463,78 @@ fn block_flags_name_the_task_and_the_room_not_the_coder() {
         r.settle();
     }
     assert!(r.flags.iter().any(|f| f.contains("task t1")), "{:?}", r.flags);
+}
+
+// ---- retest rules ----
+
+fn set_cause(r: &Rig, cause: store::BlockCause) {
+    r.co.store().with_tx(|c| store::meta_set(c, "block_cause:t1", cause.as_str())).expect("cause");
+}
+
+#[test]
+fn a_retest_is_refused_for_a_block_that_review_or_the_coder_caused() {
+    let mut r = reviewed("f5-retest-cause", BROKEN);
+    until_blocked(&mut r);
+    assert_eq!(r.co.store().with_tx(|c| Ok(store::block_cause(c, "t1"))).expect("cause"), "setup");
+    for cause in [store::BlockCause::Review, store::BlockCause::Coder, store::BlockCause::Other] {
+        set_cause(&r, cause);
+        let out = retry(&mut r, json!({ "id": "t1", "mode": "retest" }));
+        assert!(out["error"].as_str().unwrap_or("").contains("redo"), "{cause:?}: {out}");
+        assert_eq!(r.task("t1").phase, phase::BLOCKED);
+    }
+    // Tests as the cause is fine while the head is approved; an approval of another round is not.
+    set_cause(&r, store::BlockCause::Tests);
+    r.co.store().with_tx(|c| store::clear_votes(c, "t1", 0)).expect("clear");
+    let out = retry(&mut r, json!({ "id": "t1", "mode": "retest" }));
+    assert!(out["error"].as_str().unwrap_or("").contains("approved review"), "{out}");
+    assert_eq!(chief_retries_of(&r), 0, "a refusal costs nothing");
+}
+
+fn chief_retries_of(r: &Rig) -> usize {
+    r.co.store().with_tx(|c| Ok(super::chief_view::chief_retries(c, "t1"))).expect("count")
+}
+
+#[test]
+fn a_user_retry_then_two_chief_retests_never_collide_on_the_rename_tag() {
+    let mut r = reviewed("f5-retest-seq", BROKEN);
+    until_blocked(&mut r);
+    assert_eq!(retry(&mut r, json!({ "id": "t1", "mode": "retest" }))["ok"], true);
+    until_blocked(&mut r);
+    // The user's retry deletes the chief's count and sets the attempt aside, renamed rows included.
+    assert!(r.co.retry_task("t1", "again").result.ok);
+    assert_eq!(chief_retries_of(&r), 0);
+    for _ in 0..2 {
+        drive_to_block(&mut r);
+        let out = retry(&mut r, json!({ "id": "t1", "mode": "retest" }));
+        assert_eq!(out["ok"], true, "{out}");
+    }
+    let tagged: Vec<String> = r.rows().into_iter().map(|row| row.op.op_id).filter(|id| id.contains("c1~") || id.contains("c2~") || id.contains("c3~")).collect();
+    let mut sorted = tagged.clone();
+    sorted.sort();
+    sorted.dedup();
+    assert_eq!(sorted.len(), tagged.len(), "{tagged:?}");
+    assert!(tagged.iter().any(|id| id.contains("c3~")), "{tagged:?}");
+}
+
+/// Take the task from queued through coding and review to its next block on the broken command.
+fn drive_to_block(r: &mut Rig) {
+    for _ in 0..40 {
+        if r.task("t1").phase == phase::BLOCKED {
+            return;
+        }
+        r.settle();
+        let t = r.task("t1");
+        match t.phase.as_str() {
+            phase::CODING | phase::REWORK if pending_of(r, "t1", K::Code).is_some() => {
+                r.code("t1", &[("src/one/x.txt", "y\n")]);
+            }
+            phase::REVIEW if pending_of(r, "t1", K::Review).is_some() => {
+                r.review("t1", "approve", &[]);
+            }
+            _ => {
+                wakes(r);
+            }
+        }
+    }
+    panic!("never blocked: {:?}", r.task("t1"));
 }

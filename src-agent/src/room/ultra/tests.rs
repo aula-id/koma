@@ -88,6 +88,8 @@ pub(crate) struct Rig {
     /// Lanes the engine asked to start.
     pub started: Vec<crate::room::work::Assignment>,
     pub flags: Vec<String>,
+    /// The severity of each flag, beside `flags`: a block flag starts no chief turn of its own.
+    pub flag_severities: Vec<String>,
     /// The room notes the engine posted (`Effect::Visible`), in order.
     pub notes: Vec<String>,
     pub ran: Vec<GitOp>,
@@ -132,7 +134,7 @@ impl Rig {
                 .with_workspace(Some(repo.clone()))
                 .with_room_git(Some(room.clone())),
         );
-        Rig { co, env, room, repo, root, registry, rec: Reconciler::new(), started: Vec::new(), flags: Vec::new(), notes: Vec::new(), ran: Vec::new(), chief_notes: Vec::new() }
+        Rig { co, env, room, repo, root, registry, rec: Reconciler::new(), started: Vec::new(), flags: Vec::new(), flag_severities: Vec::new(), notes: Vec::new(), ran: Vec::new(), chief_notes: Vec::new() }
     }
 
     /// A restart: the same files, a new process.
@@ -183,7 +185,10 @@ impl Rig {
                     self.apply(next);
                 }
                 Effect::StartLane { assignment, .. } => self.started.push(assignment),
-                Effect::Flag { note, .. } => self.flags.push(note),
+                Effect::Flag { note, severity, .. } => {
+                    self.flags.push(note);
+                    self.flag_severities.push(severity);
+                }
                 Effect::ChiefNote { text, .. } => self.chief_notes.push(text),
                 Effect::Visible { text, author, .. } if author == "room" => self.notes.push(text),
                 _ => {}

@@ -27,6 +27,11 @@ fn flag(avatar: &str, note: String) -> Effect {
     Effect::Flag { avatar: avatar.to_string(), severity: "warn".to_string(), note }
 }
 
+/// A block flag: it rides in the turn the blocked task wakes the chief for, and starts none itself.
+fn block_flag(avatar: &str, note: String) -> Effect {
+    Effect::Flag { avatar: avatar.to_string(), severity: super::stepper::BLOCK_FLAG.to_string(), note }
+}
+
 /// Settle `op_id` with `result` and move its task on. A row that is not an `intent` (already
 /// settled) does nothing, so a replayed result is harmless.
 pub fn git_done(conn: &Connection, shelf: &Shelf, registry: &Registry, op_id: &str, result: &Result<Value, String>) -> R<Vec<Effect>> {
@@ -69,7 +74,7 @@ pub fn git_done(conn: &Connection, shelf: &Shelf, registry: &Registry, op_id: &s
             if failed >= PREPARE_TRIES {
                 let why = format!("the worktree for task {task_id} could not be prepared: {e}");
                 store::block(conn, &task_id, &why)?;
-                Ok(vec![flag(&owner, why)])
+                Ok(vec![block_flag(&owner, why)])
             } else {
                 store::release(conn, &task_id)?;
                 Ok(Vec::new())
@@ -158,7 +163,7 @@ fn commit_failed(conn: &Connection, registry: &Registry, task_id: &str, error: &
     if failed >= COMMIT_TRIES {
         let why = format!("the commit of task {task_id} failed {failed} times: {error}");
         store::block(conn, task_id, &why)?;
-        return Ok(vec![flag(&owner, why)]);
+        return Ok(vec![block_flag(&owner, why)]);
     }
     let Some(work) = work_store::work_by_id(conn, &t.work_id)? else { return Ok(Vec::new()) };
     let n = latest_code(&work, task_id).map_or(0, |(n, _)| n) + 1;
@@ -226,7 +231,7 @@ fn ff_failed(conn: &Connection, task_id: &str, error: &str) -> R<Vec<Effect>> {
     if failed >= 3 {
         let why = format!("task {task_id} could not be fast-forwarded {failed} times: {error}");
         store::block(conn, task_id, &why)?;
-        return Ok(vec![flag("chief", why)]);
+        return Ok(vec![block_flag("chief", why)]);
     }
     store::set_phase(conn, task_id, phase::REVIEW_PASSED)?;
     store::meta_set(conn, &format!("retest:{task_id}"), "1")?;

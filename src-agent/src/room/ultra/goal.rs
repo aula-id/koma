@@ -353,7 +353,7 @@ pub fn reset_tables(conn: &Connection, new: &GoalTarget, now_ms: i64) -> R<()> {
             store::repo_set(conn, &row.repo, col, "")?;
         }
     }
-    for prefix in ["hold:", "cleanup:", "avoid:", "retest:", "fail_note:", "tfail:", "tsig:", "chief_retries:", "outbox:"] {
+    for prefix in ["hold:", "cleanup:", "avoid:", "retest:", "fail_note:", "tfail:", "tsig:", "chief_retries:", "chief_retest_seq:", "block_cause:", "outbox:"] {
         for (key, _) in store::meta_with_prefix(conn, prefix)? {
             store::meta_del(conn, &key)?;
         }

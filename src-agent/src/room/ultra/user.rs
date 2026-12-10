@@ -337,14 +337,15 @@ pub fn base_spec(spec: &str) -> &str {
 /// Journal row kinds that belong to one task and carry its id as the second part of their id.
 pub const CHIEF_RETRIES: &str = "chief_retries:";
 const TASK_OPS: [&str; 11] = ["prepare", "commit", "cand", "tests", "ff", "release", "sync", "cstart", "cresolve", "tcommit", "drop"];
-const TASK_META: [&str; 8] = ["retest:", "fail_note:", "conflict_files:", "conflict_note:", "crun:", "tfail:", "tsig:", CHIEF_RETRIES];
+const TASK_META: [&str; 9] = ["retest:", "fail_note:", "conflict_files:", "conflict_note:", "crun:", "tfail:", "tsig:", CHIEF_RETRIES, store::BLOCK_CAUSE];
 
 fn belongs(op_id: &str, task: &str) -> bool {
     // `tests:base:<repo>:<head>` is the room's baseline run, not a run of a task that happens to be called `base`.
     if op_id.starts_with(BASELINE) {
         return false;
     }
-    let mut parts = op_id.split(':');
+    // A row a chief retest set aside (`c<N>~cand:t1:1`) is part of the attempt too.
+    let mut parts = super::strip_retest_tag(op_id).split(':');
     matches!((parts.next(), parts.next()), (Some(kind), Some(t)) if TASK_OPS.contains(&kind) && t == task)
 }
 
@@ -356,7 +357,7 @@ fn retire_attempt(conn: &Connection, t: &Task, epoch: usize) -> R<()> {
         conn.execute("UPDATE ultra_git_ops SET op_id = ?2 WHERE op_id = ?1", rusqlite::params![row.op.op_id, format!("{tag}{}", row.op.op_id)]).map_err(|e| e.to_string())?;
     }
     if let Some(work) = work_store::work_by_id(conn, &t.work_id)? {
-        for a in work.assignments.iter().filter(|a| task_of_key(&a.dispatch_key).is_some_and(|(_, task)| task == t.id)) {
+        for a in work.assignments.iter().filter(|a| task_of_key(super::strip_retest_tag(&a.dispatch_key)).is_some_and(|(_, task)| task == t.id)) {
             conn.execute("UPDATE assignments SET dispatch_key = ?2 WHERE id = ?1", rusqlite::params![a.id, format!("{tag}{}", a.dispatch_key)]).map_err(|e| e.to_string())?;
         }
     }

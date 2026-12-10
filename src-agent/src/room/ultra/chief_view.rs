@@ -39,14 +39,14 @@ pub fn epoch(conn: &Connection, task: &str) -> String {
     format!("{}.{}", count_of(conn, format!("retries:{task}")), chief_retries(conn, task))
 }
 
-/// What the tasks add to the chief's wake: each task that is blocked or in conflict (and not held by
-/// the user) with its retry epoch, and whether work goes on without the chief.
+/// What the tasks add to the chief's wake: each task that is blocked (and not held by the user; a conflict is the
+/// author's normal merge flow and wakes nobody) with its retry epoch, and whether work goes on without the chief.
 pub fn signals(conn: &Connection, work: &Work) -> R<TaskSignals> {
     let tasks = store::tasks_of(conn, &work.id)?;
     let holds = Holds::load(conn)?;
     let waiting = tasks
         .iter()
-        .filter(|t| matches!(t.phase.as_str(), phase::BLOCKED | phase::CONFLICT) && !holds.has(&t.id))
+        .filter(|t| t.phase == phase::BLOCKED && !holds.has(&t.id))
         .map(|t| (t.id.clone(), t.phase.clone(), epoch(conn, &t.id)))
         .collect();
     let busy = tasks.iter().any(|t| matches!(t.phase.as_str(), phase::TESTING | phase::MERGING)) || journal::open_intents(conn) > 0;

@@ -82,6 +82,9 @@ pub fn baseline_problem(ran: &Value) -> Option<String> {
     let output = ran.get("output").and_then(Value::as_str).unwrap_or("");
     let code = ran.get("exit_code").and_then(Value::as_i64);
     let timed_out = ran.get("timed_out").and_then(Value::as_bool).unwrap_or(false);
+    if let Some(why) = ran.get("killed").and_then(Value::as_str) {
+        return Some(format!("it was {why}"));
+    }
     if timed_out {
         return Some(format!("it timed out: {}", excerpt(output)));
     }

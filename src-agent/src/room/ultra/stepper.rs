@@ -95,8 +95,12 @@ pub fn new_assignment(conn: &Connection, work: &Work, avatar: &str, kind: Assign
 /// Who a block flag names: the room and the task in its text, never the coder the task was with.
 pub const ROOM: &str = "room";
 
+/// The severity of a flag that reports a task block (see `Effect::Flag` in the actor).
+pub const BLOCK_FLAG: &str = "block";
+
+/// A block flag. It starts no turn of its own: the blocked task wakes the chief, and the flag rides in that turn.
 fn flag(avatar: &str, note: String) -> Effect {
-    Effect::Flag { avatar: avatar.to_string(), severity: "warn".to_string(), note }
+    Effect::Flag { avatar: avatar.to_string(), severity: BLOCK_FLAG.to_string(), note }
 }
 
 /// The first coder prompt of a task.
@@ -201,7 +205,7 @@ fn code_complete(c: &StepCtx<'_>, t: &Task) -> R<Vec<Effect>> {
     let owner = t.owner.clone().unwrap_or_default();
     if a.status != AssignmentStatus::Completed || a.outcome != Some(Outcome::Passed) {
         let why = format!("the run of {} on task {} ended without a passing result ({:?}, {:?}).", owner, t.id, a.status, a.outcome);
-        store::block(c.conn, &t.id, &why)?;
+        store::block_for(c.conn, &t.id, &why, store::BlockCause::Coder)?;
         return Ok(vec![flag(ROOM, why)]);
     }
     let op_id = format!("commit:{}:{n}", t.id);
@@ -248,7 +252,7 @@ fn review(c: &StepCtx<'_>, t: &Task, cfg: &super::Cfg, used: &mut HashSet<String
     }
     if reviews.len() >= 4 {
         let why = format!("reviewers ended {} times on task {} without a verdict.", reviews.len(), t.id);
-        store::block(c.conn, &t.id, &why)?;
+        store::block_for(c.conn, &t.id, &why, store::BlockCause::Review)?;
         return Ok(vec![flag(ROOM, why)]);
     }
     // Independence: never the author, and never someone who already voted this round.
@@ -341,7 +345,8 @@ pub(super) fn rework(c: &StepCtx<'_>, t: &Task, cfg: &super::Cfg, must_fix: Vec<
     };
     if count > cfg.max_review_rounds {
         let why = format!("task {} {what} {} times (limit {}): {}", t.id, count, cfg.max_review_rounds, must_fix.join("; "));
-        store::block(c.conn, &t.id, &why)?;
+        let kind = if matches!(cause, Cause::Tests) { store::BlockCause::Tests } else { store::BlockCause::Review };
+        store::block_for(c.conn, &t.id, &why, kind)?;
         return Ok(vec![flag(ROOM, why)]);
     }
     if cause == Cause::Tests {

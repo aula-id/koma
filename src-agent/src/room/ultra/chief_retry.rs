@@ -57,7 +57,7 @@ pub fn task_retry(conn: &Connection, args: &Value) -> R<ChiefRetry> {
     if user::open_ops(conn, &t.id) > 0 {
         return refuse(format!("{} has a git operation in flight. End your turn and try again when you are woken.", t.id));
     }
-    let closed = if mode == "retest" { retest(conn, &t, used + 1)? } else { redo(conn, &t, &note)? };
+    let closed = if mode == "retest" { retest(conn, &t)? } else { redo(conn, &t, &note)? };
     // The count is set after the retry: a redo clears the task's old bookkeeping, this key included.
     store::meta_set(conn, &format!("{CHIEF_RETRIES}{}", t.id), &(used + 1).to_string())?;
     let left = CAP - (used + 1);
@@ -83,7 +83,7 @@ fn redo(conn: &Connection, t: &Task, note: &str) -> R<Vec<Closed>> {
 
 /// The task keeps its branch and its head; the gate starts over for it, with no old run, tester verdict
 /// or merge-queue entry standing in the way.
-fn retest(conn: &Connection, t: &Task, n: usize) -> R<Vec<Closed>> {
+fn retest(conn: &Connection, t: &Task) -> R<Vec<Closed>> {
     if t.phase != phase::BLOCKED || t.head_commit.is_none() || t.owner.is_none() {
         return Err(format!(
             "retest needs a blocked task that has committed work ({} is {}{}). Use redo for a task that never got that far.",
@@ -92,7 +92,23 @@ fn retest(conn: &Connection, t: &Task, n: usize) -> R<Vec<Closed>> {
             if t.head_commit.is_none() { ", with no commit" } else { "" }
         ));
     }
-    let tag = format!("c{n}~");
+    let cause = store::block_cause(conn, &t.id);
+    // The current round's review votes are for this head, none rejecting, at least one approving.
+    let votes = store::votes(conn, &t.id, t.review_round)?;
+    let at_head = format!("@{}", t.head12());
+    let approved = !t.head12().is_empty() && votes.iter().all(|v| v.1 != "reject") && votes.iter().any(|v| v.1 == "approve" && v.2.ends_with(&at_head));
+    if !(matches!(cause.as_str(), "tests" | "setup") && approved) {
+        return Err(format!(
+            "retest is only for a task blocked by the tests or the test setup whose head was approved in review ({} was blocked by: {cause}{}). Use redo for it.",
+            t.id,
+            if approved { "" } else { "; no approved review of its head" }
+        ));
+    }
+    // The tag counts every retest of the task, whatever a retry since did to the chief's own count.
+    let seq_key = format!("chief_retest_seq:{}", t.id);
+    let seq = store::meta_get(conn, &seq_key).and_then(|v| v.parse::<usize>().ok()).unwrap_or(0) + 1;
+    store::meta_set(conn, &seq_key, &seq.to_string())?;
+    let tag = format!("c{seq}~");
     for row in journal::all(conn) {
         let mut parts = row.op.op_id.split(':');
         let ours = matches!((parts.next(), parts.next()), (Some(kind), Some(task)) if RETEST_OPS.contains(&kind) && task == t.id);

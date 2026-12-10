@@ -75,7 +75,7 @@ pub fn run_heavy_command(command: &str, dir: &Path, timeout: Duration) -> R<Ran>
 /// is stopped, and the output kept is the last `output_cap` bytes (the caller trims what the model sees).
 pub fn run_heavy_with(command: &str, dir: &Path, timeout: Duration, lane: Option<&str>, output_cap: usize) -> R<Ran> {
     #[cfg(test)]
-    if command.starts_with("@fake-sleep:") {
+    if command.starts_with("@fake-sleep:") || command.starts_with("@fake-kill") {
         return run_inner(command, dir, timeout, None, output_cap);
     }
     let stops = lane.map(|l| (l.to_string(), crate::room::heavy::lane_stops(l)));
@@ -90,6 +90,11 @@ pub fn run_heavy_with(command: &str, dir: &Path, timeout: Duration, lane: Option
 
 fn run_inner(command: &str, dir: &Path, timeout: Duration, guard: Option<&crate::room::heavy::Guard>, output_cap: usize) -> R<Ran> {
     let started = Instant::now();
+    #[cfg(test)]
+    if command.starts_with("@fake-kill") {
+        // A stand-in for a run the memory watchdog killed.
+        return Ok(Ran { exit_code: None, timed_out: false, output: String::new(), millis: 0, killed: Some("killed: over the memory budget (0.0 GB)".to_string()) });
+    }
     #[cfg(test)]
     if let Some(ms) = command.strip_prefix("@fake-sleep:").and_then(|n| n.trim().parse::<u64>().ok()) {
         // A deterministic stand-in for a long test run: no shell, so it behaves the same everywhere.
@@ -269,7 +274,7 @@ fn put_on(env: &GitEnv, path: &Path, commit: &str) -> R<()> {
 }
 
 /// Run the op `RunTests`: `{task, candidate, name, command, timeout_s}`. The test worktree must still
-/// hold the candidate. Returns `{exit_code, timed_out, skipped, command, output, candidate}`.
+/// hold the candidate. Returns `{exit_code, timed_out, killed, skipped, command, output, candidate}`.
 pub fn run_tests(env: &GitEnv, op: &GitOp) -> R<Value> {
     let path = env.worktree_path(op.arg("name"))?;
     let candidate = op.arg("candidate");
@@ -295,7 +300,7 @@ pub fn run_tests(env: &GitEnv, op: &GitOp) -> R<Value> {
     // lock, which is held for this short cleanup only, never for the run.
     ops::with_repo_lock(env, || gitx::reset_clean_keep_caches(&path)).map_err(|e| format!("tests ran, but the cleanup failed: {e}"))?;
     Ok(json!({
-        "candidate": candidate, "skipped": false, "exit_code": ran.exit_code, "timed_out": ran.timed_out,
+        "candidate": candidate, "skipped": false, "exit_code": ran.exit_code, "timed_out": ran.timed_out, "killed": ran.killed,
         "command": command, "output": ran.output, "millis": ran.millis as u64,
     }))
 }

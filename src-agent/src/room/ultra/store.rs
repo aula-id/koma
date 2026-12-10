@@ -254,8 +254,42 @@ pub fn set_phase(conn: &Connection, id: &str, phase: &str) -> R<()> {
 }
 
 pub fn block(conn: &Connection, id: &str, reason: &str) -> R<()> {
+    block_for(conn, id, reason, BlockCause::Other)
+}
+
+/// Why a task blocked, kept in meta as `block_cause:<task>` so a retest can tell a gate problem (the
+/// tests, the test setup) from a task whose code was never approved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockCause {
+    Tests,
+    Setup,
+    Review,
+    Coder,
+    Other,
+}
+
+impl BlockCause {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BlockCause::Tests => "tests",
+            BlockCause::Setup => "setup",
+            BlockCause::Review => "review",
+            BlockCause::Coder => "coder",
+            BlockCause::Other => "other",
+        }
+    }
+}
+
+pub const BLOCK_CAUSE: &str = "block_cause:";
+
+pub fn block_for(conn: &Connection, id: &str, reason: &str, cause: BlockCause) -> R<()> {
     conn.execute("UPDATE ultra_tasks SET phase = 'blocked', drop_reason = ?2, updated = ?3 WHERE id = ?1", params![id, reason, now_ms()]).map_err(err)?;
-    Ok(())
+    meta_set(conn, &format!("{BLOCK_CAUSE}{id}"), cause.as_str())
+}
+
+/// The recorded cause of a task's block; `other` when none was recorded.
+pub fn block_cause(conn: &Connection, id: &str) -> String {
+    meta_get(conn, &format!("{BLOCK_CAUSE}{id}")).unwrap_or_else(|| "other".to_string())
 }
 
 pub fn drop_task(conn: &Connection, id: &str, reason: &str) -> R<()> {
@@ -379,6 +413,7 @@ pub fn clear_test_votes(conn: &Connection, task: &str) -> R<()> {
 
 /// A task leaves the blocked state for `phase`, its block reason cleared.
 pub fn unblock(conn: &Connection, id: &str, phase: &str) -> R<()> {
+    meta_del(conn, &format!("{BLOCK_CAUSE}{id}"))?;
     conn.execute("UPDATE ultra_tasks SET phase = ?2, drop_reason = NULL, updated = ?3 WHERE id = ?1", params![id, phase, now_ms()]).map_err(err)?;
     Ok(())
 }

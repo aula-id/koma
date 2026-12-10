@@ -1053,8 +1053,13 @@ impl RoomActor {
                     self.run_git(op);
                 }
                 Effect::Flag { avatar, severity, note } => {
+                    // A block flag rides with the turn the blocked task wakes the chief for: one block, one turn.
+                    let block = severity == crate::room::ultra::stepper::BLOCK_FLAG;
+                    let severity = if block { "warn".to_string() } else { severity };
                     self.inbox.push(InboxItem::ClerkFlag { avatar, severity, note });
-                    self.maybe_start_chief();
+                    if !block {
+                        self.maybe_start_chief();
+                    }
                 }
                 Effect::StopLane { assignment, avatar } => self.stop_closed(&assignment, &avatar),
                 Effect::ChiefNote { work_id, nonce, text } => {

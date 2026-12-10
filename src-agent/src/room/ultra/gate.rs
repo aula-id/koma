@@ -37,8 +37,9 @@ fn retest_key(task: &str) -> String {
     format!("retest:{task}")
 }
 
+/// A block flag: it rides in the turn the blocked task wakes the chief for, and starts none itself.
 fn flag(avatar: &str, note: String) -> Effect {
-    Effect::Flag { avatar: avatar.to_string(), severity: "warn".to_string(), note }
+    Effect::Flag { avatar: avatar.to_string(), severity: super::stepper::BLOCK_FLAG.to_string(), note }
 }
 
 fn visible(c: &StepCtx<'_>, nonce: String, text: String) -> Effect {
@@ -71,7 +72,11 @@ fn failed(conn: &Connection, prefix: &str) -> usize {
 }
 
 fn block(c: &StepCtx<'_>, t: &Task, who: &str, why: String) -> R<Vec<Effect>> {
-    store::block(c.conn, &t.id, &why)?;
+    block_as(c, t, store::BlockCause::Other, who, why)
+}
+
+fn block_as(c: &StepCtx<'_>, t: &Task, cause: store::BlockCause, who: &str, why: String) -> R<Vec<Effect>> {
+    store::block_for(c.conn, &t.id, &why, cause)?;
     store::queue_remove(c.conn, &t.id)?;
     Ok(vec![flag(who, why)])
 }
@@ -133,7 +138,11 @@ fn baseline(c: &StepCtx<'_>, cfg: &Cfg) -> R<Vec<Effect>> {
 /// A finished baseline run: the chief is told when the command is broken on the unchanged code.
 pub fn baseline_done(ran: &Value) -> Vec<Effect> {
     match testfail::baseline_problem(ran) {
-        Some(problem) => vec![flag(ROOM, format!("the test command is broken on the unchanged code: {problem}. Nobody has changed anything yet, so this is not the coders' doing: find out how the tests are run (put_plan again with a corrected test_command), before tasks are tested."))],
+        Some(problem) => vec![Effect::Flag {
+            avatar: ROOM.to_string(),
+            severity: "warn".to_string(),
+            note: format!("the test command is broken on the unchanged code: {problem}. Nobody has changed anything yet, so this is not the coders' doing: find out how the tests are run (put_plan again with a corrected test_command), before tasks are tested."),
+        }],
         None => Vec::new(),
     }
 }
@@ -188,7 +197,7 @@ fn testing(c: &StepCtx<'_>, t: &Task, cfg: &Cfg, used: &mut HashSet<String>) -> 
         journal::FAILED => {
             if failed(c.conn, &cand_prefix) >= INFRA_TRIES {
                 let why = format!("the candidate for task {} could not be built {} times: {}", t.id, INFRA_TRIES, cand.result.unwrap_or_default());
-                return block(c, t, ROOM, why);
+                return block_as(c, t, store::BlockCause::Setup, ROOM, why);
             }
             let Some(onto) = int_head(c.conn, &t.repo) else { return Ok(Vec::new()) };
             return emit_candidate(c, &env, t, &onto);
@@ -224,7 +233,7 @@ fn testing(c: &StepCtx<'_>, t: &Task, cfg: &Cfg, used: &mut HashSet<String>) -> 
             Some(row) if row.state == journal::INTENT => return Ok(Vec::new()),
             Some(row) if row.state == journal::FAILED => {
                 if failed(c.conn, &tests_prefix) >= INFRA_TRIES {
-                    return block(c, t, ROOM, format!("the test run for task {} could not be started {} times: {}", t.id, INFRA_TRIES, row.result.unwrap_or_default()));
+                    return block_as(c, t, store::BlockCause::Setup, ROOM, format!("the test run for task {} could not be started {} times: {}", t.id, INFRA_TRIES, row.result.unwrap_or_default()));
                 }
                 // The next build gives the run a fresh id.
                 return emit_candidate(c, &env, t, &int_head(c.conn, &t.repo).unwrap_or(onto));
@@ -235,6 +244,20 @@ fn testing(c: &StepCtx<'_>, t: &Task, cfg: &Cfg, used: &mut HashSet<String>) -> 
                 let timed_out = ran.get("timed_out").and_then(Value::as_bool).unwrap_or(false);
                 let command = ran.get("command").and_then(Value::as_str).unwrap_or("");
                 let output = ran.get("output").and_then(Value::as_str).unwrap_or("");
+                // A run the watchdog killed, or one that timed out before any test spoke, is the machine's
+                // problem, not the coder's: no rework, nothing counted. It runs once more, then the room blocks.
+                let killed = ran.get("killed").and_then(Value::as_str);
+                if killed.is_some() || (timed_out && output.trim().is_empty()) {
+                    let why = killed.map_or_else(|| format!("timed out after {} s before any test ran", cfg.timeout_s), str::to_string);
+                    if infra_runs(c.conn, &tests_prefix)? < INFRA_TRIES {
+                        return emit_candidate(c, &env, t, &int_head(c.conn, &t.repo).unwrap_or(onto));
+                    }
+                    let reason = format!(
+                        "the test run for task {} was stopped twice ({why}), so the tests never judged its code. The memory budget for builds is the likely cause: raise it, free memory, or give a lighter test_command (put_plan), then retry the task with task_retry (mode retest). Nothing was counted against the coder.",
+                        t.id
+                    );
+                    return block_as(c, t, store::BlockCause::Setup, ROOM, reason);
+                }
                 if timed_out || code != Some(0) {
                     let how = if timed_out { format!("timed out after {} s", cfg.timeout_s) } else { format!("exited {}", code.map_or("abnormally".to_string(), |c| c.to_string())) };
                     let finding = format!("the project's tests failed on your task merged onto the integration branch (`{command}` {how}):\n{}", testrun::excerpt(output));
@@ -270,12 +293,29 @@ fn testing(c: &StepCtx<'_>, t: &Task, cfg: &Cfg, used: &mut HashSet<String>) -> 
             Stage::Pass => {}
         }
     }
-    // The run's tests, the tester's included, are none: a pass that tested nothing is no pass.
+    // A project with no tests must still integrate: a run of none passes, with a warning in the chief's
+    // inbox (a note, no wake) and "0 tests ran" in the task's progress.
+    let mut fx = pass(c, t, &candidate, &onto, zero_tests.is_some())?;
     if let Some(why) = zero_tests {
-        let finding = format!("the test run on task {} proves nothing: {why}", t.id);
-        return setup_broken(c, t, &why, &finding);
+        fx.push(Effect::ChiefNote {
+            work_id: c.work.id.clone(),
+            nonce: format!("ultra-zerotests:{}:{}:{}", c.work.id, t.id, t.head12()),
+            text: format!("Task {} passed the gate without a test to prove it: {why}. If the project has tests, check the test command; if not, the review is the only check.", t.id),
+        });
     }
-    pass(c, t, &candidate, &onto)
+    Ok(fx)
+}
+
+/// How many of a task's test runs were stopped for the machine's sake (killed, or out of time before any test).
+fn infra_runs(conn: &Connection, prefix: &str) -> R<usize> {
+    Ok(journal::with_prefix(conn, prefix)?
+        .iter()
+        .filter(|row| {
+            let ran = result_of(row);
+            let silent = ran.get("output").and_then(Value::as_str).is_none_or(|o| o.trim().is_empty());
+            ran.get("killed").is_some_and(|k| k.is_string()) || (ran.get("timed_out").and_then(Value::as_bool).unwrap_or(false) && silent)
+        })
+        .count())
 }
 
 /// The same failing output on the same task head and the same integration head as the failure before:
@@ -296,7 +336,7 @@ fn setup_broken(c: &StepCtx<'_>, t: &Task, why: &str, finding: &str) -> R<Vec<Ef
         t.id,
         testfail::excerpt(finding)
     );
-    block(c, t, ROOM, reason)
+    block_as(c, t, store::BlockCause::Setup, ROOM, reason)
 }
 
 /// A failing run goes back to the author as a rework, and counts toward the test failures (apart from
@@ -345,7 +385,7 @@ fn tester(c: &StepCtx<'_>, t: &Task, cfg: &Cfg, used: &mut HashSet<String>, k: u
     let Some(report) = report else {
         if runs.len() >= TESTER_TRIES {
             let why = format!("the tester ended {} times on task {} without a report.", runs.len(), t.id);
-            store::block(c.conn, &t.id, &why)?;
+            store::block_for(c.conn, &t.id, &why, store::BlockCause::Setup)?;
             return Ok(Stage::Wait(vec![flag(ROOM, why)]));
         }
         return Ok(Stage::Wait(start_tester(c, t, used, runs.len() + 1)?));
@@ -369,7 +409,7 @@ fn tester(c: &StepCtx<'_>, t: &Task, cfg: &Cfg, used: &mut HashSet<String>, k: u
         }
         Some((_, row)) if failed(c.conn, &prefix) >= INFRA_TRIES => {
             let why = format!("the tester's tests for task {} could not be committed {} times: {}", t.id, INFRA_TRIES, row.result.unwrap_or_default());
-            store::block(c.conn, &t.id, &why)?;
+            store::block_for(c.conn, &t.id, &why, store::BlockCause::Setup)?;
             Ok(Stage::Wait(vec![flag(ROOM, why)]))
         }
         found => {
@@ -413,11 +453,11 @@ fn start_tester(c: &StepCtx<'_>, t: &Task, used: &mut HashSet<String>, attempt: 
 }
 
 /// The task passed the gate: it joins the merge queue and its coder is free again.
-fn pass(c: &StepCtx<'_>, t: &Task, candidate: &str, onto: &str) -> R<Vec<Effect>> {
+fn pass(c: &StepCtx<'_>, t: &Task, candidate: &str, onto: &str, zero_tests: bool) -> R<Vec<Effect>> {
     store::queue_push(c.conn, &t.id, candidate, onto)?;
     store::set_phase(c.conn, &t.id, phase::MERGE_READY)?;
     c.conn.execute("DELETE FROM ultra_meta WHERE key IN (?1, ?2)", [retest_key(&t.id), format!("fail_note:{}", t.id)]).map_err(|e| e.to_string())?;
-    Ok(vec![task_note(t, "tested", &candidate[..candidate.len().min(12)], format!("{} tests passed", t.id))])
+    Ok(vec![task_note(t, "tested", &candidate[..candidate.len().min(12)], if zero_tests { format!("{} passed the gate: 0 tests ran", t.id) } else { format!("{} tests passed", t.id) })])
 }
 
 // ---- the merge queue ----
@@ -535,7 +575,7 @@ fn conflict(c: &StepCtx<'_>, t: &Task) -> R<Vec<Effect>> {
             }
             if run.status != AssignmentStatus::Completed || run.outcome != Some(Outcome::Passed) {
                 let why = format!("{owner} ended its merge run on task {} without a passing result ({:?}, {:?}).", t.id, run.status, run.outcome);
-                return block(c, t, ROOM, why);
+                return block_as(c, t, store::BlockCause::Coder, ROOM, why);
             }
             let op_id = format!("cresolve:{}:{cr}:{n}", t.id);
             if journal::exists(c.conn, &op_id) {

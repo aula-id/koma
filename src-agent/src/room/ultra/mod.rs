@@ -229,6 +229,14 @@ pub fn task_of_key(key: &str) -> Option<(&str, &str)> {
     Some((kind, task))
 }
 
+/// `key` without the tag a chief retest put in front of it (`c<N>~`), the tag of a row it set aside.
+pub fn strip_retest_tag(key: &str) -> &str {
+    match key.split_once('~') {
+        Some((tag, rest)) if tag.strip_prefix('c').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) => rest,
+        _ => key,
+    }
+}
+
 /// The number of the task's latest code run (0 when it has none).
 pub fn latest_code<'a>(work: &'a Work, task: &str) -> Option<(usize, &'a Assignment)> {
     let prefix = format!("ultra:code:{task}:");
