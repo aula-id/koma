@@ -593,8 +593,8 @@ function Field({ name, value, theme, syntaxStyle }: { name: string; value: strin
 function ItemBody({ item, width, theme, syntaxStyle }: { item: OpenItem; width: number; theme: Theme; syntaxStyle: SyntaxStyle }) {
   const list = fields(item.content)
   return (
-    <TableContext.Provider value={tableFor(["revision", ...(list ?? []).map((f) => f.name)], width)}>
-      <Row name="revision" theme={theme}><text fg={theme.fg}>{`${item.revision}`}</text></Row>
+    <TableContext.Provider value={tableFor([...(item.key.startsWith("progress/") ? [] : ["revision"]), ...(list ?? []).map((f) => f.name)], width)}>
+      {item.key.startsWith("progress/") ? null : <Row name="revision" theme={theme}><text fg={theme.fg}>{`${item.revision}`}</text></Row>}
       {list ? list.map((f) => <Field key={f.name} name={f.name} value={f.value} theme={theme} syntaxStyle={syntaxStyle} />)
         : <Row name="content" theme={theme}><MarkdownBody content={item.content} syntaxStyle={syntaxStyle} fg={theme.fg} bg={theme.bg} /></Row>}
     </TableContext.Provider>

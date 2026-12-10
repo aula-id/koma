@@ -226,7 +226,7 @@ test("only kb/ notes can be deleted: Ctrl+X on a report or a claim says so and a
     expect(text).toContain("Only notes under kb/ can be deleted.")
     expect(calls.some((c) => c.startsWith("delete:"))).toBe(false)
   }
-  expect([isDeletable("kb/a"), isDeletable("results/a"), isDeletable("claims/kb/a")]).toEqual([true, false, false])
+  expect([isDeletable("kb/a"), isDeletable("results/a"), isDeletable("claims/kb/a"), isDeletable("progress/t1")]).toEqual([true, false, false, false])
 })
 
 test("the security shelf (no team notes) has the search but never offers a delete", async () => {

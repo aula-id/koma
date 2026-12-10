@@ -297,8 +297,14 @@ impl RoomToolRouter {
         } else {
             args
         };
+        if let Some(run) = self.run_progress(name, args) {
+            return run;
+        }
         match self.shelf.call_as(&self.shelf_allow, name, args) {
-            Ok(value) => {
+            Ok(mut value) => {
+                if name == "shelf_find" {
+                    self.add_progress_hits(&mut value, args);
+                }
                 let mut events = Vec::new();
                 if name.starts_with("put_") || name == "put" {
                     if let Some(rev) = value.get("revision").and_then(Value::as_i64) {
@@ -327,6 +333,37 @@ impl RoomToolRouter {
                 ..Default::default()
             },
         }
+    }
+
+    /// `shelf_get` of a `progress/<task>` key: the timeline is built from the room's records, not read from the shelf.
+    fn run_progress(&self, name: &str, args: &Value) -> Option<ToolRun> {
+        if name != "shelf_get" || !self.shelf_allow.iter().any(|a| a == name) {
+            return None;
+        }
+        let id = args.get("key").and_then(Value::as_str).and_then(crate::room::ultra::progress::id_of)?;
+        let result = match self.coordinator.progress_text(id) {
+            Some(text) => json!({ "type": "progress", "key": format!("{}{id}", crate::room::ultra::progress::PREFIX), "title": id, "body": text }).to_string(),
+            None => format!("error: There is no progress for task {id}."),
+        };
+        Some(ToolRun { result, ..Default::default() })
+    }
+
+    /// Add the tasks a `shelf_find` query matches to its results (never when a note kind is asked for).
+    fn add_progress_hits(&self, value: &mut Value, args: &Value) {
+        if args.get("kind").and_then(Value::as_str).is_some() {
+            return;
+        }
+        let query = args.get("query").and_then(Value::as_str).unwrap_or("");
+        let limit = args.get("limit").and_then(Value::as_u64).map_or(8, |n| (n as usize).clamp(1, 20));
+        let hits = self.coordinator.progress_hits(query);
+        let Some(map) = value.as_object_mut() else { return };
+        let total = map.get("count").and_then(Value::as_u64).unwrap_or(0) as usize + hits.len();
+        if let Some(notes) = map.get_mut("notes").and_then(Value::as_array_mut) {
+            let room = limit.saturating_sub(notes.len());
+            notes.extend(hits.into_iter().take(room));
+        }
+        map.insert("more".into(), (total > limit).into());
+        map.insert("count".into(), total.into());
     }
 
     fn run_clerk_flag(&self, args: &Value) -> ToolRun {
@@ -603,7 +640,7 @@ fn note_spec(name: &str) -> Option<ToolSpec> {
             } }),
         ),
         "shelf_find" => (
-            "Search the room's shared shelf by text and kind: short notes (type note) and the reports of finished investigations (type report, keys results/...). Returns compact results (type, key, title, short snippet); open one with shelf_get. Do this before writing a helper or an endpoint, and before scouting something the team may already have mapped.",
+            "Search the room's shared shelf by text and kind: short notes (type note) and the reports of finished investigations (type report, keys results/...). Returns compact results (type, key, title, short snippet); open one with shelf_get. Do this before writing a helper or an endpoint, and before scouting something the team may already have mapped. In an ultracode room a task's story is there too (type progress, keys progress/<task>).",
             json!({ "type": "object", "additionalProperties": false, "properties": {
                 "query": { "type": "string", "description": "Words to look for in titles, bodies and file names" },
                 "kind": { "type": "string", "enum": kinds, "description": "Only this kind" },
@@ -611,7 +648,7 @@ fn note_spec(name: &str) -> Option<ToolSpec> {
             } }),
         ),
         "shelf_get" => (
-            "Read one shelf note or investigation report in full by its key (kb/... or results/...).",
+            "Read one shelf note or investigation report in full by its key (kb/... or results/...), or a task's timeline (progress/<task>, read-only).",
             json!({ "type": "object", "required": ["key"], "additionalProperties": false, "properties": { "key": { "type": "string", "description": "A key from shelf_find" } } }),
         ),
         _ => return None,

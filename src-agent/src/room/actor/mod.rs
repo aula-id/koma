@@ -358,6 +358,13 @@ fn now_ms() -> u64 {
 }
 
 impl RoomActor {
+    /// A `progress/<task>` key opened in the browser: the timeline, built now from the room's records.
+    fn progress_item(&self, key: &str) -> Option<crate::room::browse::Item> {
+        let id = crate::room::ultra::progress::id_of(key)?;
+        let content = self.coordinator.progress_text(id)?;
+        Some(crate::room::browse::Item { key: key.to_string(), revision: 0, updated: 0, content })
+    }
+
     async fn run(mut self, mut rx: UnboundedReceiver<ActorMsg>) {
         // The journal is settled before anything else moves: an op that already happened is marked
         // done, one that did not is run again, then lanes resume.
@@ -472,8 +479,12 @@ impl RoomActor {
                     self.emit(RoomEvent::Proposal(note));
                 }
                 ActorMsg::TellChief(text) => self.tell_chief_of(text),
-                ActorMsg::Browse => self.emit(RoomEvent::Browse(self.coordinator.policy().browse(&self.shelf))),
-                ActorMsg::Open { key } => match crate::room::browse::item(&self.shelf, &key) {
+                ActorMsg::Browse => {
+                    let mut browse = self.coordinator.policy().browse(&self.shelf);
+                    browse.shelf.extend(crate::room::browse::progress_rows(&self.coordinator.progress_rows()));
+                    self.emit(RoomEvent::Browse(browse));
+                }
+                ActorMsg::Open { key } => match crate::room::browse::item(&self.shelf, &key).or_else(|| self.progress_item(&key)) {
                     Some(item) => self.emit(RoomEvent::Item(item)),
                     None => self.emit(RoomEvent::Notice(format!("{key} is not on the shelf"))),
                 },

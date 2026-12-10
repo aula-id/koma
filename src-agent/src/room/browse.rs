@@ -163,6 +163,13 @@ pub(crate) fn report_of(entry: &ShelfEntry) -> Option<Report> {
     })
 }
 
+/// The `progress/` folder of an ultracode room: one read-only row per task, the id and title only.
+pub(crate) fn progress_rows(rows: &[super::ultra::progress::ProgressRow]) -> Vec<ShelfRow> {
+    rows.iter()
+        .map(|r| ShelfRow { key: format!("{}{}", super::ultra::progress::PREFIX, r.id), revision: 0, updated: 0, kind: "progress".into(), title: r.title.clone(), status: r.phase.clone() })
+        .collect()
+}
+
 /// Everything the three browse screens draw, from the shelf as it is now.
 pub fn build(shelf: &Shelf) -> Browse {
     let entries = shelf.scan("").unwrap_or_default();
@@ -191,6 +198,14 @@ mod tests {
         call("put_report", json!({ "key": "reports/final", "markdown": "# Final\n\nAll good.", "finding_key": "findings/x", "title": "Final report", "audience": "manager", "expected_revision": 0 }));
         call("put", json!({ "key": "notes/plan", "content": "first line\nsecond", "expected_revision": 0 }));
         shelf
+    }
+
+    #[test]
+    fn the_progress_folder_has_one_read_only_row_per_task() {
+        let rows = progress_rows(&[crate::room::ultra::progress::ProgressRow { id: "t1".into(), title: "login".into(), phase: "review".into() }]);
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].key.as_str(), rows[0].kind.as_str(), rows[0].title.as_str(), rows[0].status.as_str()), ("progress/t1", "progress", "login", "review"));
+        assert!(!rows[0].key.starts_with("kb/"));
     }
 
     #[test]

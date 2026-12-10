@@ -32,25 +32,51 @@ test("the goal box's phase rows count the pipeline stages over the whole plan", 
   expect(rows(swarm([], { phase: "landed", counts: counts({ total: 2, integrated: 2 }) }))[4]).toBe("integrate landed ✓")
 })
 
-test("the goal box scrolls the phases, then the merge queue: ready first, then in flight, then waiting, then merged", () => {
+test("the goal box scrolls the phases, then one tasks list in plan order with every task's state in a fixed right column", () => {
   const s = swarm(
-    [task("t1", "review", "coder-bob"), task("t2", "coding", "coder-alice"), task("t3", "queued"), task("t4", "integrated", "coder-dana"), task("t5", "merge_ready", "coder-eve", { held: false })],
-    { counts: counts({ total: 5, queued: 1, coding: 1, review: 1, merge: 1, integrated: 1 }), merge_queue: [{ task: "t5", owner: "coder-eve", state: "ready" }], queue_total: 1 },
+    [task("t1", "review", "coder-bob"), task("t2", "coding", "coder-alice"), task("t3", "queued"), task("t4", "integrated", "coder-dana"), task("t5", "merge_ready", "coder-eve"), task("t6", "dropped", "coder-zed")],
+    { counts: counts({ total: 6, queued: 1, coding: 1, review: 1, merge: 1, integrated: 1, dropped: 1 }) },
   )
-  const rows = goalRows(s).map((r) => r.text)
-  // The counts per active phase come first, then the phases, then the merge queue.
-  expect(rows.slice(0, 4)).toEqual(["queued 1 · coding 1", "review 1 · merge 1", "integrated 1/5", ""])
-  expect(rows.slice(4, 9)).toEqual(["plan      ✓", "fan-out   4/5", "review    1", "test      ○", "integrate 1/5"])
-  expect(rows[9]).toBe("")
-  expect(rows[10]).toBe("merge queue · 1 ready")
-  expect(rows.slice(11)).toEqual(["t5  eve      ✓ ready", "t1  bob      ◐ review", "t2  alice    ● code", "t3  —        ○ queued", "t4  dana     ✓ merged"])
+  const rows = goalRows(s, 40).map((r) => r.text)
+  expect(rows.slice(0, 3)).toEqual(["queued 1 · coding 1 · review 1 · merge 1", "integrated 1/5", ""])
+  expect(rows[rows.length - 6]).toBe("tasks")
+  expect(rows.slice(-5).map((r) => r.replace(/ +/g, " "))).toEqual([
+    "t1 title t1 bob review",
+    "t2 title t2 alice coding",
+    "t3 title t3 — queued",
+    "t4 title t4 dana integrated",
+    "t5 title t5 eve ready",
+  ])
+  expect(rows.some((r) => r.includes("merge queue") || r.includes("t6"))).toBe(false)
   expect(goalRows(undefined)).toHaveLength(5)
+})
+
+test("a blocked task is counted on its own in the error tone and shows its state", () => {
+  const s = swarm([task("t1", "blocked", "coder-bob"), task("t2", "queued")], { counts: counts({ total: 5, blocked: 1, queued: 4 }) })
+  const rows = goalRows(s, 60)
+  expect(rows[0]).toEqual({ text: "blocked 1 · queued 4 · integrated 0/5", tone: "error" })
+  const line = rows.find((r) => r.text.startsWith("t1 "))!
+  expect(line.tone).toBe("error")
+  expect(line.text.endsWith(" blocked")).toBe(true)
+})
+
+test("a narrow box cuts long names with an ellipsis and never cuts the status word", () => {
+  const long = "refactor the whole authentication pipeline"
+  const s = swarm([task("t1", "integrated", "coder-bartholomew", { title: long }), task("t2", "queued", "coder-al", { title: long }), task("t3", "blocked", "", { title: long })])
+  for (const inner of [21, 28]) {
+    const lines = goalRows(s, inner).map((r) => r.text).slice(-3)
+    for (const l of lines) expect([...l].length).toBe(inner)
+    expect(lines[0]!.endsWith(" integrated")).toBe(true)
+    expect(lines[1]!.endsWith("     queued")).toBe(true)
+    expect(lines[2]!.endsWith("    blocked")).toBe(true)
+    expect(lines[0]).toContain("…")
+  }
 })
 
 test("a held task is marked held in the goal box, and a window cut says how many more", () => {
   const s = swarm([task("t1", "coding", "coder-bob", { held: true })], { task_count: 70 })
   const rows = goalRows(s).map((r) => r.text)
-  expect(rows).toContain("t1  bob      ‖ held")
+  expect(rows.some((r) => r.startsWith("t1 ti") && r.includes("bob") && r.endsWith("      held"))).toBe(true)
   expect(rows[rows.length - 1]).toBe("… 69 more")
 })
 

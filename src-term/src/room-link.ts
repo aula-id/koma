@@ -102,7 +102,7 @@ export type SwarmTask = {
 }
 /** The machine's build load: how many heavy commands (builds, test runs) may run, run and wait; the free memory. */
 export type SwarmResources = { slots: number; busy: number; waiting: number; mem_available_gb: number; low: boolean }
-export type SwarmCounts = { total: number; queued: number; coding: number; review: number; test: number; merge: number; integrated: number; dropped: number; held?: number }
+export type SwarmCounts = { total: number; queued: number; coding: number; review: number; test: number; merge: number; integrated: number; dropped: number; blocked?: number; held?: number }
 /** What the swarm layout draws: the phase bar's counts, a window of tasks (at most 64), the merge queue (at most 32). */
 export type SwarmStatus = {
   phase: string
@@ -213,7 +213,7 @@ export function swarmOf(v: unknown): SwarmStatus | undefined {
   const resources: SwarmResources | undefined = res ? { slots: num(res.slots), busy: num(res.busy), waiting: num(res.waiting), mem_available_gb: num(res.mem_available_gb), low: res.low === true } : undefined
   return {
     phase: String(r.phase ?? "plan"),
-    counts: { total: num(c.total), queued: num(c.queued), coding: num(c.coding), review: num(c.review), test: num(c.test), merge: num(c.merge), integrated: num(c.integrated), dropped: num(c.dropped), held: num(c.held) },
+    counts: { total: num(c.total), queued: num(c.queued), coding: num(c.coding), review: num(c.review), test: num(c.test), merge: num(c.merge), integrated: num(c.integrated), dropped: num(c.dropped), blocked: num(c.blocked), held: num(c.held) },
     tasks,
     task_count: num(r.task_count, tasks.length),
     merge_queue: rows(r.merge_queue).slice(0, 32).map((q) => ({ task: String(q.task ?? ""), owner: String(q.owner ?? ""), state: String(q.state ?? "ready") })),

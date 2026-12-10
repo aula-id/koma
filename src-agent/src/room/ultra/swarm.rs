@@ -109,6 +109,9 @@ pub struct SwarmCounts {
     pub merge: usize,
     pub integrated: usize,
     pub dropped: usize,
+    /// Tasks stopped by a failure, not counted in `queued`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub blocked: usize,
     /// Tasks the user holds (the whole goal counts every task that is not settled).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub held: usize,
@@ -222,7 +225,8 @@ pub fn build(conn: &Connection) -> R<Option<SwarmStatus>> {
     let mut counts = SwarmCounts { total: all.len(), ..Default::default() };
     for t in &all {
         match t.phase.as_str() {
-            phase::QUEUED | phase::BLOCKED => counts.queued += 1,
+            phase::QUEUED => counts.queued += 1,
+            phase::BLOCKED => counts.blocked += 1,
             phase::CODING | phase::REWORK => counts.coding += 1,
             phase::REVIEW => counts.review += 1,
             phase::REVIEW_PASSED | phase::TESTING => counts.test += 1,
@@ -238,7 +242,7 @@ pub fn build(conn: &Connection) -> R<Option<SwarmStatus>> {
         "landed"
     } else if all.iter().all(|t| settled(&t.phase)) {
         "done"
-    } else if counts.queued + counts.coding > 0 {
+    } else if counts.queued + counts.blocked + counts.coding > 0 {
         "fan-out"
     } else if counts.review > 0 {
         "review"

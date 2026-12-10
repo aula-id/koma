@@ -11,8 +11,6 @@ import type { OverlayLine, OverlaySpec } from "./room-overlay.ts"
 const SPIN = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
 export const spinGlyph = (tick: number) => SPIN[tick % SPIN.length]!
 
-const SETTLED = ["integrated", "dropped"]
-
 /** What a task's phase reads as on its author's tile and in the queue line. */
 export function taskMark(task: SwarmTask): { glyph: string; text: string; tone: Tone } {
   switch (task.phase) {
@@ -57,15 +55,15 @@ export function phaseRows(swarm: SwarmStatus | undefined): { label: string; valu
   if (!swarm || !c || c.total === 0) {
     return [["plan", swarm ? "●" : "○"], ["fan-out", "○"], ["review", "○"], ["test", "○"], ["integrate", "○"]].map(([label, value]) => ({ label: label!, value: value!, tone: "dim" as const }))
   }
-  const started = c.total - c.queued
+  const started = c.total - c.queued - (c.blocked ?? 0)
   // A stage is done (✓) when nothing is still waiting before it and something went past it.
   const stage = (n: number, earlier: number, later: number) => (n > 0 ? String(n) : earlier === 0 && later > 0 ? "✓" : "○")
-  const fan = c.queued + c.coding > 0 ? `${started}/${c.total}` : "✓"
+  const fan = c.queued + (c.blocked ?? 0) + c.coding > 0 ? `${started}/${c.total}` : "✓"
   const rows: [string, string][] = [
     ["plan", "✓"],
     ["fan-out", fan],
-    ["review", stage(c.review, c.queued + c.coding, c.test + c.merge + c.integrated)],
-    ["test", stage(c.test, c.queued + c.coding + c.review, c.merge + c.integrated)],
+    ["review", stage(c.review, c.queued + (c.blocked ?? 0) + c.coding, c.test + c.merge + c.integrated)],
+    ["test", stage(c.test, c.queued + (c.blocked ?? 0) + c.coding + c.review, c.merge + c.integrated)],
     ["integrate", swarm.phase === "landed" ? "landed ✓" : `${c.integrated}/${c.total - c.dropped}`],
   ]
   return rows.map(([label, value]) => ({ label, value, tone: value === "✓" || value === "landed ✓" ? "success" as const : value === "○" ? "dim" as const : "fg" as const }))
@@ -103,18 +101,22 @@ export function countRows(swarm: SwarmStatus | undefined, inner: number): GoalRo
   const scouting = scoutingNow(swarm)
   if (scouting) rows.push({ text: `scouting ${scouting}`, tone: "info" })
   const parts: string[] = []
+  const blocked = c.blocked ?? 0
+  if (blocked) parts.push(`blocked ${blocked}`)
   if (c.queued) parts.push(`queued ${c.queued}`)
   if (c.coding) parts.push(`coding ${c.coding}`)
   if (c.review) parts.push(`review ${c.review}`)
   if (c.test) parts.push(`test ${c.test}`)
   if (c.merge) parts.push(`merge ${c.merge}`)
   if (c.total) parts.push(`integrated ${c.integrated}/${c.total - c.dropped}`)
+  // A row that carries the blocked count reads in the error tone.
+  const toneOf = (text: string): Tone | "fg" => (text.startsWith("blocked ") ? "error" : "fg")
   let row = ""
   for (const part of parts) {
     const next = row ? `${row} · ${part}` : part
-    if (row && [...next].length > inner) { rows.push({ text: row, tone: "fg" }); row = part } else row = next
+    if (row && [...next].length > inner) { rows.push({ text: row, tone: toneOf(row) }); row = part } else row = next
   }
-  if (row) rows.push({ text: row, tone: "fg" })
+  if (row) rows.push({ text: row, tone: toneOf(row) })
   return rows
 }
 
@@ -138,13 +140,35 @@ export function loadRow(swarm: SwarmStatus | undefined, inner: number): GoalRow 
 
 const clipText = (text: string, max: number) => ([...text].length <= max ? text : `${[...text].slice(0, Math.max(1, max - 1)).join("")}…`)
 
-const ORDER = ["coding", "rework", "review", "review_passed", "testing", "conflict", "merging", "merge_ready"]
-const flight = (phase: string) => ORDER.indexOf(phase)
 const who = (owner: string) => owner.replace(/^code(?:r)?-/, "") || "—"
 
+/** The width of the goal box's status column: the longest state word, so a word is never cut. */
+export const STATUS_W = 10
+
+/** A task's state word in the goal box's task list: `queued`, `coding`, `review`, `testing`, `merging`, `integrated`, `blocked`. */
+export function stateWord(task: SwarmTask): string {
+  if (task.held) return "held"
+  switch (task.phase) {
+    case "rework": return "rework"
+    case "review_passed": return "review"
+    case "merge_ready": return "ready"
+    default: return task.phase.length > STATUS_W ? task.phase.slice(0, STATUS_W) : task.phase
+  }
+}
+
+const stateTone = (task: SwarmTask): Tone | "fg" => (task.held ? "warn" : task.phase === "queued" ? "dim" : taskMark(task).tone)
+
+/** One row of the task list: the name (cut with … first), the owner, then the state word right-aligned in a fixed column. */
+function taskLine(task: SwarmTask, inner: number, ownerW: number): GoalRow {
+  const room = Math.max(1, inner - STATUS_W - 1 - (ownerW ? ownerW + 1 : 0))
+  const name = clipText(`${task.id} ${task.title}`.trim(), room).padEnd(room)
+  const owner = ownerW ? ` ${clipText(who(task.owner), ownerW).padEnd(ownerW)}` : ""
+  return { text: `${name}${owner} ${stateWord(task).padStart(STATUS_W)}`, tone: stateTone(task) }
+}
+
 /**
- * Everything the goal box scrolls: the phases, a blank row, then the merge queue (ready tasks first,
- * then what is in flight, then what waits, then what merged). At most one row per task of the window.
+ * Everything the goal box scrolls: the phases, a blank row, then one `tasks` list in plan order with
+ * every task's state (dropped tasks are left out). At most one row per task of the window.
  */
 export function goalRows(swarm: SwarmStatus | undefined, inner = 21): GoalRow[] {
   const pad = (a: string, b: string) => `${a.padEnd(10)}${b}`
@@ -153,15 +177,11 @@ export function goalRows(swarm: SwarmStatus | undefined, inner = 21): GoalRow[] 
   const rows: GoalRow[] = counts.length ? [...counts, { text: "", tone: "dim" }] : []
   rows.push(...phaseRows(swarm).map((p): GoalRow => ({ text: pad(p.label, p.value), tone: p.tone === "fg" ? "fg" : p.tone })))
   if (!swarm) return rows
-  rows.push({ text: "", tone: "dim" }, { text: swarm.queue_total ? `merge queue · ${swarm.queue_total} ready` : "merge queue", tone: "dim" })
-  const queued = new Set(swarm.merge_queue.map((q) => q.task))
-  const owner = new Map(swarm.tasks.map((t) => [t.id, t.owner]))
-  const line = (id: string, by: string, glyph: string, text: string, tone: Tone | "fg") => ({ text: `${id.padEnd(3)} ${who(by).slice(0, 8).padEnd(8)} ${glyph} ${text}`, tone })
-  for (const q of swarm.merge_queue) rows.push(line(q.task, q.owner || owner.get(q.task) || "", "✓", "ready", "success"))
-  const live = swarm.tasks.filter((t) => !queued.has(t.id) && !SETTLED.includes(t.phase) && t.phase !== "queued").sort((a, b) => flight(b.phase) - flight(a.phase))
-  for (const t of live) { const m = taskMark(t); rows.push(line(t.id, t.owner, t.held ? "‖" : m.glyph, t.held ? "held" : taskWord(t), t.held ? "warn" : m.tone)) }
-  for (const t of swarm.tasks.filter((t) => t.phase === "queued" && !queued.has(t.id))) rows.push(line(t.id, t.owner, t.held ? "‖" : "○", t.held ? "held" : "queued", t.held ? "warn" : "dim"))
-  for (const t of swarm.tasks.filter((t) => t.phase === "integrated")) rows.push(line(t.id, t.owner, "✓", "merged", "success"))
+  rows.push({ text: "", tone: "dim" }, { text: "tasks", tone: "dim" })
+  const shown = swarm.tasks.filter((t) => t.phase !== "dropped")
+  const rest = inner - STATUS_W - 1
+  const ownerW = Math.min(8, Math.floor(rest / 3), Math.max(0, ...shown.map((t) => [...who(t.owner)].length)))
+  for (const t of shown) rows.push(taskLine(t, inner, ownerW))
   if (swarm.task_count > swarm.tasks.length) rows.push({ text: `… ${swarm.task_count - swarm.tasks.length} more`, tone: "dim" })
   return rows
 }

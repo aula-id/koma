@@ -78,8 +78,9 @@ test("the ultracode layout is the chat, the agents box, the goal box and the lat
   expect(text).toContain("no limit · /budget")
   // The goal box: phases, then the merge queue.
   expect(text).toContain("fan-out   2/3")
-  expect(text).toContain("merge queue")
-  expect(text).toMatch(/t1 +bob +◐ review/)
+  expect(text).toContain("tasks")
+  expect(text).not.toContain("merge queue")
+  expect(text).toMatch(/t1 .*bob +review/)
   // Latest changes: newest first, with the task and the delta.
   expect(text).toMatch(/bob +t1 +src\/login\.tsx +\+1 −2/)
   expect(text).toMatch(/alice +t2 +src\/auth\/refresh\.ts +\+3 −1/)

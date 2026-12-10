@@ -487,6 +487,55 @@ fn why_tells_the_conflict_rounds_and_a_dropped_tasks_reason_and_the_hold() {
     assert_eq!(why.events.last().map(|e| (e.kind.as_str(), e.text.as_str())), Some(("dropped", "the user's reason")));
 }
 
+// ---- progress/<task> ----
+
+#[test]
+fn progress_is_built_on_demand_from_the_records_and_lists_only_ids() {
+    let mut r = rig("progress");
+    r.set_target();
+    start(&mut r, one_task(), "git cat-file -e HEAD:src/one/ok.txt");
+    r.settle();
+    r.code("t1", &[("src/one/x.txt", "x\n")]);
+    r.settle();
+    r.review("t1", "reject", &["handle the empty email"]);
+    r.settle();
+    block(&r, "t1");
+    // The folder lists the tasks by id and title: no history is read.
+    let rows = r.co.progress_rows();
+    assert_eq!(rows.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), vec!["t1"]);
+    assert_eq!(rows[0].title, "first");
+    let text = r.co.progress_text("t1").expect("a timeline");
+    assert!(text.starts_with("t1 · first\nblocked"), "{text}");
+    for part in ["- started by", "- committed ", "- review r0 by", ": reject", "must fix: handle the empty email", "- blocked: "] {
+        assert!(text.contains(part), "{part} missing from:\n{text}");
+    }
+    assert!(r.co.progress_text("zzz").is_none());
+    // The finder matches the id and words in the timeline, and a miss matches nothing.
+    let hit = |q: &str| r.co.progress_hits(q).iter().filter_map(|v| v["key"].as_str().map(str::to_string)).collect::<Vec<_>>();
+    assert_eq!(hit("t1"), vec!["progress/t1"]);
+    assert_eq!(hit("empty email"), vec!["progress/t1"]);
+    assert!(hit("no such words anywhere").is_empty());
+    // Nothing is stored: the shelf has no progress row, and a write or a delete there is refused.
+    let shelf = r.co.shelf_for_tests();
+    assert!(shelf.scan("progress/").expect("scan").is_empty());
+    for tool in ["put", "put_claim", "shelf_put"] {
+        let refused = shelf.call(tool, &json!({ "key": "progress/t1", "content": "x" })).expect_err("refused");
+        assert!(refused.0.contains("read-only"), "{tool}: {refused}");
+    }
+    assert!(shelf.delete_note("progress/t1").expect_err("refused").0.contains("read-only"));
+}
+
+#[test]
+fn a_blocked_task_is_counted_on_its_own() {
+    let mut r = rig("blocked-count");
+    r.set_target();
+    start(&mut r, one_task(), "git cat-file -e HEAD:src/one/ok.txt");
+    r.settle();
+    block(&r, "t1");
+    let counts = r.co.swarm_status().expect("swarm").counts;
+    assert_eq!((counts.blocked, counts.queued, counts.total), (1, 0, 1));
+}
+
 // ---- the snapshot ----
 
 #[test]

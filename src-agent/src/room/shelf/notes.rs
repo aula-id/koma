@@ -249,6 +249,9 @@ impl Shelf {
 
     /// Delete one note. Only `kb/` rows can go; any other key is refused.
     pub fn delete_note(&self, key: &str) -> Result<(), ShelfError> {
+        if key.starts_with(super::store::PROGRESS) {
+            return fail("progress/ is read-only");
+        }
         if !key.starts_with(PREFIX) {
             return fail("Only notes can be deleted here");
         }

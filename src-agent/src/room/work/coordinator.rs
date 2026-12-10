@@ -780,6 +780,37 @@ impl Coordinator {
         self.store.with_tx(|c| crate::room::ultra::user::task_why(c, &self.shelf, id)).unwrap_or_else(fail)
     }
 
+    /// The tasks of an ultracode room by id, for the `progress/` folder. Empty in any other room. Reads no history.
+    pub fn progress_rows(&self) -> Vec<crate::room::ultra::progress::ProgressRow> {
+        if self.room_git.is_none() {
+            return Vec::new();
+        }
+        self.store.with_tx(crate::room::ultra::progress::rows).unwrap_or_default()
+    }
+
+    /// One task's timeline, built now from the room's records. `None` when the room has no swarm or no such task.
+    pub fn progress_text(&self, id: &str) -> Option<String> {
+        self.room_git.as_ref()?;
+        self.store.with_tx(|c| crate::room::ultra::progress::render(c, &self.shelf, id)).ok().flatten()
+    }
+
+    /// The `progress/` entries a `shelf_find` query matches, as the finder shows them. Timelines are built only for a query.
+    pub fn progress_hits(&self, query: &str) -> Vec<serde_json::Value> {
+        if self.room_git.is_none() {
+            return Vec::new();
+        }
+        let query = query.to_lowercase();
+        let terms: Vec<&str> = query.split_whitespace().collect();
+        let hits = self.store.with_tx(|c| {
+            let rows = crate::room::ultra::progress::rows(c)?;
+            Ok(rows.into_iter().filter(|r| crate::room::ultra::progress::matches(c, &self.shelf, r, &terms)).collect::<Vec<_>>())
+        });
+        hits.unwrap_or_default()
+            .into_iter()
+            .map(|r| serde_json::json!({ "type": "progress", "key": format!("{}{}", crate::room::ultra::progress::PREFIX, r.id), "title": r.title, "snippet": r.phase }))
+            .collect()
+    }
+
     /// What `/land` would do, from the same check the real land runs.
     pub fn land_dry_run(&self) -> Result<crate::room::ultra::land::DryRun, String> {
         if self.room_git.is_none() {

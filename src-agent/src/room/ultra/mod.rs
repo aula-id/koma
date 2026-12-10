@@ -39,6 +39,7 @@ pub mod layer;
 pub mod legacy;
 pub mod migrate;
 pub mod plan;
+pub mod progress;
 pub mod preset_store;
 pub mod proposer;
 pub mod recover;
