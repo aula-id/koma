@@ -99,6 +99,23 @@ impl ModelBook {
         RoomServer::Minions { rows, kinds, total, offset, revision }
     }
 
+    /// Compact JSON of [`ModelBook::list_minions`] for the chief: kinds (prefix/tools/shelf) and
+    /// rows with `brief_bytes` only (no full brief). Read-only; needs an ultra book.
+    pub fn list_minions_json(&self, offset: usize) -> Result<String, String> {
+        let _ = self.ultra.as_ref().ok_or("this room has no minion list for the chief")?;
+        let RoomServer::Minions { rows, kinds, total, offset, revision } = self.list_minions(offset) else {
+            return Err("this room has no minion list for the chief".into());
+        };
+        let body = serde_json::json!({
+            "rows": rows,
+            "kinds": kinds,
+            "total": total,
+            "offset": offset,
+            "revision": revision,
+        });
+        serde_json::to_string(&body).map_err(|e| e.to_string())
+    }
+
     /// One minion's brief, for the edit card. Only the user's own lanes have one.
     pub fn get_minion(&self, id: &str) -> Result<RoomServer, String> {
         let registry = self.registry.current();
@@ -187,8 +204,14 @@ impl ModelBook {
         Ok(ultra.open(note, Pending { held: Held::Model(proposal), made: Instant::now(), by_chief, subject: id, models }))
     }
 
-    /// Ask what deleting one of the user's own minions would do.
+    /// Ask what deleting one of the user's own minions would do. The panel path uses this.
     pub fn propose_remove(&self, id: &str) -> Result<Proposed, String> {
+        self.propose_remove_for(id, false)
+    }
+
+    /// [`ModelBook::propose_remove`], with `by_chief` so a yes/no tells the chief what the user
+    /// decided. Same checks: only a user-added minion, `what=remove`, nothing written until Decide.
+    pub fn propose_remove_for(&self, id: &str, by_chief: bool) -> Result<Proposed, String> {
         let ultra = self.ultra.as_ref().ok_or("this room has no proposals")?;
         let user = self.registry.user_source().ok_or("this room has no global store")?;
         let route = user.route();
@@ -206,7 +229,7 @@ impl ModelBook {
             warnings: proposal.warnings.clone(),
             base_revision: proposal.base_revision.clone(),
         };
-        Ok(ultra.open(note, Pending { held: Held::Model(proposal), made: Instant::now(), by_chief: false, subject: id.to_string(), models: Vec::new() }))
+        Ok(ultra.open(note, Pending { held: Held::Model(proposal), made: Instant::now(), by_chief, subject: id.to_string(), models: Vec::new() }))
     }
 }
 

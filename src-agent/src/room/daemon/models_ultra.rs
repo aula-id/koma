@@ -82,6 +82,18 @@ impl Proposer for ModelBook {
     fn propose_model(&self, avatar: &str, lane: &str, choice: &str) -> Result<Proposed, String> {
         self.propose_model_for(avatar, lane, choice, true)
     }
+
+    fn list_models(&self) -> Result<String, String> {
+        self.list_models_json()
+    }
+
+    fn list_minions(&self, offset: usize) -> Result<String, String> {
+        self.list_minions_json(offset)
+    }
+
+    fn propose_remove_minion(&self, id: &str) -> Result<Proposed, String> {
+        self.propose_remove_for(id, true)
+    }
 }
 
 fn closed(id: &str, outcome: &str) -> RoomServer {
@@ -108,8 +120,9 @@ impl ModelBook {
         Ok(Self { choices, registry, overlay: std::path::PathBuf::new(), ultra: Some(UltraBook::default()) })
     }
 
-    /// [`ModelBook::ultra`], plugged into `slot` so the room's chief is offered `propose_minion` and
-    /// `propose_model`. The daemon builds its ultra book this way and no other.
+    /// [`ModelBook::ultra`], plugged into `slot` so the room's chief is offered the five tools
+    /// (`list_models`, `list_minions`, `propose_minion`, `propose_model`, `propose_remove_minion`).
+    /// The daemon builds its ultra book this way and no other.
     pub fn ultra_with_proposer(
         config: &AppConfig,
         settings: &Settings,
@@ -123,6 +136,17 @@ impl ModelBook {
 
     pub fn is_ultra(&self) -> bool {
         self.ultra.is_some()
+    }
+
+    /// Registered choices and current lane labels as compact JSON for the chief. Read-only; needs
+    /// an ultra book. Each choice carries id, name, model_id, provider, available, reason.
+    pub fn list_models_json(&self) -> Result<String, String> {
+        let _ = self.ultra.as_ref().ok_or("this room has no model list for the chief")?;
+        let body = serde_json::json!({
+            "choices": self.choices(),
+            "lanes": self.lanes(),
+        });
+        serde_json::to_string(&body).map_err(|e| e.to_string())
     }
 
     /// Ask what saving `choice` (a model id from [`ModelBook::choices`], or empty for the session

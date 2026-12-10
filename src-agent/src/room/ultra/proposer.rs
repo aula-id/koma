@@ -1,8 +1,11 @@
-//! The chief's way to suggest a save: `propose_minion` and `propose_model` (design §3.7).
+//! The chief's way to look up models and minions, and to suggest a save or remove
+//! (`list_models`, `list_minions`, `propose_minion`, `propose_model`, `propose_remove_minion`;
+//! design §3.7).
 //!
 //! A proposal is only ever a question for the user. These types carry it from the tool the
 //! chief calls to the user's card; the one place that can write is the user's `Decide` on the
-//! room socket, which commits through the store.
+//! room socket, which commits through the store. The list tools are read-only; remove only
+//! proposes — nothing is deleted until the user answers yes.
 
 use std::sync::{Arc, OnceLock};
 
@@ -30,11 +33,26 @@ pub struct Proposed {
     pub replaced: Vec<String>,
 }
 
-/// What the chief's two tools call. The `Err` is the text the chief gets back so it can repair
-/// the draft; neither method writes anything.
+/// What the chief's propose and list tools call. The `Err` is the text the chief gets back so it
+/// can repair the draft; list tools and propose methods write nothing — only the user's `Decide`
+/// path can.
 pub trait Proposer: Send + Sync {
     fn propose_minion(&self, draft: &Value) -> Result<Proposed, String>;
     fn propose_model(&self, avatar: &str, lane: &str, choice: &str) -> Result<Proposed, String>;
+    /// Registered model choices (and optionally current lane labels). Read-only.
+    fn list_models(&self) -> Result<String, String> {
+        Err("list_models is not available here".into())
+    }
+    /// Kinds and team rows without full briefs. Read-only. `offset` pages the team list.
+    fn list_minions(&self, offset: usize) -> Result<String, String> {
+        let _ = offset;
+        Err("list_minions is not available here".into())
+    }
+    /// Open a yes/no card to remove a user-added minion. Nothing is deleted until the user says yes.
+    fn propose_remove_minion(&self, id: &str) -> Result<Proposed, String> {
+        let _ = id;
+        Err("propose_remove_minion is not available here".into())
+    }
 }
 
 /// Where the daemon plugs the proposer in once its model book exists. Empty in a room that has no
@@ -58,10 +76,37 @@ impl std::fmt::Debug for ProposerSlot {
     }
 }
 
-/// The two tools, as the model sees them.
+/// The five tools, as the model sees them.
 pub fn tool_specs() -> Vec<crate::room::lane::ToolSpec> {
     use crate::room::lane::ToolSpec;
     vec![
+        ToolSpec {
+            name: "list_models".into(),
+            description: "Read-only. Returns the registered model choices the chief must use as ids in \
+                propose_minion and propose_model: each choice has id, name, model_id, provider, available, \
+                and reason. May also include current lane labels. Nothing is written."
+                .into(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {},
+                "required": []
+            }),
+        },
+        ToolSpec {
+            name: "list_minions".into(),
+            description: "Read-only. Returns kinds (kind, prefix, used, tools, shelf) and team rows without \
+                full briefs (id, display, alias, kind, origin, brief_bytes, chat, work), plus total and \
+                revision. Use kinds and their prefixes when proposing minion ids. Optional offset pages \
+                the team list (default 0). Nothing is written."
+                .into(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "offset": {"type": "integer", "description": "Start index into the team list; default 0.", "minimum": 0}
+                },
+                "required": []
+            }),
+        },
         ToolSpec {
             name: "propose_minion".into(),
             description: "Suggest a new minion (or an edit to one the user added) for the user to save for every project. \
@@ -103,8 +148,73 @@ pub fn tool_specs() -> Vec<crate::room::lane::ToolSpec> {
                 "required": ["avatar", "lane"]
             }),
         },
+        ToolSpec {
+            name: "propose_remove_minion".into(),
+            description: "Suggest deleting one user-added minion. Shows a yes/no card; nothing is deleted until the \
+                user answers yes. Only user-added minions can be removed — preset members are refused. `id` is the \
+                minion's id from list_minions."
+                .into(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string", "description": "The user-added minion id to remove."}
+                },
+                "required": ["id"]
+            }),
+        },
     ]
 }
 
 /// The tool names a chief gets from a proposer.
-pub const TOOL_NAMES: &[&str] = &["propose_minion", "propose_model"];
+pub const TOOL_NAMES: &[&str] = &[
+    "list_models",
+    "list_minions",
+    "propose_minion",
+    "propose_model",
+    "propose_remove_minion",
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_names_and_specs_cover_the_five_propose_list_tools() {
+        assert_eq!(
+            TOOL_NAMES,
+            &[
+                "list_models",
+                "list_minions",
+                "propose_minion",
+                "propose_model",
+                "propose_remove_minion",
+            ]
+        );
+
+        let specs = tool_specs();
+        assert_eq!(specs.len(), 5);
+        let names: Vec<&str> = specs.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, TOOL_NAMES);
+
+        let by_name = |n: &str| specs.iter().find(|s| s.name == n).expect(n);
+
+        let list_models = by_name("list_models");
+        let required = list_models.parameters.get("required").cloned().unwrap_or_else(|| serde_json::json!([]));
+        assert!(required.as_array().unwrap().is_empty(), "list_models must require no args: {required}");
+
+        let list_minions = by_name("list_minions");
+        assert!(list_minions.parameters["properties"].get("offset").is_some(), "list_minions needs optional offset");
+        let required = list_minions.parameters.get("required").cloned().unwrap_or_else(|| serde_json::json!([]));
+        assert!(
+            required.as_array().unwrap().iter().all(|v| v != "offset"),
+            "list_minions offset must not be required: {required}"
+        );
+
+        let remove = by_name("propose_remove_minion");
+        let required = remove.parameters.get("required").expect("propose_remove_minion required");
+        assert!(
+            required.as_array().unwrap().iter().any(|v| v == "id"),
+            "propose_remove_minion must require id: {required}"
+        );
+    }
+}
