@@ -28,7 +28,7 @@ import type { WipeInfo } from "./room-link.ts"
 import { LaneView, LandOverlay, SwarmBody } from "./room-swarm.tsx"
 import { GoalOverlay } from "./room-goal.tsx"
 import { answerGoal, gitInitSpec } from "./room-goal.ts"
-import { activityParts, findLane } from "./room-swarm.ts"
+import { activityParts, findLane, landOfferStep } from "./room-swarm.ts"
 import { casualWidths, changeRows, laneCard, swarmWidths, tooSmall } from "./room-agents.ts"
 import { UltraTooSmall } from "./room-agents.tsx"
 import { TasksView, type TasksData, type TasksIo } from "./room-tasks.tsx"
@@ -114,6 +114,9 @@ export function RoomScreen({
   const [swarm, setSwarm] = useState<SwarmStatus | undefined>(undefined)
   // What `/tasks` and `/land` asked the daemon for. Dropped when the dashboard closes (onClear).
   const [dry, setDry] = useState<LandDryRun | null>(null)
+  // The chief's offer to land a finished goal: the same overlay as `/land`, with its summary above the rows.
+  const [landOffer, setLandOffer] = useState<{ token: string; summary: string } | null>(null)
+  const landOfferToken = useRef("")
   const [taskDiff, setTaskDiff] = useState<TaskDiff | null>(null)
   const [taskWhy, setTaskWhy] = useState<TaskWhy | null>(null)
   const [taskResult, setTaskResult] = useState<TaskAction | null>(null)
@@ -172,6 +175,21 @@ export function RoomScreen({
           setSwarm((current) => JSON.stringify(current) === JSON.stringify(frame.swarm) ? current : frame.swarm)
         }
         if (frame.type === "land_dry_run") { setDry(frame.dry); return }
+        if (frame.type === "land_offer" || frame.type === "land_offer_closed") {
+          const step = landOfferStep(landOfferToken.current, frame)
+          if (step === "open" && frame.type === "land_offer") {
+            // The same report as `/land`, asked for now; a resend of the same offer (a reconnect) keeps the answer in progress.
+            landOfferToken.current = frame.token
+            setLandOffer({ token: frame.token, summary: frame.summary })
+            setDry(null)
+            room.landDryRun()
+          } else if (step === "close") {
+            landOfferToken.current = ""
+            setLandOffer(null)
+            setDry(null)
+          }
+          return
+        }
         if (frame.type === "task_diff") { setTaskDiff(frame.diff); return }
         if (frame.type === "task_why") { setTaskWhy(frame.why); return }
         if (frame.type === "task_action") { setTaskResult(frame.result); return }
@@ -388,7 +406,13 @@ export function RoomScreen({
       swarm={swarm}
       dry={dry}
       onLandDry={() => { setDry(null); link.current?.landDryRun() }}
-      onLandAnswer={(yes) => { const token = dry?.token; setDry(null); if (yes && token) link.current?.land(token) }}
+      landSummary={landOffer?.summary}
+      onLandAnswer={(yes) => {
+        const token = dry?.token
+        setDry(null)
+        if (landOffer) { if (!yes) link.current?.landOfferNo(landOffer.token); landOfferToken.current = ""; setLandOffer(null) }
+        if (yes && token) link.current?.land(token)
+      }}
       tasks={{
         data: { diff: taskDiff, why: taskWhy, result: taskResult, dry },
         io: {
@@ -435,7 +459,7 @@ export type Roster = { table: LaneInfo[]; events: EventInfo[]; nowMs: number }
 export type Panes = { lanes: string; swim: string; shelf: string; map: string } & Partial<Roster>
 
 /** The room, drawn from plain data. The screen above owns the link; this owns the layout. */
-export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScreen = () => {}, panes, counts, phase, draft, onDraft, onSend, models = { choices: [], lanes: [] }, notice = "", flash = "", inserted = null, onPaste = () => {}, onPasteImage = () => {}, onInterrupt = () => {}, onStop = () => {}, browse = null, item = null, notes, onBrowse = () => {}, onOpenItem = () => {}, onOpenModels = () => {}, onSetModel = () => {}, hello = null, checklist = [], goal = null, gitInit = null, repos = 0, noRepo = false, onAskTarget = () => {}, onGetChecklist = () => {}, ultra = false, proposal = null, onPropose = () => {}, onDecide = () => {}, onClear, budget = null, budgetCheck = null, spend = null, onOpenBudget = () => {}, onBudgetDraft = () => {}, onProposeBudget = () => {}, onGoalBudget = () => {}, minion = null, swarm, dry = null, onLandDry = () => {}, onLandAnswer = () => {}, tasks, overlay = null }: {
+export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScreen = () => {}, panes, counts, phase, draft, onDraft, onSend, models = { choices: [], lanes: [] }, notice = "", flash = "", inserted = null, onPaste = () => {}, onPasteImage = () => {}, onInterrupt = () => {}, onStop = () => {}, browse = null, item = null, notes, onBrowse = () => {}, onOpenItem = () => {}, onOpenModels = () => {}, onSetModel = () => {}, hello = null, checklist = [], goal = null, gitInit = null, repos = 0, noRepo = false, onAskTarget = () => {}, onGetChecklist = () => {}, ultra = false, proposal = null, onPropose = () => {}, onDecide = () => {}, onClear, budget = null, budgetCheck = null, spend = null, onOpenBudget = () => {}, onBudgetDraft = () => {}, onProposeBudget = () => {}, onGoalBudget = () => {}, minion = null, swarm, dry = null, onLandDry = () => {}, onLandAnswer = () => {}, landSummary = "", tasks, overlay = null }: {
   theme: Theme
   syntaxStyle?: SyntaxStyle
   lines: Line[]
@@ -504,6 +528,8 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   dry?: LandDryRun | null
   onLandDry?: () => void
   onLandAnswer?: (yes: boolean) => void
+  /** The chief's summary above the land report, when the chief offered the land. */
+  landSummary?: string
   /** `/tasks` (ultracode): what the daemon answered and the calls the dashboard makes. None: the room has no such dashboard. */
   tasks?: { data: TasksData; io: TasksIo }
   /** A confirm the screen opens (`/clear`): drawn full width just above the composer, and it owns the keys until answered. */
@@ -575,7 +601,7 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
     : goal && swarmLayout ? <GoalOverlay theme={theme} preview={goal.preview} onDraft={goal.onDraft} onAnswer={goal.onAnswer} />
     : gitInit && swarmLayout ? <ConfirmOverlay theme={theme} spec={gitInitSpec(gitInit.ask)} onAnswer={gitInit.onAnswer} />
     : saveOpen ? <SaveOverlay theme={theme} proposal={proposal!} onAnswer={onDecide} onEdit={minion ? editProposal : undefined} />
-    : landOpen ? <LandOverlay dry={dry!} theme={theme} onAnswer={onLandAnswer} />
+    : landOpen ? <LandOverlay dry={dry!} theme={theme} onAnswer={onLandAnswer} summary={landSummary} />
     : null
   const [popup, setPopup] = useState<PopupState>(CLOSED)
   const options = popupView(draft, popup, vocab.roster)

@@ -84,7 +84,7 @@ Only the handlers for a user frame write a hard slot; no model tool does (`polic
 
 The room reads git through the shared read-only runner `crate::gitx`. The coders, reviewer and tester never get git; the chief gets plain git only while no goal has work in flight.
 
-**No goal and goal.** With no goal the chief is a normal coding agent. `propose_goal` fills a scope and branch overlay and only the user's y sets it; `propose_git_init` only proposes and only the user's y runs it. The next goal's y cleans up the last one (worktrees, ultra branches, tasks, team context and shelf). The chief prompt gets `chief_no_goal.md` or `chief_goal.md` appended by goal state.
+**No goal and goal.** With no goal the chief is a normal coding agent. `propose_goal` fills a scope and branch overlay and only the user's y sets it; `propose_land` (when every task is integrated or dropped) opens the same land overlay as `/land` with the chief's summary above the rows, No highlighted; it lands nothing, and a No leaves the chief a note without waking it. `propose_git_init` only proposes and only the user's y runs it. The next goal's y cleans up the last one (worktrees, ultra branches, tasks, team context and shelf). The chief prompt gets `chief_no_goal.md` or `chief_goal.md` appended by goal state.
 
 ## 7. Ultracode
 

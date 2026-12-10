@@ -475,6 +475,24 @@ impl RoomToolRouter {
         }
     }
 
+    /// The Chief offers the land of a finished goal. It lands nothing: the user sees the land overlay (No
+    /// highlighted) and only their yes lands. Refused unless the goal is landable.
+    fn run_propose_land(&self, args: &Value) -> ToolRun {
+        let fail = |text: String| ToolRun { result: format!("error: {text}"), ..Default::default() };
+        if !self.lane.is_chief {
+            return fail("only the Chief may offer a land".to_string());
+        }
+        if let Some(why) = self.coordinator.land_offer_refusal() {
+            return fail(why);
+        }
+        let summary: String = args.get("summary").and_then(Value::as_str).unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ").chars().take(400).collect();
+        self.tell_actor(ActorMsg::ProposeLand { summary });
+        ToolRun {
+            result: json!({ "ok": true, "note": "The user sees the land offer and answers yes or no (No is the default). Nothing is landed until they say yes. If they say no you get a short note; do not offer again unless they ask or the work changes." }).to_string(),
+            ..Default::default()
+        }
+    }
+
     /// The Chief suggests `git init` in a folder. Only the user's yes runs it, never the Chief.
     fn run_propose_git_init(&self, args: &Value) -> ToolRun {
         let fail = |text: String| ToolRun { result: format!("error: {text}"), ..Default::default() };
@@ -595,6 +613,8 @@ impl ToolRouter for RoomToolRouter {
             self.run_propose_goal(&args)
         } else if name == "clear_goal" {
             self.run_clear_goal(&args)
+        } else if name == "propose_land" {
+            self.run_propose_land(&args)
         } else if name == "propose_git_init" {
             self.run_propose_git_init(&args)
         } else if name == "message_user" {

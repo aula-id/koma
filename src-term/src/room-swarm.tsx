@@ -65,7 +65,7 @@ export function LaneView({ tile, transcript, theme, onBack }: { tile: LaneCard |
 }
 
 /** `/land`, and `land` in `/tasks`: the dry run's report above the default-No confirm (spec section 5). A dry run that would refuse has no Yes, only a way back. */
-export function LandOverlay({ dry, theme, onAnswer }: { dry: LandDryRun; theme: Theme; onAnswer: (yes: boolean) => void }) {
-  const spec = useMemo(() => landSpec(dry), [dry])
+export function LandOverlay({ dry, theme, onAnswer, summary = "" }: { dry: LandDryRun; theme: Theme; onAnswer: (yes: boolean) => void; summary?: string }) {
+  const spec = useMemo(() => landSpec(dry, summary), [dry, summary])
   return <ConfirmOverlay theme={theme} spec={spec} onAnswer={onAnswer} tone={dry.would_land ? "accent" : "warn"} />
 }

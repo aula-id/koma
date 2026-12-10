@@ -30,6 +30,8 @@ export type RoomFrame =
   | { type: "wipe_done"; token: string }
   | { type: "land_summary"; summary: LandInfo }
   | { type: "land_dry_run"; dry: LandDryRun }
+  | { type: "land_offer"; summary: string; token: string }
+  | { type: "land_offer_closed"; token: string }
   | { type: "task_action"; result: TaskAction }
   | { type: "task_diff"; diff: TaskDiff }
   | { type: "task_why"; why: TaskWhy }
@@ -683,6 +685,10 @@ export function parseRoomFrame(value: unknown): RoomFrame | null {
   if (goalClosed) return { type: "goal_closed", token: String(goalClosed.token ?? ""), outcome: String(goalClosed.outcome ?? "") }
   const gitInit = body("git_init_proposal")
   if (gitInit) return { type: "git_init_proposal", ask: { token: String(gitInit.token ?? ""), dir: String(gitInit.dir ?? ""), path: String(gitInit.path ?? ""), reason: String(gitInit.reason ?? "") } }
+  const offer = body("land_offer")
+  if (offer) return { type: "land_offer", summary: String(offer.summary ?? ""), token: String(offer.token ?? "") }
+  const offerClosed = body("land_offer_closed")
+  if (offerClosed) return { type: "land_offer_closed", token: String(offerClosed.token ?? "") }
   const dry = body("land_dry_run")
   if (dry) return { type: "land_dry_run", dry: landDryRunOf(dry) }
   const action = body("task_action")
@@ -839,6 +845,11 @@ export class RoomLink {
   /** `/land`: ask for the land prompt. Answered by a `land_summary` frame, or a notice saying why not. */
   landPreview(): void {
     this.send("land_preview")
+  }
+
+  /** No, Back or Esc on the chief's land offer: the chief hears it on its next turn. Nothing lands. */
+  landOfferNo(token: string): void {
+    this.send({ land_offer_no: { token } })
   }
 
   /** `/tasks` land: what `/land` would do, without doing it. Answered by a `land_dry_run` frame; its `token` goes back in `land`. */

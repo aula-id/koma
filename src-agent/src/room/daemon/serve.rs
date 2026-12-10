@@ -458,6 +458,9 @@ async fn handle_conn(
                     RoomClient::LandPreview => {
                         let _ = to_actor.send(ActorMsg::LandPreview);
                     }
+                    RoomClient::LandOfferNo { token } => {
+                        let _ = to_actor.send(ActorMsg::LandOfferNo { token });
+                    }
                     RoomClient::LandDryRun => {
                         let _ = to_actor.send(ActorMsg::LandDryRun);
                     }

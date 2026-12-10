@@ -401,7 +401,8 @@ mod attach {
             RoomServer::TaskAction(a) => { let _ = writeln!(out, "room: {}", a.message); }
             RoomServer::LandSummary { target, tasks, commits, .. } => { let _ = writeln!(out, "room: land {tasks} tasks, {commits} commits on {target}?"); }
             RoomServer::GoalProposal(p) => { let _ = writeln!(out, "room: goal on {}? {}", p.branch, p.reason); }
-            RoomServer::GoalClosed { .. } => {}
+            RoomServer::GoalClosed { .. } | RoomServer::LandOfferClosed { .. } => {}
+            RoomServer::LandOffer { summary, .. } => { let _ = writeln!(out, "room: the chief offers to land: {summary} (answer in the terminal; /land works too)"); }
             RoomServer::GitInitProposal { dir, reason, .. } => { let _ = writeln!(out, "room: git init in {dir}? {reason}"); }
             RoomServer::TargetAsk { reason, current, .. } => { let _ = writeln!(out, "room: target branch? {reason} (on {current})"); }
             RoomServer::Chief { text } => { let _ = writeln!(out, "chief: {text}"); }

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import type { LaneInfo, LandDryRun, RepoLandRow, SwarmStatus, SwarmTask } from "./room-link.ts"
-import { activityParts, countRows, findLane, goalRows, loadRow, landCard, landSpec, phaseRows, taskMark, taskWord } from "./room-swarm.ts"
+import { activityParts, countRows, findLane, goalRows, loadRow, landCard, landOfferStep, landSpec, wrapSummary, phaseRows, taskMark, taskWord } from "./room-swarm.ts"
 
 const lane = (avatar: string, over: Partial<LaneInfo> = {}): LaneInfo => ({
   avatar, display: avatar, alias: avatar.slice(-2).toUpperCase(), role: "coder", lane: "work", phase: "idle", task: "", started_ms: 0, last_event_ms: 0, steps: 0, last_tool: "", error: "", ...over,
@@ -183,4 +183,28 @@ test("the goal box shows the load line after the counts, before the phases", () 
   const s = swarm([task("t1", "coding", "coder-bob")], { counts: counts({ total: 1, coding: 1 }), resources: { slots: 2, busy: 1, waiting: 0, mem_available_gb: 5, low: false } })
   const rows = goalRows(s, 60).map((r) => r.text)
   expect(rows.slice(0, 5)).toEqual(["coding 1 · integrated 0/1", "load · builds 1/2 · 5.0 GB free", "", "plan      ✓", "fan-out   1/1"])
+})
+
+test("the chief's summary sits above the land report and wraps; no summary leaves the report as it was", () => {
+  const plain = landSpec(dry())
+  expect(landSpec(dry(), "").lines).toEqual(plain.lines)
+  const said = landSpec(dry(), "Login and refresh shipped.")
+  expect(said.lines.slice(0, 2).map((l) => l.text)).toEqual(["Login and refresh shipped.", ""])
+  expect(said.lines.slice(2)).toEqual(plain.lines)
+  expect(said.no).toBe(plain.no)
+  const long = wrapSummary("word ".repeat(200))
+  expect(long.length).toBe(4)
+  expect(long.every((l) => l.length <= 76)).toBe(true)
+  expect(long[3]!.endsWith("…")).toBe(true)
+  // Several repos: the summary rides above the rows too.
+  expect(landSpec(dry({ repos: [repoRow("player")] }), "done").lines[0]!.text).toBe("done")
+})
+
+test("a land-offer frame opens the offer, a resend keeps it, a close of another token is ignored", () => {
+  expect(landOfferStep("", { type: "land_offer", token: "a" })).toBe("open")
+  expect(landOfferStep("a", { type: "land_offer", token: "a" })).toBe("keep")
+  expect(landOfferStep("a", { type: "land_offer", token: "b" })).toBe("open")
+  expect(landOfferStep("a", { type: "land_offer_closed", token: "b" })).toBe("ignore")
+  expect(landOfferStep("a", { type: "land_offer_closed", token: "a" })).toBe("close")
+  expect(landOfferStep("", { type: "land_offer_closed", token: "a" })).toBe("ignore")
 })

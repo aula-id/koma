@@ -253,6 +253,7 @@ pub fn spawn_room_in(
         goal_ask: None,
         chief_busy: false,
         land_offer: None,
+        chief_land_offer: None,
         goal_tokens: Default::default(),
         open_goal: None,
         new_goal: None,
@@ -319,6 +320,8 @@ struct RoomActor {
     chief_busy: bool,
     /// The land prompt in force: its token, whether it warned about the default branch, and when it was made.
     land_offer: Option<(String, bool, std::time::Instant)>,
+    /// The chief's open land offer: its token and summary. Closed when the goal state stops being landable.
+    chief_land_offer: Option<LandOffer>,
     /// Single-use tokens of the goal and git-init overlays the user has been shown.
     goal_tokens: crate::room::ultra::goal::TokenBook,
     /// The goal proposal shown and not yet answered; a reconnecting terminal is shown it again.
@@ -349,6 +352,14 @@ fn steer_with(text: String, images: Vec<UserImage>) -> LaneInput {
 }
 
 /// A single-use land token.
+/// The chief's open land offer.
+struct LandOffer {
+    token: String,
+    summary: String,
+    /// The tasks' phases when it opened.
+    key: String,
+}
+
 fn new_land_token() -> String {
     format!("l{:x}-{:x}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0))
 }
@@ -434,6 +445,7 @@ impl RoomActor {
                     self.emit_checklist();
                     self.emit_status();
                     self.resend_goal_overlay();
+                    self.resend_land_offer();
                 }
                 ActorMsg::GetChecklist => {
                     self.emit_checklist();
@@ -455,6 +467,8 @@ impl RoomActor {
                 },
                 ActorMsg::LandPreview => self.on_land_preview(),
                 ActorMsg::LandDryRun => self.on_land_dry_run(),
+                ActorMsg::ProposeLand { summary } => self.on_propose_land(summary),
+                ActorMsg::LandOfferNo { token } => self.on_land_offer_no(&token),
                 ActorMsg::HoldTask { task, on } => self.on_hold_task(&task, on),
                 ActorMsg::HoldGoal { on } => self.on_hold_goal(on),
                 ActorMsg::DropTask { task, reason } => self.on_drop_task(&task, &reason),
@@ -498,6 +512,7 @@ impl RoomActor {
                 }
                 ActorMsg::Shutdown => break,
             }
+            self.sweep_land_offer();
         }
         for lane in self.lanes.values() {
             lane.abort.abort();

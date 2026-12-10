@@ -95,6 +95,16 @@ additionalProperties = false
 reason = { type = "string", minLength = 1, maxLength = 500 }
 
 [[tool]]
+name = "propose_land"
+handler = "propose_land"
+description = "Offer the user to land the finished goal. Works only when every task is integrated or dropped (at least one integrated) and nothing is in flight; otherwise it says what is still open. It lands nothing: the user sees the per-repo check and your summary, the answer starts as No, and only their yes lands. If they say no you get a short note; do not offer again unless they ask or the work changed."
+[tool.schema]
+type = "object"
+additionalProperties = false
+[tool.schema.properties]
+summary = { type = "string", maxLength = 400, description = "What the goal delivered, a few words to two lines" }
+
+[[tool]]
 name = "propose_git_init"
 handler = "propose_git_init"
 description = "Suggest running git init in a folder that is not a repository yet. It writes nothing and runs nothing: the user sees it on screen, and only their yes runs it. A new repo has no commits, so make a first commit before it can be in a goal."

@@ -819,6 +819,33 @@ impl Coordinator {
         self.store.with_tx(crate::room::ultra::land::dry_run)
     }
 
+    /// Why the chief may not offer the land now (what is still open), or `None` when the goal is landable:
+    /// every task integrated or dropped with at least one integrated, and nothing in flight.
+    pub fn land_offer_refusal(&self) -> Option<String> {
+        self.land_offer_state().0
+    }
+
+    /// The refusal for a land offer and a fingerprint of the tasks' phases: a change of either closes an open offer.
+    pub fn land_offer_state(&self) -> (Option<String>, String) {
+        if self.room_git.is_none() {
+            return (Some(crate::room::ultra::NO_REPOS.to_string()), String::new());
+        }
+        let out = self.store.with_tx(|conn| {
+            use crate::room::ultra::store::{self as st, phase};
+            let tasks = st::all_tasks(conn)?;
+            let key = tasks.iter().map(|t| format!("{}:{}", t.id, t.phase)).collect::<Vec<_>>().join(",");
+            if crate::room::ultra::goal::settled_how(conn) == Some("landed") {
+                return Ok((Some("This work is already landed.".to_string()), key));
+            }
+            let open: Vec<&str> = tasks.iter().filter(|t| !matches!(t.phase.as_str(), phase::INTEGRATED | phase::DROPPED)).map(|t| t.id.as_str()).collect();
+            if !open.is_empty() {
+                return Ok((Some(format!("The goal is not finished: {} still open ({}). Offer the land once every task is integrated or dropped.", open.len(), open.join(", "))), key));
+            }
+            Ok((crate::room::ultra::land::refusal(conn)?, key))
+        });
+        out.unwrap_or_else(|e| (Some(format!("could not read the goal: {e}")), String::new()))
+    }
+
     /// The land prompt, or the refusal in the user's words.
     pub fn land_prompt(&self) -> Result<crate::room::ultra::land::Summary, String> {
         if self.room_git.is_none() {

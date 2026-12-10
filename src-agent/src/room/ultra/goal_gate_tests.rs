@@ -7,7 +7,7 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use tokio::sync::mpsc::unbounded_channel;
 
-use super::gate_tests::{ok, PASSING};
+use super::gate_tests::{drive, ok, start, three_edits, three_tasks, PASSING};
 use super::goal::{self, GoalDraft, GoalState, Pending, TokenBook};
 use super::*;
 use crate::dto::chat::{FunctionCall, ToolCall};
@@ -513,4 +513,115 @@ async fn propose_git_init_refuses_a_folder_that_holds_or_sits_inside_a_repo() {
     std::fs::create_dir_all(r.repo.join("other")).unwrap();
     let out = chief.run(&tool("propose_git_init", json!({ "dir": "other", "reason": "r" }))).result;
     assert!(out.contains("\"ok\":true"), "{out}");
+}
+
+// ---- the chief offers to land a finished goal ----
+
+/// A single-repo room whose tasks are all integrated, nothing landed.
+fn finished_goal(tag: &str) -> Rig {
+    let mut r = rig(tag);
+    r.co.set_target(target::Target { kind: "new".into(), name: Some("feat/swarm".into()), from: Some("main".into()), ..Default::default() }, false).expect("target");
+    start(&mut r, three_tasks(), PASSING);
+    drive(&mut r, &three_edits, "", &[]);
+    r
+}
+
+async fn offer(live: &mut Live) -> (String, String) {
+    match live.wait("a land offer", |e| matches!(e, RoomEvent::LandOffer { .. })).await {
+        RoomEvent::LandOffer { summary, token } => (summary, token),
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+fn propose_land_is_refused_until_the_goal_is_landable_and_never_lands() {
+    let mut r = rig("offer-refused");
+    r.co.set_target(target::Target { kind: "new".into(), name: Some("feat/swarm".into()), from: Some("main".into()), ..Default::default() }, false).expect("target");
+    let (chief, mut rx) = router(&r, "chief", LaneKind::Chat, true);
+    let out = chief.run(&tool("propose_land", json!({ "summary": "done" }))).result;
+    assert!(out.starts_with("error:") && out.contains("Nothing is integrated"), "{out}");
+    start(&mut r, three_tasks(), PASSING);
+    let out = chief.run(&tool("propose_land", json!({}))).result;
+    assert!(out.starts_with("error:") && out.contains("still open") && out.contains("t1"), "{out}");
+    assert!(rx.try_recv().is_err(), "no offer was made");
+    drive(&mut r, &three_edits, "", &[]);
+    let long = "x ".repeat(500);
+    let out = chief.run(&tool("propose_land", json!({ "summary": long }))).result;
+    assert!(out.contains("\"ok\":true"), "{out}");
+    match rx.try_recv().expect("the offer is sent to the actor") {
+        ActorMsg::ProposeLand { summary } => assert!(summary.chars().count() <= 400 && summary.starts_with("x x"), "{}", summary.len()),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(state(&r), GoalState::InFlight, "nothing landed");
+    let (coder, _rx) = router(&r, "coder-alice", LaneKind::Chat, false);
+    assert!(coder.run(&tool("propose_land", json!({}))).result.contains("not available"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_land_offer_is_sent_resent_on_resync_replaced_and_closed_when_the_goal_changes() {
+    let r = finished_goal("offer-frames");
+    let mut live = spawn(&r);
+    live.send(ActorMsg::ProposeLand { summary: "three tasks shipped".into() });
+    let (summary, first) = offer(&mut live).await;
+    assert_eq!(summary, "three tasks shipped");
+    live.send(ActorMsg::Resync);
+    let (again, token) = offer(&mut live).await;
+    assert_eq!((again.as_str(), token.as_str()), ("three tasks shipped", first.as_str()), "same offer, same token");
+    // A second offer replaces the first.
+    live.send(ActorMsg::ProposeLand { summary: "newer".into() });
+    live.wait("the old one closes", |e| matches!(e, RoomEvent::LandOfferClosed { token } if *token == first)).await;
+    let (summary, second) = offer(&mut live).await;
+    assert_eq!(summary, "newer");
+    assert_ne!(first, second);
+    // A task goes back to work: the offer no longer holds.
+    r.co.store().with_tx(|c| c.execute("UPDATE ultra_tasks SET phase = 'coding' WHERE id = 't1'", []).map_err(|e| e.to_string())).unwrap();
+    live.send(ActorMsg::Tick);
+    live.wait("the offer closes", |e| matches!(e, RoomEvent::LandOfferClosed { token } if *token == second)).await;
+    live.send(ActorMsg::Resync);
+    for _ in 0..4 {
+        live.send(ActorMsg::Tick);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    while let Ok(event) = live.handle.events.try_recv() {
+        assert!(!matches!(event, RoomEvent::LandOffer { .. }), "a closed offer is not resent: {event:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_on_the_land_offer_leaves_the_chief_a_note_without_waking_it() {
+    let r = finished_goal("offer-no");
+    let mut live = spawn(&r);
+    live.send(ActorMsg::ProposeLand { summary: "shipped".into() });
+    let (_, token) = offer(&mut live).await;
+    live.send(ActorMsg::LandOfferNo { token: "stale".into() });
+    live.send(ActorMsg::LandOfferNo { token });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(live.chief_seen.lock().unwrap().is_empty(), "the note does not wake the chief");
+    live.send(ActorMsg::User("hello".into()));
+    live.wait("the chief answers", |e| matches!(e, RoomEvent::Chief(_))).await;
+    let seen = live.chief_seen.lock().unwrap().join("\n");
+    assert!(seen.contains("the user kept the work on the integration branch; /land is there later."), "{seen}");
+    assert_eq!(state(&r), GoalState::InFlight, "nothing landed");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn yes_on_the_land_offer_lands_through_the_same_path_as_land() {
+    let r = finished_goal("offer-yes");
+    let mut live = spawn(&r);
+    live.send(ActorMsg::ProposeLand { summary: "shipped".into() });
+    let (_, token) = offer(&mut live).await;
+    // The terminal asks for the dry run as /land does, and its token goes back in the yes.
+    live.send(ActorMsg::LandDryRun);
+    let RoomEvent::LandDryRun(d) = live.wait("the dry run", |e| matches!(e, RoomEvent::LandDryRun(_))).await else { unreachable!() };
+    assert!(d.would_land && !d.token.is_empty(), "{d:?}");
+    live.send(ActorMsg::LandConfirm { token: d.token });
+    live.wait("the offer closes once landed", |e| matches!(e, RoomEvent::LandOfferClosed { token: t } if *t == token)).await;
+    for _ in 0..100 {
+        if state(&r) == GoalState::Settled {
+            return;
+        }
+        live.send(ActorMsg::Tick);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the goal did not settle as landed");
 }

@@ -225,7 +225,35 @@ export function repoLandLine(row: RepoLandRow, width: number): string {
 export const landReposReady = (dry: LandDryRun): boolean => (dry.repos ?? []).every((r) => r.ok || r.landed)
 
 /** The land card as an overlay: the report, the verdict, then No and Yes (or only Back when it would refuse). */
-export function landSpec(dry: LandDryRun): OverlaySpec {
+export function landSpec(dry: LandDryRun, summary = ""): OverlaySpec {
+  const spec = landSpecOf(dry)
+  const said = wrapSummary(summary)
+  if (!said.length) return spec
+  // The chief's offer: what the goal delivered, above the report.
+  return { ...spec, lines: [...said.map((text): OverlayLine => ({ text })), { text: "" }, ...spec.lines] }
+}
+
+/** What a land-offer frame does to the offer the screen holds (`current` is its token, "" for none): open it, ignore a resend of the same one, or close it. */
+export function landOfferStep(current: string, frame: { type: "land_offer"; token: string } | { type: "land_offer_closed"; token: string }): "open" | "keep" | "close" | "ignore" {
+  if (frame.type === "land_offer") return current === frame.token ? "keep" : "open"
+  return current && (!frame.token || current === frame.token) ? "close" : "ignore"
+}
+
+/** The chief's summary wrapped to the overlay (it does not wrap itself), at most four lines. */
+export function wrapSummary(text: string, width = 76, max = 4): string[] {
+  const out: string[] = []
+  let line = ""
+  for (const word of text.split(/\s+/).filter(Boolean)) {
+    if (line && line.length + 1 + word.length > width) { out.push(line); line = word } else line = line ? `${line} ${word}` : word
+  }
+  if (line) out.push(line)
+  if (out.length <= max) return out
+  const kept = out.slice(0, max)
+  kept[max - 1] = `${kept[max - 1]!.slice(0, width - 1)}…`
+  return kept
+}
+
+function landSpecOf(dry: LandDryRun): OverlaySpec {
   const repos = dry.repos ?? []
   // Several repos: one row each, and no Yes while any row is red (nothing lands until every repo is ready).
   if (repos.length > 0) return landSpecRepos(dry, repos)

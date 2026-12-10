@@ -313,3 +313,9 @@ test("swarmOf reads the build load and leaves it out when the daemon sends none"
   const s = swarmOf({ ...base, resources: { slots: 2, busy: 1, waiting: 3, mem_available_gb: 3.1, low: true } })!
   expect(s.resources).toEqual({ slots: 2, busy: 1, waiting: 3, mem_available_gb: 3.1, low: true })
 })
+
+test("land_offer and land_offer_closed parse with every field defaulted", () => {
+  expect(parseRoomFrame({ land_offer: { summary: "Login shipped.", token: "l1" } })).toEqual({ type: "land_offer", summary: "Login shipped.", token: "l1" })
+  expect(parseRoomFrame({ land_offer: {} })).toEqual({ type: "land_offer", summary: "", token: "" })
+  expect(parseRoomFrame({ land_offer_closed: { token: "l1" } })).toEqual({ type: "land_offer_closed", token: "l1" })
+})

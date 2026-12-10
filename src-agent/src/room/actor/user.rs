@@ -139,6 +139,50 @@ impl RoomActor {
         self.emit_status();
     }
 
+    /// The chief's `propose_land` passed its checks: the terminal opens the land overlay (No highlighted).
+    /// A second offer replaces the first. Nothing lands until the user's yes.
+    pub(super) fn on_propose_land(&mut self, summary: String) {
+        let (refusal, key) = self.coordinator.land_offer_state();
+        if refusal.is_some() {
+            return;
+        }
+        self.close_land_offer();
+        let token = new_land_token();
+        self.chief_land_offer = Some(LandOffer { token: token.clone(), summary: summary.clone(), key });
+        self.emit(RoomEvent::LandOffer { summary, token });
+    }
+
+    /// An open offer is shown again with its same token (a terminal that reconnects gets it).
+    pub(super) fn resend_land_offer(&mut self) {
+        self.sweep_land_offer();
+        if let Some(o) = &self.chief_land_offer {
+            self.emit(RoomEvent::LandOffer { summary: o.summary.clone(), token: o.token.clone() });
+        }
+    }
+
+    /// The offer closes when the goal stops being landable or its tasks changed (new task, retry, drop, land).
+    pub(super) fn sweep_land_offer(&mut self) {
+        let Some(o) = &self.chief_land_offer else { return };
+        let (refusal, key) = self.coordinator.land_offer_state();
+        if refusal.is_some() || key != o.key {
+            self.close_land_offer();
+        }
+    }
+
+    pub(super) fn close_land_offer(&mut self) {
+        if let Some(o) = self.chief_land_offer.take() {
+            self.emit(RoomEvent::LandOfferClosed { token: o.token });
+        }
+    }
+
+    /// The user's No on the offer: the chief learns it on its next turn (a note, not a wake).
+    pub(super) fn on_land_offer_no(&mut self, token: &str) {
+        if self.chief_land_offer.as_ref().is_some_and(|o| o.token == token) {
+            self.chief_land_offer = None;
+            self.inbox.push(InboxItem::Note { text: "the user kept the work on the integration branch; /land is there later.".to_string() });
+        }
+    }
+
     /// `/tasks` land: what `/land` would do. A token is kept when it would, for the yes that follows.
     pub(super) fn on_land_dry_run(&mut self) {
         match self.coordinator.land_dry_run() {

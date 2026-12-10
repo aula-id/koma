@@ -80,6 +80,7 @@ pub const KNOWN_HANDLERS: &[&str] = &[
     "ask_target_branch",
     "propose_goal",
     "clear_goal",
+    "propose_land",
     "propose_git_init",
     "read",
     "write",

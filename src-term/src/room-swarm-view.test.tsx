@@ -229,6 +229,19 @@ test("/land asks the daemon for the dry run; the report is above a confirm where
   }
 })
 
+test("the chief's land offer shows its summary above the per-repo rows, No highlighted, and Enter answers No", async () => {
+  const answers: boolean[] = []
+  const row = { repo: "player", short: "player", ok: true, problems: [], target_tip: "", integration_head: "a81c0e2d4f3b", new_branch: true, default_branch: false, tree_clean: true, tests_fresh: true, ff_possible: true, tasks: 3, commits: 4, adds: 120, dels: 4, files: 6, landed: false }
+  const r = await open(110, 34, "", { dry: dry({ repos: [row, { ...row, repo: "gateway", short: "gateway" }] }), landSummary: "Login and token refresh are in.", onLandAnswer: (yes: boolean) => answers.push(yes) })
+  const text = await r.shows("Land the work onto feat/login?")
+  expect(text).toContain("Login and token refresh are in.")
+  expect(rowOf(text, "Login and token refresh")).toBeLessThan(rowOf(text, "✓ gateway"))
+  expect(text).toContain("▸ [ No, keep it on the ultra branches ]")
+  await r.press(() => r.view.mockInput.pressEnter())
+  await r.close()
+  expect(answers).toEqual([false])
+})
+
 test("y lands, an arrow then Enter lands, and the default branch shows its warning", async () => {
   const answers: boolean[] = []
   let r = await open(110, 30, "", { dry: dry({ target: "main", default_branch: true }), onLandAnswer: (yes: boolean) => answers.push(yes) })

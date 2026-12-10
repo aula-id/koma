@@ -77,6 +77,7 @@ impl RoomActor {
 
     /// The goal was set or cleared: a proposal made for the old state no longer holds.
     pub(super) fn invalidate_goal_overlay(&mut self) {
+        self.close_land_offer();
         self.goal_tokens.drop_goals();
         self.coordinator.forget_goal_draft();
         if let Some(open) = self.open_goal.take() {

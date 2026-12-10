@@ -73,6 +73,10 @@ pub enum ActorMsg {
     LandPreview,
     /// `/tasks`: what `/land` would do, from the same check the real land runs. Answered by [`RoomEvent::LandDryRun`].
     LandDryRun,
+    /// The chief's `propose_land` passed its checks.
+    ProposeLand { summary: String },
+    /// The user said no to the chief's land offer.
+    LandOfferNo { token: String },
     /// The user holds (`on`) or resumes (`!on`) one task. User frames only: no model tool maps to these.
     HoldTask { task: String, on: bool },
     /// The user holds or resumes everything.
@@ -158,6 +162,10 @@ pub enum RoomEvent {
     LandSummary { summary: crate::room::ultra::land::Summary, token: String },
     /// What `/land` would do. `token` is set when it would land.
     LandDryRun(crate::room::ultra::land::DryRun),
+    /// The chief's land offer (open or resent).
+    LandOffer { summary: String, token: String },
+    /// The land offer is over (answered, replaced by nothing, or no longer true).
+    LandOfferClosed { token: String },
     /// What a hold, drop or retry did, or why it was refused.
     TaskAction(crate::room::ultra::user::TaskActionResult),
     TaskDiff(crate::room::ultra::user::TaskDiffView),

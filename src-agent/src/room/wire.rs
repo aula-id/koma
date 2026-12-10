@@ -88,6 +88,8 @@ pub enum RoomClient {
     GitInit { token: String, yes: bool },
     /// `/land`: ask for the land prompt. Answered by [`RoomServer::LandSummary`], or a notice saying why not.
     LandPreview,
+    /// No, Back or Esc on the land offer the chief opened: the chief gets a short note, not a wake.
+    LandOfferNo { token: String },
     /// `/tasks` land: what `/land` would do, without doing it. Answered by [`RoomServer::LandDryRun`], whose
     /// `token` goes back in [`RoomClient::Land`] for the yes.
     LandDryRun,
@@ -426,6 +428,11 @@ pub enum RoomServer {
     },
     /// What `/land` would do, answering [`RoomClient::LandDryRun`].
     LandDryRun(crate::room::ultra::land::DryRun),
+    /// The chief offers to land a finished goal: the terminal opens the land overlay with `summary` above the
+    /// per-repo rows, asks for the dry run as `/land` does, and answers No with [`RoomClient::LandOfferNo`].
+    LandOffer { summary: String, token: String },
+    /// The offer no longer holds (the goal changed, or it landed): the terminal closes it.
+    LandOfferClosed { token: String },
     /// What a hold, resume, drop or retry did, or why it was refused.
     TaskAction(crate::room::ultra::user::TaskActionResult),
     /// A task's frozen diff and its header facts.
@@ -683,6 +690,8 @@ impl RoomServer {
                 token,
             },
             RoomEvent::LandDryRun(d) => RoomServer::LandDryRun(d),
+            RoomEvent::LandOffer { summary, token } => RoomServer::LandOffer { summary, token },
+            RoomEvent::LandOfferClosed { token } => RoomServer::LandOfferClosed { token },
             RoomEvent::TaskAction(a) => RoomServer::TaskAction(a),
             RoomEvent::TaskDiff(d) => RoomServer::TaskDiff(d),
             RoomEvent::TaskWhy(w) => RoomServer::TaskWhy(w),
