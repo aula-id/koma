@@ -186,16 +186,10 @@ fn an_unknown_next_preset_is_refused_before_anything_is_touched() {
 }
 
 #[test]
-fn the_shared_build_folder_is_per_room_and_per_repo_and_found_from_a_worktree() {
+fn the_legacy_build_folder_name_is_per_room_and_per_repo() {
     let env = crate::room::git::GitEnv::new("/r".into(), "abcd1234".into(), "/wt".into());
     assert_eq!(env.target_dir(), std::path::PathBuf::from("/wt/.target-abcd1234-main"));
     let other = env.clone().for_repo("rpx/player");
     let slug = other.slug.clone();
     assert_eq!(other.target_dir(), std::path::PathBuf::from(format!("/wt/.target-abcd1234-{slug}")));
-    for e in [&env, &other] {
-        for name in [e.lane_worktree_name("Alice"), e.test_worktree_name(), e.int_worktree_name()] {
-            assert_eq!(crate::room::git::target_dir_of_worktree(&e.worktree_path(&name).unwrap()), Some(e.target_dir()), "{name}");
-        }
-    }
-    assert_eq!(crate::room::git::target_dir_of_worktree(std::path::Path::new("/home/me/project")), None);
 }

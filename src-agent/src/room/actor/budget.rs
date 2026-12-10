@@ -223,6 +223,7 @@ impl RoomActor {
             if self.alerts.lanes.insert(who.clone()) {
                 lane.budget_stop = true;
                 let _ = lane.inject.send(LaneInput::Stop);
+                crate::room::heavy::cancel_lane(&crate::room::heavy::lane_key(&who, false));
                 let text = lane_text(registry.display_of(&who), limit);
                 self.emit(RoomEvent::Visible { author: "room".into(), text, audience: Audience::User });
                 changed = true;

@@ -475,6 +475,10 @@ impl BuiltinHost for CtxBuiltins {
                     // Git is not a background job: it runs now, through `git_operator`.
                     return self.chief_git(&ctx, command, 120_000);
                 }
+                // The limiter and the watchdog cannot follow a detached job: refuse it, the lane runs it in the foreground.
+                if cfg!(unix) && crate::room::heavy::is_heavy(command) {
+                    return HEAVY_BACKGROUND.into();
+                }
                 return self.state.start(&lane, command, ctx.workspace.clone());
             }
             "bash_output" => return self.state.output(&lane, &args),
@@ -493,7 +497,7 @@ impl BuiltinHost for CtxBuiltins {
             return self.chief_git(&ctx, command, timeout_ms);
         }
         if name == "bash" {
-            if let Some(out) = heavy_bash(&ctx, &args, call) {
+            if let Some(out) = heavy_bash(&ctx, &lane, &args, call) {
                 return out;
             }
         }
@@ -547,13 +551,28 @@ impl BuiltinHost for CtxBuiltins {
     }
 }
 
+/// The timeout of a heavy command the model gave none for: a cold build takes far longer than the
+/// 120 s a plain command gets.
+#[cfg(unix)]
+const HEAVY_TIMEOUT_MS: u64 = 30 * 60 * 1000;
+/// How much of a heavy command's output is kept for the tee log (the model's share is trimmed after).
+#[cfg(unix)]
+const HEAVY_KEEP: usize = 8 * 1024 * 1024;
+
+/// What a lane is told when it starts a heavy command in the background.
+const HEAVY_BACKGROUND: &str = "error: a build or test run cannot run in the background in this room: builds share the machine's \
+    build slots and the memory watchdog, which only watch a foreground command. Run it again without run_in_background \
+    (pass timeout_ms if it needs more than 30 minutes).";
+
 /// A lane's foreground `bash` that is heavy (a build or a test run) goes through the machine-wide
 /// limiter: it waits for a build slot, runs niced and is killed if it outgrows its memory budget.
-/// `None` when the command is not heavy, or this platform has no limiter, so the plain tool runs it.
-fn heavy_bash(ctx: &ToolCtx, args: &serde_json::Value, call: &ToolCall) -> Option<String> {
+/// It is held to the same rules as the plain tool (the deny list, the Plan restriction, the output
+/// trimming and the tee log). `None` when the command is not heavy, or this platform has no limiter,
+/// so the plain tool runs it.
+fn heavy_bash(ctx: &ToolCtx, lane: &str, args: &serde_json::Value, call: &ToolCall) -> Option<String> {
     #[cfg(not(unix))]
     {
-        let _ = (ctx, args, call);
+        let _ = (ctx, lane, args, call);
         None
     }
     #[cfg(unix)]
@@ -563,8 +582,14 @@ fn heavy_bash(ctx: &ToolCtx, args: &serde_json::Value, call: &ToolCall) -> Optio
         if ctx.workspaces.is_empty() || ctx.workspace.as_os_str().is_empty() || !crate::room::heavy::is_heavy(command) {
             return None;
         }
-        let timeout_ms = args.get("timeout_ms").and_then(serde_json::Value::as_u64).unwrap_or(120_000);
-        let ran = match crate::room::git::testrun::run_heavy_command(command, &ctx.workspace, std::time::Duration::from_millis(timeout_ms)) {
+        if crate::tool::policy::is_denied(&call.function.name) {
+            return Some(crate::tool::policy::refusal(&call.function.name));
+        }
+        if let Some(blocked) = crate::tool::plan_refusal(ctx, call, args) {
+            return Some(blocked);
+        }
+        let timeout_ms = args.get("timeout_ms").and_then(serde_json::Value::as_u64).unwrap_or(HEAVY_TIMEOUT_MS);
+        let ran = match crate::room::git::testrun::run_heavy_with(command, &ctx.workspace, std::time::Duration::from_millis(timeout_ms), Some(lane), HEAVY_KEEP) {
             Ok(ran) => ran,
             Err(e) => return Some(format!("error: {e}")),
         };

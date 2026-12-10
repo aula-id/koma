@@ -282,6 +282,19 @@ fn text_of(builtins: &CtxBuiltins, avatar: &str, kind: LaneKind, name: &str, arg
     builtins.run(avatar, kind, &call(name, args))
 }
 
+#[cfg(unix)]
+#[test]
+fn a_heavy_command_is_refused_in_the_background_and_told_to_run_in_the_foreground() {
+    let root = std::env::temp_dir().join(format!("koma-room-bgheavy-{}", std::process::id()));
+    std::fs::create_dir_all(&root).expect("mkdir");
+    let b = lane_builtins(&root);
+    let out = text_of(&b, "red", LaneKind::Work, "bash", json!({ "command": "cargo build --release", "run_in_background": true }));
+    assert!(out.starts_with("error:") && out.contains("without run_in_background"), "{out}");
+    let light = text_of(&b, "red", LaneKind::Work, "bash", json!({ "command": "cargo --version", "run_in_background": true }));
+    assert!(light.contains("started background job"), "{light}");
+    let _ = std::fs::remove_dir_all(root);
+}
+
 #[test]
 fn a_lane_runs_a_background_job_and_polls_it() {
     let root = std::env::temp_dir().join(format!("koma-room-bg-{}", std::process::id()));

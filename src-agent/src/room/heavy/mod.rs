@@ -20,7 +20,8 @@ pub mod slots;
 #[cfg(test)]
 mod tests;
 
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -28,7 +29,7 @@ use std::time::{Duration, Instant};
 
 pub use classify::is_heavy;
 use mem::Machine;
-use slots::{Permit, SlotPool};
+use slots::{Acquired, Permit, SlotPool};
 
 /// The env var that sets how many heavy commands may run at once on the machine.
 pub const SLOTS_ENV: &str = "KOMA_ULTRA_HEAVY_SLOTS";
@@ -56,6 +57,7 @@ pub fn slot_count(cores: usize, total_ram: u64, over: Option<&str>) -> usize {
 }
 
 /// The memory one heavy command may use, in bytes: the override in GB, else 60% of RAM over the slots.
+/// Zero when RAM is unknown and nothing overrides it: zero means no limit (see [`Watch`]).
 pub fn budget_bytes(total_ram: u64, slots: usize, over: Option<&str>) -> u64 {
     if let Some(gb) = over.and_then(|v| v.trim().parse::<f64>().ok()).filter(|g| *g > 0.0) {
         return (gb * GB) as u64;
@@ -68,9 +70,9 @@ pub fn build_jobs(cores: usize, slots: usize) -> usize {
     (cores / slots.max(1)).max(1)
 }
 
-/// The least available memory that still counts as plenty: 2.5 GB, or 15% of RAM if that is more.
+/// The least available memory that still counts as plenty: 10% of RAM, but at least 2.5 GB and at most 4 GB.
 pub fn low_threshold(total_ram: u64) -> u64 {
-    (total_ram / 100 * 15).max(5 * 1024 * 1024 * 1024 / 2)
+    (total_ram / 100 * 10).max(5 * 1024 * 1024 * 1024 / 2).min(4 * 1024 * 1024 * 1024)
 }
 
 /// Whether `available` memory is below the low threshold. An unknown reading is never low.
@@ -78,10 +80,12 @@ pub fn is_low(available: Option<u64>, total_ram: u64) -> bool {
     total_ram > 0 && available.is_some_and(|a| a < low_threshold(total_ram))
 }
 
-/// Whether the swarm should start no new coder now: memory is low, or every slot is busy and more
-/// than `slots + 1` coders are already coding. The task waits in the queue; nothing fails.
+/// Whether the swarm should start no new coder now: memory is low while a coder is already coding, or
+/// every slot is busy and more than `slots + 1` coders are coding. With no coder coding nothing is
+/// held, whatever the memory reads: the machine cannot be short because of the swarm. The task waits
+/// in the queue; nothing fails.
 pub fn fan_out_hold(machine: &Machine, slots: usize, busy_slots: usize, coding: usize) -> bool {
-    is_low(machine.available, machine.total) || (busy_slots >= slots && coding > slots + 1)
+    coding > 0 && (is_low(machine.available, machine.total) || (busy_slots >= slots && coding > slots + 1))
 }
 
 /// [`fan_out_hold`] for the machine now. Tests never read the real machine.
@@ -103,6 +107,26 @@ pub fn hold_new_coder(coding: usize) -> bool {
 const EVENT_KEEP: usize = 3;
 /// How many kill notes wait for the chief before the oldest is dropped.
 const NOTE_KEEP: usize = 5;
+
+/// How many times each lane (`<avatar>.<chat|work>`) was stopped. A heavy command waiting for a slot
+/// notes the count when it starts waiting and gives up when it changes.
+static STOPS: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
+
+/// The key of a lane in the stop counts: `<avatar>.chat` or `<avatar>.work`.
+pub fn lane_key(avatar: &str, chat: bool) -> String {
+    format!("{avatar}.{}", if chat { "chat" } else { "work" })
+}
+
+/// The lane's stop count now.
+pub fn lane_stops(lane: &str) -> u64 {
+    STOPS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(lane).copied()).unwrap_or(0)
+}
+
+/// Tell the heavy commands of `lane` that wait for a slot to stop waiting: the lane was stopped,
+/// dropped, retried or wiped.
+pub fn cancel_lane(lane: &str) {
+    *STOPS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).entry(lane.to_string()).or_insert(0) += 1;
+}
 
 /// Heavy commands waiting for a slot in this process.
 static WAITING: AtomicUsize = AtomicUsize::new(0);
@@ -188,35 +212,61 @@ fn limiter() -> &'static Limiter {
         let slots = slot_count(machine.cores, machine.total, std::env::var(SLOTS_ENV).ok().as_deref());
         let wait = std::env::var(WAIT_ENV).ok().and_then(|v| v.trim().parse::<u64>().ok()).map(Duration::from_secs).unwrap_or(DEFAULT_WAIT);
         let dir = crate::model::store::base_dir().map(|d| d.join("ultra-slots")).unwrap_or_else(|_| std::env::temp_dir().join("koma-ultra-slots"));
-        Limiter { pool: SlotPool::new(dir, slots), slots, cores: machine.cores, total: machine.total, wait }
+        let pool = SlotPool::new(dir, slots);
+        // A daemon that died mid-build left its command running: stop it before the slots are handed out.
+        #[cfg(not(test))]
+        pool.sweep();
+        Limiter { pool, slots, cores: machine.cores, total: machine.total, wait }
     })
 }
 
 /// A heavy command's place on the machine: its slot and what it may use. Dropping it frees the slot.
 pub struct Guard {
-    _permit: Permit,
+    permit: Permit,
     waited: Duration,
     timed_out: bool,
+    /// The limiter could not be used: the command runs without a slot.
+    unavailable: bool,
     cores: usize,
     slots: usize,
     budget: u64,
 }
 
-/// Wait for a slot (the memory check decides how many may run now) and take it.
-pub fn enter() -> Guard {
+/// Why a heavy command did not get to run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cancelled;
+
+/// Wait for a slot (the memory check decides how many may run now) and take it. The wait ends with
+/// [`Cancelled`] when `cancel` says so or `dir`, where the command was to run, is gone.
+pub fn enter(dir: &Path, cancel: &dyn Fn() -> bool) -> Result<Guard, Cancelled> {
     let lim = limiter();
     let started = Instant::now();
     WAITING.fetch_add(1, Ordering::Relaxed);
-    let (permit, timed_out) = lim.pool.acquire(lim.wait, || {
-        let low = is_low(Machine::probe().available, lim.total);
-        if low { 1 } else { lim.slots }
-    });
+    let got = lim.pool.acquire(
+        lim.wait,
+        || {
+            let machine = Machine::probe();
+            // Short of memory: one command at a time. Nothing else holding a slot, it runs.
+            if is_low(machine.available, lim.total) { 1 } else { lim.slots }
+        },
+        || cancel() || !dir.exists(),
+    );
     WAITING.fetch_sub(1, Ordering::Relaxed);
+    let (permit, timed_out, unavailable) = match got {
+        Acquired::Held(permit) => (permit, false, false),
+        Acquired::TimedOut => (Permit::none(), true, false),
+        Acquired::Unavailable => {
+            eprintln!("koma: the build limiter is unavailable (cannot lock {}): running a heavy command without a slot", lim.pool.dir().display());
+            push_capped(&EVENTS, "build limiter unavailable, ran without a slot".into(), EVENT_KEEP);
+            (Permit::none(), false, true)
+        }
+        Acquired::Cancelled => return Err(Cancelled),
+    };
     if timed_out || started.elapsed() >= Duration::from_secs(1) {
         record_throttle(started.elapsed(), timed_out);
     }
     let budget = budget_bytes(lim.total, lim.slots, std::env::var(MEM_ENV).ok().as_deref());
-    Guard { _permit: permit, waited: started.elapsed(), timed_out, cores: lim.cores, slots: lim.slots, budget }
+    Ok(Guard { permit, waited: started.elapsed(), timed_out, unavailable, cores: lim.cores, slots: lim.slots, budget })
 }
 
 impl Guard {
@@ -224,6 +274,9 @@ impl Guard {
     pub fn note(&self) -> Option<String> {
         if self.timed_out {
             return Some(format!("warning: no build slot freed up in {} s, ran anyway", self.waited.as_secs()));
+        }
+        if self.unavailable {
+            return Some("warning: the build limiter is unavailable, ran without a slot".to_string());
         }
         (self.waited >= Duration::from_secs(1)).then(|| format!("waited {} s for a build slot", self.waited.as_secs()))
     }
@@ -246,13 +299,20 @@ impl Guard {
         }
     }
 
+    /// Record the process group of the running command in the slot, so a crash of this process does
+    /// not leave it unaccounted for (see [`slots`]).
+    pub fn record_group(&self, pgid: u32) {
+        self.permit.record_group(pgid);
+    }
+
     /// The memory watchdog for a command about to run under this guard.
     pub fn watch(&self) -> Watch {
         Watch { budget: self.budget, last: Instant::now() }
     }
 }
 
-/// The memory watchdog: now and then it sums the resident memory of a process tree.
+/// The memory watchdog: now and then it sums the resident memory of a process tree. With no known
+/// budget (the machine's RAM could not be read) it does nothing.
 pub struct Watch {
     budget: u64,
     last: Instant,
@@ -262,7 +322,7 @@ impl Watch {
     /// The message to end the command with when its tree (rooted at `pid`) is over budget. It looks
     /// at the tree only every [`WATCH_EVERY`].
     pub fn over_budget(&mut self, pid: u32) -> Option<String> {
-        if self.last.elapsed() < WATCH_EVERY {
+        if self.budget == 0 || self.last.elapsed() < WATCH_EVERY {
             return None;
         }
         self.last = Instant::now();

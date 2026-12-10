@@ -38,6 +38,7 @@ impl RoomActor {
                         if !lane.removed {
                             lane.removed = true;
                             let _ = lane.inject.send(LaneInput::Stop);
+                            crate::room::heavy::cancel_lane(&crate::room::heavy::lane_key(&slot.avatar, false));
                         }
                     }
                 }

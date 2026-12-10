@@ -18,7 +18,8 @@ impl Machine {
     }
 }
 
-/// Free + inactive + purgeable memory, in bytes, from `vm_stat` text.
+/// Free + inactive + speculative + purgeable memory, in bytes, from `vm_stat` text. Pages held by the
+/// compressor are left out: they are not free to hand out.
 pub fn parse_vm_stat(text: &str) -> Option<u64> {
     let first = text.lines().next()?;
     let page: u64 = first.split("page size of").nth(1)?.split_whitespace().next()?.parse().ok()?;
@@ -28,7 +29,7 @@ pub fn parse_vm_stat(text: &str) -> Option<u64> {
             .and_then(|rest| rest.trim_start_matches(':').trim().trim_end_matches('.').parse().ok())
             .unwrap_or(0)
     };
-    let total = pages("Pages free") + pages("Pages inactive") + pages("Pages purgeable");
+    let total = pages("Pages free") + pages("Pages inactive") + pages("Pages speculative") + pages("Pages purgeable");
     (total > 0).then_some(total * page)
 }
 
@@ -54,9 +55,15 @@ fn output_of(program: &str, args: &[&str]) -> Option<String> {
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// Run the first of `programs` that works: a GUI-launched daemon has a bare `PATH`, so the system
+/// tools are named by absolute path first and by name after.
+fn output_of_any(programs: &[&str], args: &[&str]) -> Option<String> {
+    programs.iter().find_map(|p| output_of(p, args))
+}
+
 fn total_ram() -> Option<u64> {
     if cfg!(target_os = "macos") {
-        return output_of("sysctl", &["-n", "hw.memsize"])?.trim().parse().ok();
+        return output_of_any(&["/usr/sbin/sysctl", "sysctl"], &["-n", "hw.memsize"])?.trim().parse().ok();
     }
     if cfg!(target_os = "linux") {
         return parse_meminfo_total(&std::fs::read_to_string("/proc/meminfo").ok()?);
@@ -66,7 +73,7 @@ fn total_ram() -> Option<u64> {
 
 fn available_ram() -> Option<u64> {
     if cfg!(target_os = "macos") {
-        return parse_vm_stat(&output_of("vm_stat", &[])?);
+        return parse_vm_stat(&output_of_any(&["/usr/bin/vm_stat", "vm_stat"], &[])?);
     }
     if cfg!(target_os = "linux") {
         return parse_meminfo_available(&std::fs::read_to_string("/proc/meminfo").ok()?);
@@ -103,5 +110,5 @@ pub fn tree_rss_bytes(root: u32) -> Option<u64> {
     if !cfg!(unix) {
         return None;
     }
-    Some(parse_tree_rss(&output_of("ps", &["-axo", "pid=,ppid=,rss="])?, root))
+    Some(parse_tree_rss(&output_of_any(&["/bin/ps", "/usr/bin/ps", "ps"], &["-axo", "pid=,ppid=,rss="])?, root))
 }

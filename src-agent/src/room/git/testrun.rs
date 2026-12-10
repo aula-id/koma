@@ -62,36 +62,33 @@ pub struct Ran {
 
 /// Run `command` in `dir`, killing its process tree after `timeout`.
 pub fn run_command(command: &str, dir: &Path, timeout: Duration) -> R<Ran> {
-    run_inner(command, dir, timeout, None)
+    run_inner(command, dir, timeout, None, OUTPUT_CAP)
 }
 
 /// [`run_command`] as a heavy command: it waits for a build slot first, runs niced, and is killed if
 /// its process tree outgrows its memory budget. A line at the top of the output says how long it waited.
 pub fn run_heavy_command(command: &str, dir: &Path, timeout: Duration) -> R<Ran> {
+    run_heavy_with(command, dir, timeout, None, OUTPUT_CAP)
+}
+
+/// [`run_heavy_command`] for a lane's `bash`: the wait for a slot ends when `lane` (`<avatar>.<chat|work>`)
+/// is stopped, and the output kept is the last `output_cap` bytes (the caller trims what the model sees).
+pub fn run_heavy_with(command: &str, dir: &Path, timeout: Duration, lane: Option<&str>, output_cap: usize) -> R<Ran> {
     #[cfg(test)]
     if command.starts_with("@fake-sleep:") {
-        return run_inner(command, dir, timeout, None);
+        return run_inner(command, dir, timeout, None, output_cap);
     }
-    let guard = crate::room::heavy::enter();
-    let mut ran = run_inner(command, dir, timeout, Some(&guard))?;
+    let stops = lane.map(|l| (l.to_string(), crate::room::heavy::lane_stops(l)));
+    let cancelled = || stops.as_ref().is_some_and(|(l, n)| crate::room::heavy::lane_stops(l) != *n);
+    let guard = crate::room::heavy::enter(dir, &cancelled).map_err(|_| "cancelled: the lane was stopped or its worktree is gone while the command waited for a build slot".to_string())?;
+    let mut ran = run_inner(command, dir, timeout, Some(&guard), output_cap)?;
     if let Some(note) = guard.note() {
         ran.output = format!("{note}\n{}", ran.output);
     }
     Ok(ran)
 }
 
-/// Point cargo at the room's one build folder for this repo, unless the environment already names one.
-/// Five worktrees then build into one folder instead of five.
-fn share_target_dir(cmd: &mut std::process::Command, worktree: &Path) {
-    if std::env::var_os("CARGO_TARGET_DIR").is_some() {
-        return;
-    }
-    if let Some(target) = super::target_dir_of_worktree(worktree) {
-        cmd.env("CARGO_TARGET_DIR", target);
-    }
-}
-
-fn run_inner(command: &str, dir: &Path, timeout: Duration, guard: Option<&crate::room::heavy::Guard>) -> R<Ran> {
+fn run_inner(command: &str, dir: &Path, timeout: Duration, guard: Option<&crate::room::heavy::Guard>, output_cap: usize) -> R<Ran> {
     let started = Instant::now();
     #[cfg(test)]
     if let Some(ms) = command.strip_prefix("@fake-sleep:").and_then(|n| n.trim().parse::<u64>().ok()) {
@@ -111,7 +108,6 @@ fn run_inner(command: &str, dir: &Path, timeout: Duration, guard: Option<&crate:
     cmd.current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).env("GIT_TERMINAL_PROMPT", "0");
     if let Some(guard) = guard {
         guard.configure(&mut cmd);
-        share_target_dir(&mut cmd, dir);
     }
     let mut watch = guard.map(|g| g.watch());
     #[cfg(unix)]
@@ -121,12 +117,16 @@ fn run_inner(command: &str, dir: &Path, timeout: Duration, guard: Option<&crate:
     }
     let mut child = cmd.spawn().map_err(|e| format!("failed to start the test command: {e}"))?;
     let pid = child.id();
+    if let Some(guard) = guard {
+        // The command leads its own process group (unix): note it in the slot for a crash to find.
+        guard.record_group(pid);
+    }
     running().lock().unwrap_or_else(|e| e.into_inner()).push((pid, dir.to_path_buf()));
     let sink: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
     let mut readers = Vec::new();
     for pipe in [child.stdout.take().map(Pipe::Out), child.stderr.take().map(Pipe::Err)].into_iter().flatten() {
         let sink = Arc::clone(&sink);
-        readers.push(std::thread::spawn(move || drain(pipe, &sink)));
+        readers.push(std::thread::spawn(move || drain(pipe, &sink, output_cap)));
     }
     let mut timed_out = false;
     let mut killed = None;
@@ -162,7 +162,7 @@ fn run_inner(command: &str, dir: &Path, timeout: Duration, guard: Option<&crate:
     }
     let bytes = sink.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let text = crate::dto::chat::strip_ansi(&String::from_utf8_lossy(&bytes));
-    let mut output = tail(&text, OUTPUT_CAP);
+    let mut output = tail(&text, output_cap);
     if let Some(why) = &killed {
         crate::room::heavy::record_kill(command, why);
         output = format!("{output}\n{why}");
@@ -175,7 +175,7 @@ enum Pipe {
     Err(std::process::ChildStderr),
 }
 
-fn drain(pipe: Pipe, sink: &Mutex<Vec<u8>>) {
+fn drain(pipe: Pipe, sink: &Mutex<Vec<u8>>, cap: usize) {
     let mut buf = [0u8; 8192];
     let mut reader: Box<dyn Read> = match pipe {
         Pipe::Out(p) => Box::new(p),
@@ -188,8 +188,8 @@ fn drain(pipe: Pipe, sink: &Mutex<Vec<u8>>) {
         }
         let mut guard = sink.lock().unwrap_or_else(|e| e.into_inner());
         guard.extend_from_slice(&buf[..n]);
-        if guard.len() > OUTPUT_CAP * 2 {
-            let cut = guard.len() - OUTPUT_CAP;
+        if guard.len() > cap * 2 {
+            let cut = guard.len() - cap;
             guard.drain(..cut);
         }
     }

@@ -985,6 +985,27 @@ fn canonicalize_or_verbatim(p: &Path) -> PathBuf {
 }
 
 /// Pure tool dispatcher: given a ready [`ToolCtx`] and a [`ToolCall`].
+/// The result for a call the session's Plan restriction blocks, or `None` when it may run.
+pub(crate) fn plan_refusal(
+    ctx: &ToolCtx,
+    call: &crate::dto::chat::ToolCall,
+    args: &serde_json::Value,
+) -> Option<String> {
+    if !ctx
+        .plan_read_only
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
+        return None;
+    }
+    let reason = plan_tool_call_allowed(&call.function.name, args).err()?;
+    Some(output::finish_tool_output(
+        ctx,
+        &call.function.name,
+        args,
+        format!("blocked: {reason}"),
+    ))
+}
+
 pub fn execute_tool(ctx: &ToolCtx, call: &crate::dto::chat::ToolCall) -> String {
     // The hard deny list comes before anything else: no tool, MCP or not,
     // runs by name when the host has switched it off.
@@ -994,18 +1015,8 @@ pub fn execute_tool(ctx: &ToolCtx, call: &crate::dto::chat::ToolCall) -> String 
     let sanitized = crate::dto::chat::sanitize_tool_arguments(&call.function.arguments);
     let args: serde_json::Value =
         serde_json::from_str(&sanitized).unwrap_or_else(|_| serde_json::json!({}));
-    if ctx
-        .plan_read_only
-        .load(std::sync::atomic::Ordering::Acquire)
-    {
-        if let Err(reason) = plan_tool_call_allowed(&call.function.name, &args) {
-            return output::finish_tool_output(
-                ctx,
-                &call.function.name,
-                &args,
-                format!("blocked: {reason}"),
-            );
-        }
+    if let Some(blocked) = plan_refusal(ctx, call, &args) {
+        return blocked;
     }
     for tool in all_tools() {
         if tool.name() == call.function.name {

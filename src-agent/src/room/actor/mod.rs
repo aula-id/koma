@@ -834,6 +834,7 @@ impl RoomActor {
         let Some(lane) = self.lanes.get_mut(slot) else { return false };
         lane.abort.abort();
         let _ = lane.inject.send(LaneInput::Stop);
+        crate::room::heavy::cancel_lane(&crate::room::heavy::lane_key(&slot.avatar, slot.kind == LaneKind::Chat));
         let is_chief = lane.is_chief;
         match slot.kind {
             LaneKind::Work => {

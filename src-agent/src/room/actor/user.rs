@@ -118,6 +118,7 @@ impl RoomActor {
         self.assignment_lane.remove(assignment);
         if let Some(lane) = self.lanes.get_mut(&Slot::new(avatar, LaneKind::Work)).filter(|l| !l.ended && l.assignment_id.as_deref() == Some(assignment)) {
             let _ = lane.inject.send(LaneInput::Stop);
+            crate::room::heavy::cancel_lane(&crate::room::heavy::lane_key(avatar, false));
         }
     }
 
