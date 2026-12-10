@@ -27,7 +27,16 @@ pub(crate) fn temp(tag: &str) -> PathBuf {
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
     let dir = std::env::temp_dir().join(format!("koma-ultra-{tag}-{}-{nanos}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("mkdir");
-    dir.canonicalize().unwrap_or(dir)
+    plain(dir.canonicalize().unwrap_or(dir))
+}
+
+/// The path without the `\\?\` verbatim prefix Windows canonicalization adds, which git cannot
+/// create worktrees under.
+fn plain(path: PathBuf) -> PathBuf {
+    match path.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(rest) if !rest.starts_with("UNC") => PathBuf::from(rest),
+        _ => path,
+    }
 }
 
 pub(crate) fn git(dir: &Path, args: &[&str]) -> String {

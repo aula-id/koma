@@ -92,12 +92,17 @@ pub fn of(conn: &Connection, assignment_id: &str) -> Vec<String> {
 mod tests {
     use super::*;
 
+    /// An absolute workspace root that is absolute on every platform.
+    fn root() -> &'static str {
+        if cfg!(windows) { "C:\\w" } else { "/w" }
+    }
+
     #[test]
     fn specs_are_normalized_relative_to_the_workspace() {
         assert_eq!(normalize("./src//login/", None).unwrap(), "src/login");
         assert_eq!(normalize("src/a/../b.rs", None).unwrap(), "src/b.rs");
-        assert_eq!(normalize("/w/src/x.rs", Some(Path::new("/w"))).unwrap(), "src/x.rs");
-        assert!(normalize("/etc/passwd", Some(Path::new("/w"))).is_err());
+        assert_eq!(normalize(&format!("{}/src/x.rs", root()), Some(Path::new(root()))).unwrap(), "src/x.rs");
+        assert!(normalize("/etc/passwd", Some(Path::new(root()))).is_err());
         assert!(normalize("/abs", None).is_err());
         assert!(normalize("../x", None).is_err());
         assert!(normalize("a/../..", None).is_err());
@@ -118,9 +123,9 @@ mod tests {
     #[test]
     fn covers_reads_a_tool_path() {
         let owned = vec!["src/login.tsx".to_string(), "docs".to_string()];
-        let w = Some(Path::new("/w"));
+        let w = Some(Path::new(root()));
         assert!(covers(&owned, "src/login.tsx", w));
-        assert!(covers(&owned, "/w/docs/a.md", w));
+        assert!(covers(&owned, &format!("{}/docs/a.md", root()), w));
         assert!(!covers(&owned, "src/other.tsx", w));
         assert!(!covers(&owned, "../w/src/login.tsx.bak", w));
         assert!(!covers(&owned, "/etc/x", w));

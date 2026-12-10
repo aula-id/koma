@@ -33,7 +33,8 @@ pub fn embedded_tree(preset: &str) -> Tree {
                 DirEntry::File(file) => {
                     if let Some(text) = file.contents_utf8() {
                         let path = file.path().to_string_lossy().replace('\\', "/");
-                        out.insert(path, text.to_string());
+                        // A Windows checkout may carry CRLF; presets are authored with LF.
+                        out.insert(path, text.replace("\r\n", "\n"));
                     }
                 }
             }
