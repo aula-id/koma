@@ -23,6 +23,10 @@ test("each preset remembers its own screen", () => {
   expect(savedScreen()).toBe("split")
   expect(savedScreen("security")).toBe("split")
   expect(savedScreen("casual")).toBe("team")
-  expect(savedScreen("ultracode")).toBe("combine")
+  expect(savedScreen("ultracode")).toBe("user")
   expect(readFileSync(join(dir, "ultra", "presets", "casual", "screen"), "utf8")).toBe("team\n")
+})
+
+test("with no saved choice every preset shows the chief only", () => {
+  for (const preset of [undefined, "security", "casual", "ultracode"]) expect(savedScreen(preset)).toBe("user")
 })

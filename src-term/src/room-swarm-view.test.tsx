@@ -9,7 +9,7 @@ import { themeFor } from "./theme.ts"
 const theme = themeFor("dark")
 const hello: HelloInfo = {
   preset: "ultracode", layout: "swarm", lineup_total: 3,
-  commands: ["model", "minion", "clear", "status", "budget", "target", "checklist", "lane", "tasks", "land", "leave"],
+  commands: ["model", "minion", "clear", "status", "budget", "target", "checklist", "lane", "tasks", "land", "screen", "leave"],
   lineup: [
     { avatar: "chief", role: "chief", display: "Chief", alias: "CF", origin: "preset", order: 0, ink: "accent" },
     { avatar: "coder-alice", role: "coder", display: "coder-alice", alias: "AL", origin: "preset", order: 1, ink: "success" },
@@ -328,4 +328,20 @@ test("the goal box shows one dim load line from the daemon's resources", async (
   await r.close()
   // The goal box is narrow, so the line takes its shortest words.
   expect(text).toContain("2/2 builds · 3.1G")
+})
+
+test("the ultracode transcript follows /screen: user is the chief only, team the work, combine all", async () => {
+  const lines: Line[] = [say("you", "hi"), say("chief", "Dispatching", undefined, "team"), say("chief", "Hello", "chat", "user")]
+  const seen = async (screen: string, needle: string) => {
+    const r = await open(120, 40, "", { lines, screen })
+    const text = await r.shows(needle)
+    await r.close()
+    return text
+  }
+  const user = await seen("user", "Hello")
+  expect(user).not.toContain("Dispatching")
+  const team = await seen("team", "Dispatching")
+  expect(team).not.toContain("Hello")
+  const all = await seen("combine", "Hello")
+  expect(all).toContain("Dispatching")
 })

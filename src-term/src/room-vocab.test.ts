@@ -9,7 +9,7 @@ const member = (avatar: string, role = avatar, ink = "success", display = avatar
 const SECURITY_LINEUP = ["chief", "red", "reviewer", "reporter", "clerk", "red-web", "red-api", "researcher", "re", "builder", "blue"].map((id) => member(id))
 const security: HelloInfo = { preset: "security", layout: "security", commands: ["model", "status"], lineup: SECURITY_LINEUP, lineup_total: 11 }
 const casual: HelloInfo = {
-  preset: "casual", layout: "chat", commands: ["model", "minion", "clear", "status", "budget", "leave"], lineup_total: 3,
+  preset: "casual", layout: "chat", commands: ["model", "minion", "clear", "status", "budget", "screen", "leave"], lineup_total: 3,
   lineup: [member("chief", "chief", "accent", "Chief"), member("clerk", "clerk", "success", "Clerk"), member("coder", "coder", "success", "Coder")],
 }
 
@@ -37,7 +37,7 @@ test("the casual vocabulary comes from the hello: computed head, roster people, 
   expect(vocab.roster.people.map((p) => p.label)).toEqual(["@chief", "@coder"])
   expect(vocab.placeholder).toContain("@coder")
   // Only what this terminal can run is offered, in manifest order, with /stop before /leave.
-  expect(vocab.roster.commands.map((c) => c.label)).toEqual(["/model", "/minion", "/clear", "/status", "/budget", "/stop", "/leave"])
+  expect(vocab.roster.commands.map((c) => c.label)).toEqual(["/model", "/minion", "/clear", "/status", "/budget", "/screen", "/stop", "/leave"])
   expect(vocab.roster.commands.some((c) => c.label === "/target" || c.label === "/checklist")).toBe(false)
   expect(JSON.stringify(vocab.tips) + JSON.stringify(vocab.empty)).not.toMatch(/target|checklist/)
   expect(vocab.ink.coder).toBe("success")
@@ -51,7 +51,7 @@ test("a user lane in the roster is addressable and a typo is judged against the 
   expect(suggest("/ta", vocab.roster).rows).toEqual([])
   expect(suggest("/sh", vocab.roster).rows).toEqual([])
   expect(classify("/shelf", vocab.roster)).toEqual({ kind: "unknown", word: "/shelf", near: "" })
-  expect(classify("/screen split", vocab.roster)).toMatchObject({ kind: "unknown" })
+  expect(classify("/screen split", vocab.roster)).toEqual({ kind: "screen", mode: "split" })
   expect(classify("/target", vocab.roster)).toMatchObject({ kind: "unknown", word: "/target" })
   expect(classify("/stop coder", vocab.roster)).toEqual({ kind: "stop", who: "coder" })
   // The security room still knows its own words.
@@ -77,7 +77,7 @@ test("the security preset inside an ultra room gains /minion; the shipping secur
 
 test("the ultracode vocabulary offers /tasks and never /plan or /queue; casual has no /tasks", () => {
   const ultracode: HelloInfo = {
-    preset: "ultracode", layout: "swarm", lineup_total: 2, commands: ["model", "minion", "clear", "status", "budget", "target", "checklist", "lane", "tasks", "land", "leave"],
+    preset: "ultracode", layout: "swarm", lineup_total: 2, commands: ["model", "minion", "clear", "status", "budget", "target", "checklist", "lane", "tasks", "land", "screen", "leave"],
     lineup: [member("chief", "chief", "accent", "Chief"), member("coder-alice", "coder", "success", "coder-alice")],
   }
   const vocab = vocabFor(ultracode)
@@ -92,4 +92,13 @@ test("the ultracode vocabulary offers /tasks and never /plan or /queue; casual h
   expect(classify("/queue", vocab.roster)).toMatchObject({ kind: "unknown", word: "/queue" })
   expect(vocab.tips.join("\n")).not.toMatch(/\/plan|\/queue/)
   expect(classify("/tasks", vocabFor(casual).roster)).toMatchObject({ kind: "unknown" })
+})
+
+test("casual and ultracode take /screen with its four modes", () => {
+  const swarm = vocabFor({ preset: "ultracode", layout: "swarm", lineup_total: 2, commands: ["model", "tasks", "screen", "leave"], lineup: [member("chief", "chief")] })
+  for (const vocab of [vocabFor(casual), swarm]) {
+    expect(vocab.roster.commands.some((c) => c.label === "/screen")).toBe(true)
+    expect(classify("/screen team", vocab.roster)).toEqual({ kind: "screen", mode: "team" })
+    expect(classify("/screen nope", vocab.roster)).toMatchObject({ kind: "unknown" })
+  }
 })

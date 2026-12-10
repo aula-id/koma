@@ -970,7 +970,7 @@ fn the_ultracode_commands_are_the_approved_set_with_tasks_and_without_plan_or_qu
     let ultracode = RegistryHandle::embedded_preset("ultracode").expect("ultracode").current();
     assert_eq!(
         ultracode.preset.commands,
-        ["model", "minion", "clear", "status", "budget", "shelf", "target", "checklist", "lane", "tasks", "land", "leave"]
+        ["model", "minion", "clear", "status", "budget", "shelf", "target", "checklist", "lane", "tasks", "land", "screen", "leave"]
     );
     // `/plan` and `/queue` are gone from every manifest and from the commands a preset may name.
     for id in ["casual", "ultracode", "security"] {
@@ -988,7 +988,7 @@ fn the_ultracode_commands_are_the_approved_set_with_tasks_and_without_plan_or_qu
     assert!(super::preset::COMMANDS.contains(&"clear") && !super::preset::COMMANDS.contains(&"preset"));
     // Casual has no target and no checklist, and no `/tasks`.
     let casual = RegistryHandle::embedded_preset("casual").expect("casual").current();
-    assert_eq!(casual.preset.commands, ["model", "minion", "clear", "status", "budget", "shelf", "leave"]);
+    assert_eq!(casual.preset.commands, ["model", "minion", "clear", "status", "budget", "shelf", "screen", "leave"]);
 }
 
 #[test]

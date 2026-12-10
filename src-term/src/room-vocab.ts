@@ -86,6 +86,7 @@ const COMMAND_COPY: Record<string, { detail: string; screen: boolean }> = {
   minion: { detail: "add, edit or delete your own minions", screen: true },
   clear: { detail: CLEAR_DETAIL, screen: false },
   status: { detail: "the checklist and every lane at a glance", screen: true },
+  screen: { detail: "what the room shows: combine, split, user (chief only, the default) or team", screen: false },
   shelf: { detail: "the shelf: team notes, reports and findings; search, open, delete a note", screen: true },
   budget: { detail: "spend limits per lane and for all of /ultra; /budget +5 raises the current limit", screen: false },
   target: { detail: "shortcut to set a goal: the repos and the branch (or just tell the chief)", screen: true },
@@ -159,8 +160,8 @@ export function vocabFor(hello: Partial<HelloInfo> | null | undefined): Vocab {
     tips: swarm ? SWARM_TIPS : CHAT_TIPS,
     placeholder: swarm ? `Ask the chief…   ${hints}` : `Ask the team…  (${who})`,
     empty: swarm
-      ? ["Ask the chief anything. It reads, edits and runs commands itself. Say a goal and it brings in the coders.", "/tasks, /lane <name> and /status open full screen."]
-      : ["Ask the team to start. The chief hands code changes to the coder.", `${lane ? `${lane.label} talks to a lane directly. ` : ""}/status opens full screen.`],
+      ? ["Ask the chief anything. It reads, edits and runs commands itself. Say a goal and it brings in the coders.", "/tasks, /lane <name> and /status open full screen. /screen picks what this view shows."]
+      : ["Ask the team to start. The chief hands code changes to the coder.", `${lane ? `${lane.label} talks to a lane directly. ` : ""}/status opens full screen. /screen picks what this view shows.`],
     roster: { people, commands: cmds.rows, screens: cmds.screens },
     ink,
     commands: cmds.known,

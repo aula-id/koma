@@ -14,7 +14,7 @@ const member = (avatar: string, role: string, ink: string, display: string, alia
 const casual: HelloInfo = {
   preset: "casual",
   layout: "chat",
-  commands: ["model", "minion", "clear", "status", "budget", "leave"],
+  commands: ["model", "minion", "clear", "status", "budget", "screen", "leave"],
   lineup: [member("chief", "chief", "accent", "Chief", "CF"), member("clerk", "clerk", "success", "Clerk", "CK"), member("coder", "coder", "success", "Coder", "CD")],
   lineup_total: 3,
 }
@@ -62,14 +62,34 @@ test("the chat layout names the preset in its head and has no security vocabular
   expect(text).not.toContain("Message the Chief")
 })
 
-test("the chat layout shows one transcript, never the split or team panes", async () => {
+test("the casual transcript follows /screen: user, team, combine and a split of two panes", async () => {
   const lines: Line[] = [say("you", "hi"), say("chief", "To the team", undefined, "team"), say("chief", "Hello", "chat", "user")]
-  const view = await mount({ hello: casual, lines, screen: "split" })
-  const text = await shot(view, "To the team")
+  const seen = async (screen: "user" | "team" | "combine" | "split") => {
+    const view = await mount({ hello: casual, lines, screen })
+    const text = await shot(view, screen === "team" ? "To the team" : "Hello")
+    await end(view)
+    return text
+  }
+  const user = await seen("user")
+  expect(user).toContain("Hello")
+  expect(user).not.toContain("To the team")
+  const team = await seen("team")
+  expect(team).toContain("To the team")
+  expect(team).not.toContain("Hello")
+  const all = await seen("combine")
+  expect(all).toContain("To the team")
+  expect(all).toContain("Hello")
+  expect(all).not.toContain("┌")
+  const split = await seen("split")
+  expect(split).toContain("┌─ you")
+  expect(split).toContain("┌─ team")
+})
+
+test("casual starts on the chief only, and /screen is offered with its four modes", async () => {
+  const view = await mount({ hello: casual, draft: "/screen " })
+  const text = await shot(view)
   await end(view)
-  expect(text).not.toContain("┌")
-  expect(text).toContain("To the team")
-  expect(text).toContain("Hello")
+  for (const mode of ["combine", "split", "user", "team"]) expect(text).toContain(mode)
 })
 
 test("casual has no target chip in the header and no strip above the composer", async () => {
@@ -152,7 +172,7 @@ test("below the minimum size one line says to widen the terminal, and the compos
   }
 })
 
-test("commands come from the manifest: /target and /checklist are not offered for casual, nor /shelf or /screen", async () => {
+test("commands come from the manifest: /target and /checklist are not offered for casual, nor /shelf", async () => {
   const typed = async (draft: string) => {
     const view = await mount({ hello: casual, draft })
     const text = await shot(view)
@@ -164,7 +184,7 @@ test("commands come from the manifest: /target and /checklist are not offered fo
   expect(slash).not.toContain("/target")
   expect(slash).not.toContain("/checklist")
   expect(slash).not.toContain("/shelf")
-  expect(slash).not.toContain("/screen")
+  expect(slash).toContain("/screen")
   expect(await typed("@")).toContain("@coder")
 })
 

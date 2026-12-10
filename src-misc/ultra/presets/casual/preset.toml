@@ -11,7 +11,7 @@ workflow = "casual"
 order = 1
 singles = ["chief", "clerk"]
 lineup = ["chief", "clerk", "coder"]
-commands = ["model", "minion", "clear", "status", "budget", "shelf", "leave"]
+commands = ["model", "minion", "clear", "status", "budget", "shelf", "screen", "leave"]
 
 [[extend]]
 kind = "coder"

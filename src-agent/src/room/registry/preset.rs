@@ -13,7 +13,7 @@ pub const WORKFLOWS: &[&str] = crate::room::policy::WORKFLOW_IDS;
 /// Slash commands a preset may offer.
 pub const COMMANDS: &[&str] = &[
     "model", "minion", "clear", "status", "budget", "target", "checklist", "lane",
-    "tasks", "land", "leave", "shelf", "trajectory", "report",
+    "tasks", "land", "leave", "shelf", "trajectory", "report", "screen",
 ];
 /// Compiled checklist slot ids.
 pub const CHECKLIST_SLOTS: &[&str] = &["target_branch", "test_command"];

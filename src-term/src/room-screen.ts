@@ -8,6 +8,9 @@ export const STACK_AT = 80
 /** A stacked pane needs this many rows to be worth showing; with less, the room falls back to one view. */
 export const MIN_PANE_ROWS = 6
 
+/** What a room shows until the user chooses: only you and the chief. */
+export const DEFAULT_SCREEN: Screen = "user"
+
 const FILE = "room-screen"
 
 /** The screen file of a preset. The security room keeps today's one file; the others each get `<data>/ultra/presets/<preset>/screen`. */
@@ -20,13 +23,13 @@ export function isScreen(word: string): word is Screen {
   return (SCREENS as string[]).includes(word)
 }
 
-/** The view the user chose last, kept for every room. The first time it is `combine`. */
+/** The view the user chose last, kept for every room. The first time it is `user`: the chief only. */
 export function savedScreen(preset?: string): Screen {
   try {
     const word = readFileSync(screenFile(preset), "utf8").trim()
-    return isScreen(word) ? word : "combine"
+    return isScreen(word) ? word : DEFAULT_SCREEN
   } catch {
-    return "combine"
+    return DEFAULT_SCREEN
   }
 }
 
