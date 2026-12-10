@@ -172,13 +172,18 @@ def exercise_pty(command, cwd, env, system):
         time.sleep(.5)
         send('\x03')
         deadline = time.monotonic() + 10
+        # A session asks "Do you want to quit?" (k quits); the session list asks to close the
+        # terminal (c closes). Keep these in step with src-term/src/quit.tsx.
+        prompts = {'Do you want to quit?': 'k', 'Close this terminal': 'c'}
+        shown = None
         while time.monotonic() < deadline and alive():
             output += read()
-            if 'Do you want to quit?' in output:
+            shown = next((text for text in prompts if text in output), None)
+            if shown:
                 break
         if alive():
-            assert 'Do you want to quit?' in output, f'quit keyboard did not reach daemon: {output[-4000:]}'
-            send('k')
+            assert shown, f'quit keyboard did not reach daemon: {output[-4000:]}'
+            send(prompts[shown])
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline and alive():
             output += read()
