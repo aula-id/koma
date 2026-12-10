@@ -24,6 +24,7 @@ import { DaemonLink } from "./socket.ts"
 import { SuspendedScreen } from "./suspended.tsx"
 import { themeFor, type Theme } from "./theme.ts"
 import { Toast, type LocalNotice } from "./toast.tsx"
+import { useWarningToasts } from "./runtime-warnings.ts"
 
 export function SessionScreen({
   id,
@@ -109,6 +110,8 @@ export function SessionScreen({
     if (snapRef.current) setNotice({ id: crypto.randomUUID(), text, kind: "error" })
     else setError(text)
   }, [])
+  // A runtime warning is a toast, never a line on stderr over the screen.
+  useWarningToasts(useCallback((text: string) => setNotice({ id: crypto.randomUUID(), text, kind: "info" }), []))
   const phaseRef = useRef(phase)
   const decision = useRef<string | null>(null)
   const send = useCallback((request: unknown) => {

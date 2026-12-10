@@ -1,4 +1,5 @@
 import "./perf-guard-install.ts"
+import "./runtime-warnings-install.ts"
 import { writeFileSync } from "node:fs"
 import { createCliRenderer, SyntaxStyle, type SyntaxStyle as SyntaxStyleHandle } from "@opentui/core"
 import { createRoot, useKeyboard, useRenderer, useSelectionHandler } from "@opentui/react"
@@ -175,6 +176,8 @@ const renderer = await createCliRenderer({
 // removes each on unmount). /ultra stacks more than the default warning limit of 10,
 // and the runtime's warning is written to stderr straight over the TUI.
 renderer.keyInput.setMaxListeners(128)
+// Each mounted panel listens for "resize" and "frame" on the renderer itself (removed on unmount): not a leak.
+renderer.setMaxListeners(128)
 // Keep painting through a drag. The signal path still coalesces; this follows
 // the real tty size at 24fps and redraws the cells the emulator just exposed.
 let followSize = true
