@@ -32,7 +32,17 @@ impl Permit {
     }
 
     /// Write the process group of the command into the slot, so a leftover can be found after a crash.
+    /// Unix only: Windows locks are mandatory, so another process could not read the record anyway,
+    /// and there is no group to kill.
     pub fn record_group(&self, pgid: u32) {
+        #[cfg(not(unix))]
+        let _ = pgid;
+        #[cfg(unix)]
+        self.write_record(pgid);
+    }
+
+    #[cfg(unix)]
+    fn write_record(&self, pgid: u32) {
         let Some(mut file) = self.file.as_ref() else { return };
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         let _ = file.set_len(0);

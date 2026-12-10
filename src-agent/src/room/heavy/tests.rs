@@ -166,6 +166,10 @@ fn low_memory_allows_one_heavy_command_on_the_whole_machine() {
 #[cfg(unix)]
 #[test]
 fn a_command_over_its_memory_budget_is_killed() {
+    if mem::tree_rss_bytes(std::process::id()).is_none() {
+        eprintln!("skipped: this machine has neither /proc nor ps to measure process memory with");
+        return;
+    }
     // A budget of one byte: any real process tree is over it, and the first look is due after the interval.
     let (pool, dir) = pool("watch", 1);
     let permit = pool.try_acquire(1).expect("slot");
@@ -177,6 +181,13 @@ fn a_command_over_its_memory_budget_is_killed() {
     let why = watch.over_budget(std::process::id());
     assert_eq!(why.as_deref(), Some("killed: over the memory budget (0.0 GB)"));
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_proc_stat_line_gives_its_parent_even_with_odd_command_names() {
+    assert_eq!(mem::parse_stat_ppid("42 (a b) c) S 7 42 42 0 -1"), Some(7));
+    assert_eq!(mem::parse_statm_resident("100 25 3 1 0 9 0"), Some(25));
+    assert_eq!(mem::parse_stat_ppid("garbage"), None);
 }
 
 #[test]
@@ -255,6 +266,7 @@ fn the_watchdog_does_nothing_without_a_budget() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[cfg(unix)]
 #[test]
 fn the_slot_records_its_command_group_and_clears_it_on_release() {
     let (pool, dir) = pool("record", 1);

@@ -59,6 +59,8 @@ pub(crate) fn repo(tag: &str) -> PathBuf {
 /// A repo with one commit on `main` in the existing folder `dir`.
 pub(crate) fn init_repo_at(dir: &Path) {
     git(dir, &["init", "-q", "-b", "main"]);
+    // Windows runners default to autocrlf=true, which rewrites restored files with CRLF.
+    git(dir, &["config", "core.autocrlf", "false"]);
     std::fs::create_dir_all(dir.join("src")).expect("mkdir");
     std::fs::write(dir.join("src/a.txt"), "a\n").expect("write");
     std::fs::write(dir.join("README.md"), "readme\n").expect("write");

@@ -90,23 +90,70 @@ pub fn parse_tree_rss(ps: &str, root: u32) -> u64 {
             Some((f.next()?.parse().ok()?, f.next()?.parse().ok()?, f.next()?.parse().ok()?))
         })
         .collect();
+    sum_tree(&rows, root) * 1024
+}
+
+/// The sum of the third column (KB) over `root` and its descendants in `(pid, ppid, kb)` rows.
+fn sum_tree(rows: &[(u32, u32, u64)], root: u32) -> u64 {
     let mut tree = vec![root];
     let mut i = 0;
     while i < tree.len() {
         let pid = tree[i];
-        for (p, parent, _) in &rows {
+        for (p, parent, _) in rows {
             if *parent == pid && !tree.contains(p) {
                 tree.push(*p);
             }
         }
         i += 1;
     }
-    let kb: u64 = rows.iter().filter(|(p, _, _)| tree.contains(p)).map(|(_, _, rss)| rss).sum();
-    kb * 1024
+    rows.iter().filter(|(p, _, _)| tree.contains(p)).map(|(_, _, kb)| kb).sum()
 }
 
-/// The resident bytes of a process tree now. `None` where `ps` cannot say.
+/// The parent pid from the text of `/proc/<pid>/stat`. The command name sits in parentheses and may
+/// hold anything, so the fields are counted from the last `)`.
+pub fn parse_stat_ppid(stat: &str) -> Option<u32> {
+    let rest = &stat[stat.rfind(')')? + 1..];
+    rest.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// The resident pages from the text of `/proc/<pid>/statm` (the second field).
+pub fn parse_statm_resident(statm: &str) -> Option<u64> {
+    statm.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// The resident bytes of a process tree from `/proc`, for Linux machines with no `ps` (minimal
+/// containers). A process that exits during the walk is skipped.
+#[cfg(target_os = "linux")]
+fn proc_tree_rss(root: u32) -> Option<u64> {
+    // SAFETY: sysconf only reads a system constant.
+    let page_kb = (unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).max(0) as u64 / 1024;
+    let mut rows = Vec::new();
+    for entry in std::fs::read_dir("/proc").ok()? {
+        let Some(pid) = entry.ok().and_then(|e| e.file_name().to_str()?.parse::<u32>().ok()) else { continue };
+        let Some(ppid) = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok().and_then(|t| parse_stat_ppid(&t)) else { continue };
+        let pages = std::fs::read_to_string(format!("/proc/{pid}/statm")).ok().and_then(|t| parse_statm_resident(&t)).unwrap_or(0);
+        rows.push((pid, ppid, pages * page_kb));
+    }
+    // This process must be in the table, or /proc is not what it seems (hidepid, a sandbox).
+    rows.iter().any(|(p, _, _)| *p == std::process::id()).then(|| sum_tree(&rows, root) * 1024)
+}
+
+/// The resident bytes of a process tree now. `None` where it cannot be measured; the first time that
+/// happens it is logged once and the watchdog then does nothing.
 pub fn tree_rss_bytes(root: u32) -> Option<u64> {
+    let found = measure(root);
+    if found.is_none() {
+        static LOGGED: std::sync::Once = std::sync::Once::new();
+        LOGGED.call_once(|| eprintln!("koma: cannot measure process memory on this machine: the memory budget is not enforced"));
+    }
+    found
+}
+
+fn measure(root: u32) -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    if let Some(bytes) = proc_tree_rss(root) {
+        return Some(bytes);
+    }
     if !cfg!(unix) {
         return None;
     }
