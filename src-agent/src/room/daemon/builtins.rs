@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use crate::dto::chat::ToolCall;
 use crate::room::actor::BuiltinHost;
@@ -16,9 +16,14 @@ use crate::room::lane::{LaneKind, ToolSpec};
 use crate::room::registry::HOST_HANDLERS;
 use crate::tool::{all_tools, execute_tool, ToolCtx};
 
+/// Builds the tool context of an avatar that has none yet (a minion added while the room runs).
+pub type CtxFactory = Box<dyn Fn(&str) -> Arc<ToolCtx> + Send + Sync>;
+
 pub struct CtxBuiltins {
-    /// One tool context per avatar. Empty means every avatar uses `fallback`.
-    by_avatar: BTreeMap<String, Arc<ToolCtx>>,
+    /// One tool context per avatar. An avatar with none uses what `factory` builds for it, or
+    /// `fallback`. It is a lock because a minion added in another room appears while this room runs.
+    by_avatar: RwLock<BTreeMap<String, Arc<ToolCtx>>>,
+    factory: Option<CtxFactory>,
     fallback: Arc<ToolCtx>,
     chat_specs: Vec<ToolSpec>,
     work_specs: Vec<ToolSpec>,
@@ -30,6 +35,12 @@ pub struct CtxBuiltins {
     skills: super::skill_book::SkillBook,
     /// Read for a role's `skills_allow`; bound when the room starts.
     registry: std::sync::OnceLock<Arc<crate::room::registry::RegistryHandle>>,
+    /// What the policy lets the lanes do with git. The models never get git in any mode, so `NO_GIT` holds.
+    git: crate::room::policy::GitMode,
+    /// Where each lane's tools are rooted (ultracode worktrees); unset means the session workspace.
+    roots: std::sync::OnceLock<crate::room::ultra::LaneRootFn>,
+    /// Whether a lane may run git in bash now (the chief, with no goal in flight). Unset: nobody may.
+    git_gate: std::sync::OnceLock<crate::room::actor::GitGate>,
 }
 
 impl CtxBuiltins {
@@ -44,11 +55,21 @@ impl CtxBuiltins {
             state: Default::default(),
             skills: Default::default(),
             registry: Default::default(),
-            by_avatar,
+            git: Default::default(),
+            roots: Default::default(),
+            git_gate: Default::default(),
+            by_avatar: RwLock::new(by_avatar),
+            factory: None,
             fallback,
             chat_specs,
             work_specs,
         }
+    }
+
+    /// Set what the policy lets the lanes do with git.
+    pub fn with_host(mut self, git: crate::room::policy::GitMode) -> Self {
+        self.git = git;
+        self
     }
 
     /// One session context for every avatar. Host specs are the compiled tool
@@ -60,7 +81,11 @@ impl CtxBuiltins {
             state: Default::default(),
             skills: Default::default(),
             registry: Default::default(),
-            by_avatar: BTreeMap::new(),
+            git: Default::default(),
+            roots: Default::default(),
+            git_gate: Default::default(),
+            by_avatar: RwLock::new(BTreeMap::new()),
+            factory: None,
             fallback: Arc::new(ctx),
             chat_specs: host_tool_specs(),
             work_specs: host_tool_specs(),
@@ -120,8 +145,68 @@ impl CtxBuiltins {
         }
     }
 
-    fn ctx(&self, avatar: &str) -> &ToolCtx {
-        self.by_avatar.get(avatar).unwrap_or(&self.fallback)
+    /// Build the tool context of an avatar that has none yet with `factory`, once, the first time
+    /// a lane of it asks.
+    pub fn with_ctx_factory(mut self, factory: CtxFactory) -> Self {
+        self.factory = Some(factory);
+        self
+    }
+
+    /// Give `avatar` its own tool context (or replace it).
+    pub fn set_ctx(&self, avatar: &str, ctx: Arc<ToolCtx>) {
+        self.by_avatar.write().unwrap_or_else(|e| e.into_inner()).insert(avatar.to_string(), ctx);
+    }
+
+    /// Forget a removed avatar's context.
+    pub fn drop_ctx(&self, avatar: &str) {
+        self.by_avatar.write().unwrap_or_else(|e| e.into_inner()).remove(avatar);
+    }
+
+    /// The avatar's tool context: its own, else one the factory builds and remembers, else the
+    /// room's.
+    fn ctx_for(&self, avatar: &str) -> Arc<ToolCtx> {
+        if let Some(ctx) = self.by_avatar.read().unwrap_or_else(|e| e.into_inner()).get(avatar) {
+            return Arc::clone(ctx);
+        }
+        let Some(factory) = &self.factory else { return Arc::clone(&self.fallback) };
+        let built = factory(avatar);
+        let mut map = self.by_avatar.write().unwrap_or_else(|e| e.into_inner());
+        Arc::clone(map.entry(avatar.to_string()).or_insert(built))
+    }
+
+    fn ctx(&self, avatar: &str) -> ToolCtx {
+        (*self.ctx_for(avatar)).clone()
+    }
+
+    /// The avatar's tool context for one lane: rooted where the engine says (asked now, never
+    /// cached), then moved to the lane's own `cd` when that stays inside the root. A lane that
+    /// needs a worktree that is not there gets no workspace at all, so files and bash refuse.
+    fn scoped(&self, avatar: &str, kind: LaneKind, lane: &str) -> ToolCtx {
+        use crate::room::ultra::LaneRoot;
+        let mut ctx = self.ctx(avatar);
+        let root = self.roots.get().map_or(LaneRoot::Primary, |f| f(avatar, kind));
+        match &root {
+            LaneRoot::Primary => {}
+            LaneRoot::Worktree(path) => {
+                ctx.workspace = path.clone();
+                ctx.workspaces = vec![path.clone()];
+            }
+            LaneRoot::Denied => {
+                ctx.workspace = std::path::PathBuf::new();
+                ctx.workspaces = Vec::new();
+            }
+        }
+        if let Some(cwd) = self.state.cwd(lane) {
+            let inside = match &root {
+                LaneRoot::Primary => true,
+                LaneRoot::Worktree(path) => cwd.starts_with(path),
+                LaneRoot::Denied => false,
+            };
+            if inside {
+                ctx.workspace = cwd;
+            }
+        }
+        ctx
     }
 }
 
@@ -155,7 +240,7 @@ impl CtxBuiltins {
         let lane = format!("{avatar}.{}", if kind == LaneKind::Chat { "chat" } else { "work" });
         let args: serde_json::Value = serde_json::from_str(&crate::dto::chat::sanitize_tool_arguments(&call.function.arguments))
             .unwrap_or_else(|_| serde_json::json!({}));
-        let mut ctx = self.ctx(avatar).clone();
+        let mut ctx = self.ctx(avatar);
         if let Some(cwd) = self.state.cwd(&lane) {
             ctx.workspace = cwd;
         }
@@ -200,6 +285,137 @@ impl CtxBuiltins {
 /// What a lane is told when it asks for git. The room keeps git out on purpose.
 const NO_GIT: &str = "error: git is not available in the secure room";
 
+/// What the chief is told when it asks for `git init` or `git clone`: only the user's yes runs it.
+const NO_GIT_INIT: &str = "error: only the user's Yes on the git-init overlay creates a repo (call propose_git_init)";
+
+/// What the chief is told when its git command is not one plain `git <command>`.
+const GIT_PLAIN_ONLY: &str = "error: run git as one plain command, like: git status";
+
+/// What the chief is told when git would touch the room's own branches or worktrees.
+const GIT_ROOM_STATE: &str = "error: the room's own ultra branches and worktrees are off limits";
+
+/// What the chief is told when git needs a destructive confirmation it cannot give.
+const GIT_DESTRUCTIVE: &str = "error: destructive git is not allowed here";
+
+/// Whether the command line runs `git init` or `git clone`: the word `git`, then `init` as a later word (past any global options).
+pub(crate) fn invokes_git_init(command: &str) -> bool {
+    let unquote = |w: &str| w.trim_matches(|c| c == '"' || c == '\'').to_string();
+    let words: Vec<String> = command
+        .split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')' | '`'))
+        .filter(|w| !w.is_empty())
+        .map(unquote)
+        .collect();
+    words.iter().enumerate().any(|(i, w)| {
+        let program = w.rsplit(['/', '\\']).next().unwrap_or(w);
+        if program != "git" && program != "git.exe" {
+            return false;
+        }
+        // The subcommand is the first word that is not an option (or the value of one that takes a value).
+        let mut rest = words[i + 1..].iter();
+        while let Some(a) = rest.next() {
+            match a.as_str() {
+                "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" => {
+                    rest.next();
+                }
+                a if a.starts_with('-') => {}
+                a => return a == "init" || a == "clone",
+            }
+        }
+        false
+    })
+}
+
+/// The words of one plain `git <subcommand> ...` command line, or `None` when it is anything more
+/// (a pipe, a list, a substitution, a redirect, an escape, an unclosed quote, or a program other than git).
+fn plain_git_args(command: &str) -> Option<Vec<String>> {
+    let mut words: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut started = false;
+    let mut quote: Option<char> = None;
+    for c in command.trim().chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some('"') if matches!(c, '$' | '`' | '\\') => return None,
+            Some(_) => cur.push(c),
+            None if c == '\'' || c == '"' => {
+                quote = Some(c);
+                started = true;
+            }
+            None if c.is_whitespace() && c != '\n' => {
+                if started {
+                    words.push(std::mem::take(&mut cur));
+                    started = false;
+                }
+            }
+            None if matches!(c, ';' | '&' | '|' | '<' | '>' | '(' | ')' | '`' | '$' | '\\' | '\n') => return None,
+            None => {
+                cur.push(c);
+                started = true;
+            }
+        }
+    }
+    if quote.is_some() {
+        return None;
+    }
+    if started {
+        words.push(cur);
+    }
+    let program = words.first()?.rsplit(['/', '\\']).next()?.to_string();
+    if program != "git" && program != "git.exe" {
+        return None;
+    }
+    Some(words.split_off(1))
+}
+
+/// Whether a git argument names one of the room's own branches (`ultra/<room>/...`) or worktrees (`ultra-*`).
+fn touches_room_state(args: &[String]) -> bool {
+    args.iter().any(|a| {
+        let a = a.to_ascii_lowercase();
+        let bytes = a.as_bytes();
+        let branch = a.match_indices("ultra/").any(|(i, _)| i == 0 || !bytes[i - 1].is_ascii_alphanumeric());
+        branch || a.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))).any(|part| part.starts_with("ultra-"))
+    })
+}
+
+impl CtxBuiltins {
+    /// Runs the chief's git command through `git_operator`, the tool normal chat uses: its destructive
+    /// guard and SSH key apply. A destructive command is refused, since the chief has no way to confirm it.
+    ///
+    /// The rule that only the user's Yes creates a repo rests on this git gate plus these text checks
+    /// (`git init`/`git clone` refused, one plain command only). It is not a sandbox: a program the chief
+    /// is allowed to run can still make a repo some other way.
+    fn chief_git(&self, ctx: &ToolCtx, command: &str, timeout_ms: u64) -> String {
+        let Some(args) = plain_git_args(command) else { return GIT_PLAIN_ONLY.into() };
+        if touches_room_state(&args) {
+            return GIT_ROOM_STATE.into();
+        }
+        if ctx.workspace.as_os_str().is_empty() {
+            return "error: no writable workspace root; cannot run bash".into();
+        }
+        let input = serde_json::json!({ "args": args, "timeout_ms": timeout_ms });
+        match crate::tool::Tool::run(&crate::tool::git_operator::GitOperator, ctx, &input) {
+            Ok(out) if out.starts_with("error: destructive operation detected") => GIT_DESTRUCTIVE.into(),
+            Ok(out) => out,
+            Err(e) => format!("error: {e}"),
+        }
+    }
+
+    /// Whether this lane may run `command`, which runs git: only the chief's chat lane, with no goal in
+    /// flight, and never `git init` (only the user's yes runs it).
+    fn git_allowed(&self, avatar: &str, kind: LaneKind, command: &str) -> bool {
+        self.git_gate.get().is_some_and(|gate| gate(avatar, kind)) && !invokes_git_init(command)
+    }
+
+    /// What a lane is told when its git command is refused.
+    fn git_refusal(&self, avatar: &str, kind: LaneKind, command: &str) -> &'static str {
+        if invokes_git_init(command) && self.git_gate.get().is_some_and(|gate| gate(avatar, kind)) {
+            NO_GIT_INIT
+        } else {
+            NO_GIT
+        }
+    }
+}
+
 impl BuiltinHost for CtxBuiltins {
     fn run_with_messages(&self, avatar: &str, kind: LaneKind, call: &ToolCall) -> (String, Vec<crate::dto::chat::ChatMessage>) {
         if crate::tool::policy::is_denied(&call.function.name) {
@@ -229,10 +445,7 @@ impl BuiltinHost for CtxBuiltins {
             .unwrap_or_else(|_| serde_json::json!({}));
         // The lane's own view of the session context: where it has `cd`'d to, and
         // its own archive for recalling history and keeping a checklist.
-        let mut ctx = self.ctx(avatar).clone();
-        if let Some(cwd) = self.state.cwd(&lane) {
-            ctx.workspace = cwd;
-        }
+        let mut ctx = self.scoped(avatar, kind, &lane);
         let lane_dir = self.lanes_dir.as_ref().map(|root| crate::room::lane::lane_dir(root, avatar, kind));
         match name {
             "skill_find" | "skill_load" | "skill_unload" => return self.skill_call(avatar, kind, &lane, ctx, call),
@@ -255,10 +468,16 @@ impl BuiltinHost for CtxBuiltins {
                     return "error: no writable workspace root; cannot run bash".into();
                 }
                 // `bash` refuses git, and the secure room has no git tool: a background job must refuse it too.
-                static GIT_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-                let git = GIT_RE.get_or_init(|| crate::re_util::static_re(r"(?:^|[\s;&|(])git\b"));
-                if git.is_match(command) {
-                    return NO_GIT.into();
+                if crate::tool::shell::invokes_git(command) && !self.git_allowed(avatar, kind, command) {
+                    return self.git_refusal(avatar, kind, command).into();
+                }
+                if crate::tool::shell::invokes_git(command) {
+                    // Git is not a background job: it runs now, through `git_operator`.
+                    return self.chief_git(&ctx, command, 120_000);
+                }
+                // The limiter and the watchdog cannot follow a detached job: refuse it, the lane runs it in the foreground.
+                if cfg!(unix) && crate::room::heavy::is_heavy(command) {
+                    return HEAVY_BACKGROUND.into();
                 }
                 return self.state.start(&lane, command, ctx.workspace.clone());
             }
@@ -267,16 +486,34 @@ impl BuiltinHost for CtxBuiltins {
             "cd" => return self.state.apply_cd(&lane, execute_tool(&ctx, call)),
             _ => {}
         }
-        let result = execute_tool(&ctx, call);
-        // The coding agent points a refused git command at its git tool, which the room does not have.
-        if result.contains("git_operator") {
-            return NO_GIT.into();
+        // The shell tool would refuse git by pointing at its git tool, which the room
+        // does not have. Refuse here with the room's own text, from the same detector,
+        // so ordinary output that merely mentions the tool is never rewritten.
+        if let Some(command) = (name == "bash").then(|| args.get("command").and_then(serde_json::Value::as_str)).flatten().filter(|c| crate::tool::shell::invokes_git(c)) {
+            if !self.git_allowed(avatar, kind, command) {
+                return self.git_refusal(avatar, kind, command).into();
+            }
+            let timeout_ms = args.get("timeout_ms").and_then(serde_json::Value::as_u64).unwrap_or(120_000);
+            return self.chief_git(&ctx, command, timeout_ms);
         }
-        result
+        if name == "bash" {
+            if let Some(out) = heavy_bash(&ctx, &lane, &args, call) {
+                return out;
+            }
+        }
+        execute_tool(&ctx, call)
     }
 
     fn bind_registry(&self, registry: Arc<crate::room::registry::RegistryHandle>) {
         let _ = self.registry.set(registry);
+    }
+
+    fn bind_lane_roots(&self, roots: crate::room::ultra::LaneRootFn) {
+        let _ = self.roots.set(roots);
+    }
+
+    fn bind_git_gate(&self, gate: crate::room::actor::GitGate) {
+        let _ = self.git_gate.set(gate);
     }
 
     fn skills_note(&self, avatar: &str, kind: LaneKind) -> String {
@@ -313,3 +550,61 @@ impl BuiltinHost for CtxBuiltins {
         specs
     }
 }
+
+/// The timeout of a heavy command the model gave none for: a cold build takes far longer than the
+/// 120 s a plain command gets.
+#[cfg(unix)]
+const HEAVY_TIMEOUT_MS: u64 = 30 * 60 * 1000;
+/// How much of a heavy command's output is kept for the tee log (the model's share is trimmed after).
+#[cfg(unix)]
+const HEAVY_KEEP: usize = 8 * 1024 * 1024;
+
+/// What a lane is told when it starts a heavy command in the background.
+const HEAVY_BACKGROUND: &str = "error: a build or test run cannot run in the background in this room: builds share the machine's \
+    build slots and the memory watchdog, which only watch a foreground command. Run it again without run_in_background \
+    (pass timeout_ms if it needs more than 30 minutes).";
+
+/// A lane's foreground `bash` that is heavy (a build or a test run) goes through the machine-wide
+/// limiter: it waits for a build slot, runs niced and is killed if it outgrows its memory budget.
+/// It is held to the same rules as the plain tool (the deny list, the Plan restriction, the output
+/// trimming and the tee log). `None` when the command is not heavy, or this platform has no limiter,
+/// so the plain tool runs it.
+fn heavy_bash(ctx: &ToolCtx, lane: &str, args: &serde_json::Value, call: &ToolCall) -> Option<String> {
+    #[cfg(not(unix))]
+    {
+        let _ = (ctx, lane, args, call);
+        None
+    }
+    #[cfg(unix)]
+    {
+        use crate::tool::shell::{finalize_output, OutputOpts, ShellExit};
+        let command = args.get("command").and_then(serde_json::Value::as_str)?;
+        if ctx.workspaces.is_empty() || ctx.workspace.as_os_str().is_empty() || !crate::room::heavy::is_heavy(command) {
+            return None;
+        }
+        if crate::tool::policy::is_denied(&call.function.name) {
+            return Some(crate::tool::policy::refusal(&call.function.name));
+        }
+        if let Some(blocked) = crate::tool::plan_refusal(ctx, call, args) {
+            return Some(blocked);
+        }
+        let timeout_ms = args.get("timeout_ms").and_then(serde_json::Value::as_u64).unwrap_or(HEAVY_TIMEOUT_MS);
+        let ran = match crate::room::git::testrun::run_heavy_with(command, &ctx.workspace, std::time::Duration::from_millis(timeout_ms), Some(lane), HEAVY_KEEP) {
+            Ok(ran) => ran,
+            Err(e) => return Some(format!("error: {e}")),
+        };
+        let raw = match (&ran.killed, ran.timed_out) {
+            (Some(_), _) => ran.output.clone(),
+            (None, true) => format!("command timed out after {timeout_ms}ms\n{}", ran.output),
+            (None, false) => ran.output.clone(),
+        };
+        let exit = if ran.killed.is_some() || ran.timed_out { ShellExit::Early } else { ShellExit::Code(ran.exit_code) };
+        let opts = OutputOpts { saving: ctx.bash_saving, log_dir: ctx.bash_log_dir.clone() };
+        let text = finalize_output(command, raw, exit, &opts);
+        Some(crate::tool::output::finish_tool_output(ctx, &call.function.name, args, text))
+    }
+}
+
+#[cfg(test)]
+#[path = "parity_builtins_tests.rs"]
+mod parity_builtins_tests;

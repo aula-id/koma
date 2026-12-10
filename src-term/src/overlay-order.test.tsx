@@ -1,6 +1,6 @@
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { expect, test } from "bun:test"
+import { expect, test, beforeEach, afterEach } from "bun:test"
 import { act, useMemo, type ReactNode } from "react"
 import { useRenderer } from "@opentui/react"
 import { SyntaxStyle } from "@opentui/core"
@@ -12,6 +12,12 @@ import { QuitScreen } from "./quit.tsx"
 import { fold } from "./protocol.ts"
 import { themeFor } from "./theme.ts"
 import { writeFileSync } from "node:fs"
+import { withTips } from "./tips-test-helper.ts"
+
+// The overlay order is measured from the Koma row; the tips row is off unless /tips turned it on.
+let restoreTips = () => {}
+beforeEach(() => { restoreTips = withTips(true) })
+afterEach(() => restoreTips())
 
 const menuModes = [
  {Effort:{options:["default","xhigh","high","medium","low"],selected:1,note:"Reasoning stays on"}},
@@ -31,7 +37,7 @@ for(const [width,height] of [[50,24],[80,18],[100,40],[160,45]])for(const name o
   const renderer=useRenderer(),style=useMemo(()=>SyntaxStyle.fromStyles({},renderer.nativeScene),[renderer])
   const mode=menuModes.find(m=>Object.keys(m)[0]===name)
   let overlay:ReactNode=mode?<ModeSurface mode={mode} theme={theme} columns={width!} onMove={()=>{}} send={send}/>:null
-  if(name==="subagents")overlay=<SubagentPanel agents={[]} pending={[]} selected={0} theme={theme} wide={width!>=80} onMove={()=>{}}/>
+  if(name==="subagents")overlay=<SubagentPanel agents={[]} pending={[]} selected={0} theme={theme} onMove={()=>{}}/>
   return <Chat snap={snap} theme={theme} syntaxStyle={style} focused={false} send={send} sendTracked={async()=>"ack"} onFlushError={()=>{}} overlay={overlay} rewind={name==="rewind"?{entries:["Earlier message"],selected:0}:null} modalOverlay={name==="quit"?<QuitScreen state={{working:0,total:1,selected:2}} theme={theme} exiting={null} onPick={()=>{}}/>:null}/>
  }
  const view=await testRender(<Harness/>,{width,height})

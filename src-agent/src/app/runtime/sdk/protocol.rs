@@ -22,7 +22,7 @@ pub fn hello(path: &str) -> serde_json::Value {
         "diagnostics": [],
         "capabilities": super::methods::LEGACY_METHODS,
         "methods": super::methods::methods(),
-        "features": super::methods::FEATURES,
+        "features": super::methods::features(),
         "events": super::methods::EVENTS,
         "limits": limits(),
     })
@@ -233,6 +233,10 @@ pub enum Reason {
     SqliteBusy,
     StillRunning,
     TargetRequired,
+    /// `room.target.set` was refused by the room (unreleased, `/ultra` dev gate).
+    TargetRefused,
+    /// `room.budget.propose` or `room.budget.goal` was refused by the room (unreleased, `/ultra` dev gate).
+    ProposalRefused,
     UnknownAvatar,
     UnknownModel,
     UnknownRole,
@@ -309,6 +313,8 @@ impl Reason {
             Reason::SqliteBusy => "sqlite_busy",
             Reason::StillRunning => "still_running",
             Reason::TargetRequired => "target_required",
+            Reason::TargetRefused => "target_refused",
+            Reason::ProposalRefused => "proposal_refused",
             Reason::UnknownAvatar => "unknown_avatar",
             Reason::UnknownModel => "unknown_model",
             Reason::UnknownRole => "unknown_role",
@@ -339,6 +345,8 @@ impl Reason {
             | Reason::ReservedId
             | Reason::RoleImmutable
             | Reason::TargetRequired
+            | Reason::TargetRefused
+            | Reason::ProposalRefused
             | Reason::WorkdirRequired => "invalid_request",
             Reason::NotFound
             | Reason::UnknownAvatar

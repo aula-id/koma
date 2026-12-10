@@ -23,6 +23,57 @@ pub(super) fn handle_save_settings(state: &mut AppState) -> Result<()> {
     Ok(())
 }
 
+/// Parse a numeric settings draft. On parse failure keep `previous` (or
+/// `fallback` when `previous` is itself out of range) and return a status note.
+fn resolve_numeric(
+    label: &str,
+    draft: &str,
+    previous: u32,
+    min: u32,
+    max: u32,
+    fallback: u32,
+) -> (u32, Option<String>) {
+    match draft.trim().parse::<u32>() {
+        Ok(v) => (v.clamp(min, max), None),
+        Err(_) => {
+            let kept = if previous >= min && previous <= max {
+                previous
+            } else {
+                fallback
+            };
+            (kept, Some(format!("{label} must be a number; kept {kept}")))
+        }
+    }
+}
+
+/// Resolve both numeric drafts against the saved values, store the result in
+/// `settings`, and return the canonical draft text for each plus a status note.
+fn apply_numeric_drafts(
+    settings: &mut crate::model::settings::Settings,
+    turns_draft: &str,
+    out_draft: &str,
+) -> (String, String, Option<String>) {
+    let (turns, turns_note) = resolve_numeric(
+        "Max turns",
+        turns_draft,
+        settings.subagent_max_turns,
+        1,
+        u32::MAX,
+        500,
+    );
+    settings.subagent_max_turns = turns;
+    let (out, out_note) = resolve_numeric(
+        "Max out tokens",
+        out_draft,
+        settings.max_output_tokens,
+        0,
+        1_000_000,
+        0,
+    );
+    settings.max_output_tokens = out;
+    (turns.to_string(), out.to_string(), turns_note.or(out_note))
+}
+
 /// Persist confirmed settings using the existing save operation, keeping the
 /// dashboard and its navigation open.
 pub(crate) fn commit_settings(state: &mut AppState) -> Result<()> {
@@ -288,6 +339,8 @@ pub(crate) fn commit_settings(state: &mut AppState) -> Result<()> {
 
         // Capture old internet mode before overwriting, so we can toast only
         // on actual change (avoids a spurious toast on every settings save).
+        let mut numeric_note: Option<String> = None;
+        let mut numeric_draft_values: Option<(String, String)> = None;
         let old_internet = state
             .rest
             .fg()
@@ -340,13 +393,15 @@ pub(crate) fn commit_settings(state: &mut AppState) -> Result<()> {
             // Mouse-capture toggle: apply immediately so touch/desktop
             // mode switches live. No client rebuild needed.
             sess.settings.mouse_capture = mouse_capture;
-            // Subagent max turns: parse as u32, clamp ≥ 1, default to 500 on
-            // empty/invalid input so the user can never disable the safety cap.
-            let parsed_turns: u32 = subagent_max_turns.parse().unwrap_or(0);
-            sess.settings.subagent_max_turns = parsed_turns.max(1);
-            // Interactive max_tokens: 0 = auto; soft-cap 1_000_000; invalid → 0.
-            let parsed_out: u32 = max_output_tokens.parse().unwrap_or(0);
-            sess.settings.max_output_tokens = parsed_out.min(1_000_000);
+            // Numeric drafts: invalid or empty input keeps the previously
+            // saved value (never silently stores 1 or 0) and reports it.
+            let (turns_text, out_text, note) = apply_numeric_drafts(
+                &mut sess.settings,
+                &subagent_max_turns,
+                &max_output_tokens,
+            );
+            numeric_draft_values = Some((turns_text, out_text));
+            numeric_note = note;
             // But DO refresh the system-prompt roster so any mode-gated agents
             // stay in sync on a mid-session mode change (rebuild reads in-memory
             // settings; nothing else here rebuilds).
@@ -477,6 +532,16 @@ pub(crate) fn commit_settings(state: &mut AppState) -> Result<()> {
         // g) Apply mouse-capture mode change immediately (touch/desktop
         //    live-switch without restart).
         crate::app::runtime::actions::apply_mouse_capture(mouse_capture);
+        if let Some(note) = numeric_note {
+            state.rest.fg_mut().status = note;
+        }
+        // Write the values actually saved back into the drafts so an invalid
+        // entry does not linger (the dashboard would project a wrong value and
+        // every later save would repeat the note).
+        if let (Some((turns, out)), Mode::Settings(s)) = (numeric_draft_values, state.mode_mut()) {
+            s.subagent_max_turns = turns;
+            s.max_output_tokens = out;
+        }
     }
     if let Mode::Settings(s) = state.mode_mut() {
         s.clean_fingerprint = s.fingerprint();
@@ -616,5 +681,52 @@ pub(crate) fn choose_model_provider(
     s.mm_choose_provider(index);
     if let Some((ep, key)) = s.mm_provider_conn() {
         rest.request_catalogue(&ep, &key, &s.mm_provider_oauth_uuid());
+    }
+}
+
+#[cfg(test)]
+mod numeric_tests {
+    use super::resolve_numeric;
+
+    #[test]
+    fn valid_draft_is_used_and_clamped() {
+        assert_eq!(resolve_numeric("Max turns", "42", 7, 1, u32::MAX, 500), (42, None));
+        assert_eq!(resolve_numeric("Max turns", "0", 7, 1, u32::MAX, 500).0, 1);
+        assert_eq!(resolve_numeric("Max out tokens", "9999999", 0, 0, 1_000_000, 0).0, 1_000_000);
+    }
+
+    #[test]
+    fn invalid_draft_keeps_previous_with_note() {
+        let (v, note) = resolve_numeric("Max turns", "", 77, 1, u32::MAX, 500);
+        assert_eq!(v, 77);
+        assert_eq!(note.as_deref(), Some("Max turns must be a number; kept 77"));
+        let (v, note) = resolve_numeric("Max out tokens", "abc", 4096, 0, 1_000_000, 0);
+        assert_eq!(v, 4096);
+        assert_eq!(note.as_deref(), Some("Max out tokens must be a number; kept 4096"));
+    }
+
+    #[test]
+    fn invalid_turns_without_previous_falls_back_to_500() {
+        assert_eq!(resolve_numeric("Max turns", "x", 0, 1, u32::MAX, 500).0, 500);
+    }
+
+    #[test]
+    fn invalid_draft_is_replaced_by_kept_value_and_second_save_is_quiet() {
+        use super::apply_numeric_drafts;
+        let mut settings = crate::model::settings::Settings {
+            subagent_max_turns: 77,
+            max_output_tokens: 4096,
+            ..Default::default()
+        };
+        let (turns, out, note) = apply_numeric_drafts(&mut settings, "", "abc");
+        assert_eq!((turns.as_str(), out.as_str()), ("77", "4096"));
+        assert!(note.is_some());
+        // Drafts now read the kept values, which is what the projection parses.
+        assert_eq!(turns.parse::<u32>().unwrap_or(500), 77);
+        assert_eq!(out.parse::<u32>().unwrap_or(0), 4096);
+        // A later save of an unrelated field re-submits the written-back drafts.
+        let (_, _, note) = apply_numeric_drafts(&mut settings, &turns, &out);
+        assert_eq!(note, None);
+        assert_eq!(settings.subagent_max_turns, 77);
     }
 }

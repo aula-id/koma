@@ -275,3 +275,7 @@ pub fn feedback(report: &[String]) -> String {
 #[cfg(test)]
 #[path = "oracle_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "parity_oracle_tests.rs"]
+mod parity_oracle_tests;

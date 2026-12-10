@@ -100,6 +100,7 @@ where
     let _ = req_tx.send(ClientRequest::Attach {
         foreground_id: None,
         cwd,
+        sync: None,
     });
 
     // Wait for Hello (same as local).

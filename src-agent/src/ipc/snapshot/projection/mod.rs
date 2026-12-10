@@ -5,6 +5,7 @@
 mod core;
 mod modes;
 mod tokens;
+pub(crate) mod ultra;
 
 pub use core::{build_snapshot, build_snapshot_with_mode};
 // `bash_job_views` is re-exported (not just `mode_snapshot`) so the `/bash` command

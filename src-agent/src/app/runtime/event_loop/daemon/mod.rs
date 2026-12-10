@@ -397,6 +397,7 @@ pub(in crate::app::runtime) fn daemon_loop(
         hub.drain_new_pending(state);
         hub.drain_update_pending(state);
         hub.drain_secure_handoff(state);
+        hub.drain_ultra_handoff(state);
 
         // 3a-pre3b. `/remote` hand-off: `Action::RemoteConnect` set
         //     `state.rest.connect_remote_pending = Some(target)` INSTEAD of relying on the

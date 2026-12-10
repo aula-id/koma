@@ -105,6 +105,10 @@ impl DaemonHub {
                     stream_session: None,
                     usage_reader: false,
                     progress_deltas: false,
+                    session_patch: false,
+                    history_window: None,
+                    epoch_seed: 0,
+                    history_epochs: std::collections::HashMap::new(),
                 });
             }
             HubInbound::Request { client_id, req } => {
@@ -242,11 +246,46 @@ impl DaemonHub {
             ClientRequest::Computer(control) => self.computer(idx, state, control),
             ClientRequest::ScreenBrowser(control) => self.screen_browser(idx, state, control),
             // --- read-only / control (honoured for everyone) ---
-            ClientRequest::Attach { .. } => {
+            ClientRequest::Attach { sync, .. } => {
+                // Opt-ins land BEFORE the first snapshot, so it is already shaped for them.
+                if let Some(sync) = sync {
+                    self.clients[idx].progress_deltas = sync.progress_deltas;
+                    self.clients[idx].session_patch = sync.session_patch;
+                    self.set_history_window(idx, sync.history_window);
+                }
                 self.attach(idx, state);
             }
-            ClientRequest::Resync | ClientRequest::ListSessions => {
+            ClientRequest::Resync => {
+                // A resync may follow a gap, so ranges the client loaded can't be trusted.
+                self.bump_all_epochs(idx, state);
                 self.resync_or_list_sessions(idx, state);
+            }
+            ClientRequest::ListSessions => {
+                // Replaces the baseline just like Resync, so ranges loaded against the
+                // old one can't be trusted either.
+                self.bump_all_epochs(idx, state);
+                self.resync_or_list_sessions(idx, state);
+            }
+            ClientRequest::GetHistory {
+                request_id,
+                session_id,
+                before,
+                after,
+                max_messages,
+                max_bytes,
+            } => {
+                self.get_history(
+                    idx,
+                    state,
+                    super::requests_read::HistoryQuery {
+                        request_id,
+                        session_id,
+                        before,
+                        after,
+                        max_messages,
+                        max_bytes,
+                    },
+                );
             }
             ClientRequest::Status => {
                 self.status(idx, state);
@@ -814,6 +853,16 @@ impl DaemonHub {
                 self.set_effort(idx, state, effort);
             }
 
+            ClientRequest::RetireUltra { parent, room, next_preset, token: _ } => {
+                // Runs in the hub like any request: the room has already exited (`WipeDone`), so
+                // the lock wait is normally instant and the rest is a directory delete.
+                let result = if crate::room::ultra::entry::dev_gate() {
+                    crate::app::runtime::ultra_entry::retire_request(&parent, &room, next_preset.as_deref())
+                } else {
+                    Err("unknown request".to_string())
+                };
+                self.ack_or_error(idx, result.map_err(|e| anyhow::anyhow!(e)));
+            }
             ClientRequest::SetSecurityEnabled { enabled } => {
                 self.set_security_enabled(idx, state, enabled);
             }
@@ -1051,6 +1100,7 @@ impl DaemonHub {
             | ClientRequest::Detach
             | ClientRequest::Resync
             | ClientRequest::ListSessions
+            | ClientRequest::GetHistory { .. }
             | ClientRequest::Status
             | ClientRequest::SetApprovalChannel { .. }
             | ClientRequest::GetRunState { .. }

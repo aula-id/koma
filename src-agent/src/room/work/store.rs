@@ -208,6 +208,15 @@ pub fn assignments_of(conn: &Connection, work_id: &str) -> R<Vec<Assignment>> {
     db(rows.collect())
 }
 
+/// The newest `limit` investigation assignments over every goal, newest first.
+pub fn recent_investigations(conn: &Connection, limit: usize) -> R<Vec<Assignment>> {
+    let mut stmt = db(conn.prepare(&format!(
+        "SELECT {ASSIGNMENT_COLS} FROM assignments WHERE kind = 'investigation' AND status != 'superseded' ORDER BY seq DESC LIMIT ?1"
+    )))?;
+    let rows = db(stmt.query_map(params![limit as i64], assignment_from))?;
+    db(rows.collect())
+}
+
 fn work_with_assignments(
     conn: &Connection,
     row: Option<(String, String, String, String, Option<String>)>,
@@ -289,6 +298,9 @@ pub fn set_work_status(conn: &Connection, id: &str, status: WorkStatus, report: 
     ))?;
     if status != WorkStatus::Active {
         purge_work_nonces(conn, id)?;
+        // The goal no longer holds code work: its checklist lock goes. A room with no
+        // checklist has no table, and the failed update changes nothing.
+        let _ = conn.execute("UPDATE ultra_checklist SET locked_by = NULL WHERE locked_by = ?1", params![id]);
     }
     Ok(())
 }
@@ -315,6 +327,15 @@ pub fn insert_assignment(conn: &Connection, a: &Assignment) -> R<()> {
 
 pub fn set_assignment_status(conn: &Connection, id: &str, status: AssignmentStatus) -> R<()> {
     db(conn.execute("UPDATE assignments SET status = ?2 WHERE id = ?1", params![id, enc(&status)]))?;
+    Ok(())
+}
+
+/// Cancel an assignment and record why in its result.
+pub fn cancel_assignment(conn: &Connection, id: &str, reason: &str) -> R<()> {
+    db(conn.execute(
+        "UPDATE assignments SET status = ?2, result = ?3 WHERE id = ?1",
+        params![id, enc(&AssignmentStatus::Cancelled), reason],
+    ))?;
     Ok(())
 }
 

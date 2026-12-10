@@ -224,8 +224,11 @@ impl DaemonHub {
     }
 
     /// Replace the foreground composer draft. `cursor` is a char index and is
-    /// clamped to the new text. History recall is dropped so the next Up starts
-    /// fresh; the stash is left as-is. Reconcile staged media against the new
+    /// clamped to the new text. A text change drops history recall so the next
+    /// Up starts fresh; a cursor-only flush (the client moving the caret inside a
+    /// recalled prompt) keeps recall, so the next Up reaches the older entry. Any
+    /// text or caret change disarms a pending double-Esc. The
+    /// stash is left as-is. Reconcile staged media against the new
     /// text, just as native backspace/delete do when a marker is removed.
     /// `@` and slash matching are not done here; they read `input` on the next key.
     pub(super) fn replace_input(
@@ -238,15 +241,24 @@ impl DaemonHub {
         let fg = state.rest.fg_mut();
         let text_changed = fg.input != text;
         let chars = text.chars().count();
+        let cursor = cursor.min(chars);
+        let cursor_changed = fg.cursor != cursor;
         fg.input = text;
-        fg.cursor = cursor.min(chars);
-        fg.hist_idx = None;
+        fg.cursor = cursor;
+        if text_changed {
+            fg.hist_idx = None;
+        }
         fg.reconcile_attachments();
         // Same as push_char / backspace: a real edit returns the / and @ highlight
         // to the first match. Cursor-only flushes leave the highlight where it is.
         if text_changed {
             state.rest.palette_sel = 0;
-            // Typing disarms a pending double-Esc, same as any non-Esc key.
+        }
+        // Typing or moving the caret disarms a pending double-Esc, same as any
+        // non-Esc key. Caret moves reach the daemon only as a cursor-only flush,
+        // so without this an Esc, Left, Esc would clear the draft while the
+        // client still counts the second Esc as the first.
+        if text_changed || cursor_changed {
             state.rest.last_esc = None;
         }
         self.send_to(idx, DaemonEvent::Ack);

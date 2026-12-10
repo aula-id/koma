@@ -258,6 +258,8 @@ pub struct Opts {
     /// Daemon kind (`--kind <name>`). `Some("secure")` runs the room daemon
     /// instead of the coding daemon. Absent on every coding launch.
     pub kind: Option<String>,
+    /// The preset of an ultra room daemon (`--kind ultra --preset <p>`).
+    pub preset: Option<String>,
     /// The session UUID this invocation is bound to (`--session <id>`).
     ///
     /// Daemon-per-session: a fresh `koma` MINTS this on the CLIENT side, then spawns its
@@ -415,7 +417,18 @@ pub fn print_help() -> i32 {
          \n\
          unknown commands print this help and exit 1 (e.g. typo: koma docker)"
     );
+    // Hidden until the release flip: only a coding daemon started with KOMA_ULTRA_DEV=1 knows /ultra.
+    print!("{}", ultra_help(crate::room::ultra::entry::dev_gate()));
     0
+}
+
+/// The `koma ultra` block of `--help`: empty unless the dev gate is on.
+pub fn ultra_help(gate: bool) -> &'static str {
+    if gate {
+        "\nkoma ultra (dev):\n  koma ultra <trajectory|attach|retire|list>  views and wipe of a /ultra room (koma ultra for details)\n"
+    } else {
+        ""
+    }
 }
 
 /// Unknown positional verb: notice on stderr, full help on stdout, exit `1`.
@@ -487,6 +500,9 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Opts {
         if pair[0] == "--kind" {
             opts.kind = Some(pair[1].clone());
         }
+        if pair[0] == "--preset" {
+            opts.preset = Some(pair[1].clone());
+        }
     }
 
     // Positional verb/subcommand scan: skip argv[0] and look at the FIRST positional
@@ -509,6 +525,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Opts {
     const VALUE_FLAGS: &[&str] = &[
         "--session",
         "--kind",
+        "--preset",
         "--cwd",
         "--key",
         "--port",
@@ -594,6 +611,9 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Opts {
         #[cfg(feature = "linker")]
         Some("remote-linker") => opts.remote_linker = true,
         Some("sessions") => opts.sessions = true,
+        // Hidden plumbing for "ClaudeAI (Plan)": the stdio MCP shim. `main` runs it
+        // before `parse`; listed here only so it never counts as an unknown verb.
+        Some("plan-mcp") | Some("plan-overage") => {}
         Some("remote") => {
             // `remote <user@host>` connects directly; bare `remote` opens the saved-host picker.
             if let Some(target) = positional.next() {
@@ -652,6 +672,11 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Opts {
                 .cloned()
                 .collect();
             opts.room = Some(crate::room::cli::RoomCli::parse(&room_args));
+        }
+        // `koma ultra …` exists only under the dev gate; without it the verb is unknown.
+        Some("ultra") if crate::room::ultra::entry::dev_gate() => {
+            let ultra_args: Vec<String> = all.iter().skip(1).skip_while(|a| a.as_str() != "ultra").skip(1).cloned().collect();
+            opts.room = Some(crate::room::cli::RoomCli::parse_ultra(&ultra_args));
         }
         Some("run") => {
             opts.run = Some(run_args::parse(&all[1..]));

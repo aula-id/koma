@@ -14,30 +14,34 @@ for (const [width, height] of [[50, 24], [80, 18], [100, 40], [160, 45]]) {
     for (const scope of ["session", "hub"] as const) {
       const picked: number[] = []
       const theme = themeFor("dark")
-      const view = await testRender(<box flexGrow={1} paddingLeft={2} paddingRight={2}><QuitScreen state={{ working: 2, total: 3, selected: 2 }} theme={theme} exiting={null} scope={scope} onPick={(index) => picked.push(index)} /></box>, { width, height })
+      const view = await testRender(<box flexGrow={1} paddingLeft={2} paddingRight={2}><QuitScreen state={{ working: 2, total: 3, selected: scope === "hub" ? 1 : 2 }} theme={theme} exiting={null} scope={scope} onPick={(index) => picked.push(index)} /></box>, { width, height })
       try {
         await act(async () => { await view.waitForVisualIdle() })
         const frame = view.captureCharFrame()
         expect(frame).not.toContain("Koma / Quit")
         expect(frame).toContain("╭─ Confirm exit")
-        expect(frame).toContain("Do you want to quit?")
+        expect(frame).toContain(scope === "hub" ? "Sessions keep running." : "Do you want to quit?")
         expect(frame).not.toContain("[ quit ]")
         expect(frame).not.toContain("a quit was requested")
-        expect(frame).toContain("Tab switch")
+        if (width >= 80) expect(frame).toContain("Move (←/→)")
+        expect(frame).not.toContain("Tab switch")
         const readable = frame.replace(/[│\s]+/g, " ")
-        expect(readable).toContain(scope === "hub" ? "They will keep running." : "in-flight work will be lost.")
-        expect(frame).toContain(scope === "hub" ? "Back to sessions" : "Back to chat")
+        expect(readable).toContain(scope === "hub" ? "working" : "in-flight work will be lost.")
+        expect(frame).toContain(scope === "hub" ? "Close this terminal" : "Back to chat")
         const lines = frame.split("\n")
         const bottom = lines.findIndex((line) => line.includes("╰"))
-        expect(bottom).toBe(9)
+        if (scope === "hub") expect(bottom).toBe(3)
+        else expect(bottom).toBeLessThanOrEqual(5)
         const spans = view.captureSpans().lines.flatMap((line) => line.spans)
         expect(spans.some((s) => s.text.includes("Cancel") && rgbToHex(s.fg).toLowerCase() === theme.accent)).toBe(true)
         expect(spans.some((s) => s.text.includes("(esc)") && rgbToHex(s.fg).toLowerCase() === theme.dim)).toBe(true)
-        for (const label of ["Quit (k)", "Detach (d)", "Cancel (esc)"]) {
+        const title = view.captureSpans().lines[lines.findIndex((line) => line.includes("Confirm exit"))]!.spans
+        expect(title.filter((s) => /Confirm exit|╭/.test(s.text)).every((s) => rgbToHex(s.fg).toLowerCase() === theme.accent)).toBe(true)
+        for (const label of scope === "hub" ? ["Close (c)", "Cancel (esc)"] : ["Quit (k)", "Detach (d)", "Cancel (esc)"]) {
           const y = lines.findIndex((line) => line.includes(label))
           await act(async () => { await view.mockMouse.click(lines[y]!.indexOf(label) + 1, y) })
         }
-        expect(picked).toEqual([0, 1, 2])
+        expect(picked).toEqual(scope === "hub" ? [0, 1] : [0, 1, 2])
       } finally { await act(async () => { await view.dispose() }) }
     }
   })
@@ -104,12 +108,14 @@ for(const [width,height] of [[50,24],[80,18],[100,40],[160,45]])test(`quit overl
   const frame=view.captureCharFrame(),rows=frame.split("\n")
   expect(frame).toContain("Confirm exit");expect(frame).toContain("draft 🐈");expect(frame).toContain("[$]")
   expect(rows.findIndex(l=>l.includes("Confirm exit"))).toBeLessThan(rows.findIndex(l=>l.includes("[$]")))
+  const theme=themeFor("dark"),edge=()=>{const all=view.captureCharFrame().split("\n"),at=all.findIndex(l=>l.includes("[$]"));let y=at;while(y>0&&!all[y]!.includes("╭"))y--;const span=view.captureSpans().lines[y]!.spans.find(s=>s.text.includes("╭"));return span?rgbToHex(span.fg).toLowerCase():""}
+  expect(edge()).toBe(theme.dim)
   expect(composer(view.renderer.root)).toBe(area)
   await act(async()=>{await view.mockInput.pasteBracketedText("blocked paste");await view.mockInput.typeText("typing")});await settle()
   expect(area.plainText).toBe("draft 🐈")
   const lines=view.captureCharFrame().split("\n"),y=lines.findIndex(l=>l.includes("Cancel (esc)"))
   await act(async()=>{await view.mockMouse.click(lines[y]!.indexOf("Cancel (esc)")+1,y)});await settle()
-  expect(view.captureCharFrame()).not.toContain("Confirm exit")
+  expect(view.captureCharFrame()).not.toContain("Confirm exit");expect(edge()).toBe(theme.accent)
   expect(composer(view.renderer.root)).toBe(area);expect(area.getSelection()).toEqual({start:0,end:5})
   await act(async()=>{await view.mockInput.typeText("X")});await settle()
   expect(area.plainText).toBe("X 🐈")

@@ -17,44 +17,102 @@ pub struct Entry {
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
     pub cost: f64,
+    /// Calls that used tokens but reported no price (an unpriced, OAuth or local
+    /// model). Their cost is 0, which is not the same as free.
+    pub unpriced_calls: u64,
 }
 
-/// A goal's spend, by lane.
+impl Entry {
+    pub fn tokens(&self) -> u64 {
+        self.prompt_tokens + self.completion_tokens
+    }
+
+    /// Some of this spend has no price, so the dollar figure undercounts.
+    pub fn unknown(&self) -> bool {
+        self.unpriced_calls > 0
+    }
+
+    fn add(&mut self, usage: Usage) {
+        self.calls += 1;
+        self.prompt_tokens += usage.prompt_tokens;
+        self.completion_tokens += usage.completion_tokens;
+        self.cost += usage.cost;
+        if usage.cost <= 0.0 && usage.prompt_tokens + usage.completion_tokens > 0 {
+            self.unpriced_calls += 1;
+        }
+    }
+
+    fn merge(&mut self, e: &Entry) {
+        self.calls += e.calls;
+        self.prompt_tokens += e.prompt_tokens;
+        self.completion_tokens += e.completion_tokens;
+        self.cost += e.cost;
+        self.unpriced_calls += e.unpriced_calls;
+    }
+
+    fn to_json(self) -> Value {
+        json!({
+            "calls": self.calls, "prompt_tokens": self.prompt_tokens, "completion_tokens": self.completion_tokens,
+            "cost": (self.cost * 1_000_000.0).round() / 1_000_000.0,
+            "unpriced_calls": self.unpriced_calls,
+            "spend_unknown": self.unknown(),
+        })
+    }
+
+    fn from_json(e: &Value) -> Entry {
+        Entry {
+            calls: e.get("calls").and_then(Value::as_u64).unwrap_or(0),
+            prompt_tokens: e.get("prompt_tokens").and_then(Value::as_u64).unwrap_or(0),
+            completion_tokens: e.get("completion_tokens").and_then(Value::as_u64).unwrap_or(0),
+            cost: e.get("cost").and_then(Value::as_f64).unwrap_or(0.0),
+            unpriced_calls: e.get("unpriced_calls").and_then(Value::as_u64).unwrap_or(0),
+        }
+    }
+}
+
+/// A goal's spend, by lane and by phase (the kind of work the lane was doing).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Book {
     pub by_avatar: BTreeMap<String, Entry>,
+    pub by_phase: BTreeMap<String, Entry>,
+    /// What each swarm task cost: its coder's, reviewers' and testers' runs (ultracode only).
+    pub by_task: BTreeMap<String, Entry>,
 }
 
 impl Book {
     pub fn add(&mut self, avatar: &str, usage: Usage) {
-        let entry = self.by_avatar.entry(avatar.to_string()).or_default();
-        entry.calls += 1;
-        entry.prompt_tokens += usage.prompt_tokens;
-        entry.completion_tokens += usage.completion_tokens;
-        entry.cost += usage.cost;
+        self.by_avatar.entry(avatar.to_string()).or_default().add(usage);
+    }
+
+    /// Like [`add`](Self::add), also filed under `phase`.
+    pub fn add_in(&mut self, avatar: &str, phase: &str, usage: Usage) {
+        self.add(avatar, usage);
+        self.by_phase.entry(phase.to_string()).or_default().add(usage);
+    }
+
+    /// Also file `usage` under a swarm task.
+    pub fn add_task(&mut self, task: &str, usage: Usage) {
+        self.by_task.entry(task.to_string()).or_default().add(usage);
     }
 
     pub fn total(&self) -> Entry {
         self.by_avatar.values().fold(Entry::default(), |mut all, e| {
-            all.calls += e.calls;
-            all.prompt_tokens += e.prompt_tokens;
-            all.completion_tokens += e.completion_tokens;
-            all.cost += e.cost;
+            all.merge(e);
             all
         })
     }
 
     fn to_json(&self, goal: &str) -> Value {
         let total = self.total();
-        json!({
-            "kind": "spend", "goal": goal,
-            "calls": total.calls, "prompt_tokens": total.prompt_tokens, "completion_tokens": total.completion_tokens,
-            "cost": (total.cost * 1_000_000.0).round() / 1_000_000.0,
-            "by_avatar": self.by_avatar.iter().map(|(who, e)| (who.clone(), json!({
-                "calls": e.calls, "prompt_tokens": e.prompt_tokens, "completion_tokens": e.completion_tokens,
-                "cost": (e.cost * 1_000_000.0).round() / 1_000_000.0,
-            }))).collect::<serde_json::Map<_, _>>(),
-        })
+        let mut body = total.to_json();
+        body["kind"] = json!("spend");
+        body["goal"] = json!(goal);
+        body["by_avatar"] = Value::Object(self.by_avatar.iter().map(|(who, e)| (who.clone(), e.to_json())).collect());
+        body["by_phase"] = Value::Object(self.by_phase.iter().map(|(who, e)| (who.clone(), e.to_json())).collect());
+        if !self.by_task.is_empty() {
+            body["by_task"] = Value::Object(self.by_task.iter().map(|(task, e)| (task.clone(), e.to_json())).collect());
+        }
+        body
     }
 }
 
@@ -68,17 +126,11 @@ pub fn load(shelf: &Shelf, goal: &str) -> Book {
     let Some(body) = shelf.peek(&spend_key(goal)).ok().flatten().and_then(|row| serde_json::from_str::<Value>(row.content.as_deref()?).ok()) else {
         return book;
     };
-    if let Some(map) = body.get("by_avatar").and_then(Value::as_object) {
-        for (who, e) in map {
-            book.by_avatar.insert(
-                who.clone(),
-                Entry {
-                    calls: e.get("calls").and_then(Value::as_u64).unwrap_or(0),
-                    prompt_tokens: e.get("prompt_tokens").and_then(Value::as_u64).unwrap_or(0),
-                    completion_tokens: e.get("completion_tokens").and_then(Value::as_u64).unwrap_or(0),
-                    cost: e.get("cost").and_then(Value::as_f64).unwrap_or(0.0),
-                },
-            );
+    for (field, into) in [("by_avatar", &mut book.by_avatar), ("by_phase", &mut book.by_phase), ("by_task", &mut book.by_task)] {
+        if let Some(map) = body.get(field).and_then(Value::as_object) {
+            for (who, e) in map {
+                into.insert(who.clone(), Entry::from_json(e));
+            }
         }
     }
     book
@@ -144,6 +196,25 @@ mod tests {
         more.add("red", Usage { prompt_tokens: 1, completion_tokens: 1, cost: 0.0 });
         save(&shelf, "g1", &more);
         assert_eq!(load(&shelf, "g1").by_avatar["red"].calls, 3);
+    }
+
+    #[test]
+    fn spend_is_kept_per_phase_and_unpriced_calls_are_flagged() {
+        let shelf = Shelf::open_in_memory().unwrap();
+        let mut book = Book::default();
+        book.add_in("red", "probe", Usage { prompt_tokens: 100, completion_tokens: 20, cost: 0.01 });
+        book.add_in("local", "probe", Usage { prompt_tokens: 41_000, completion_tokens: 0, cost: 0.0 });
+        book.add_in("reviewer", "verification", Usage { prompt_tokens: 10, completion_tokens: 1, cost: 0.002 });
+        assert!(!book.by_avatar["red"].unknown());
+        assert!(book.by_avatar["local"].unknown() && book.by_avatar["local"].tokens() == 41_000);
+        assert_eq!(book.by_phase["probe"].calls, 2);
+        assert!(book.by_phase["probe"].unknown() && !book.by_phase["verification"].unknown());
+        assert!(book.total().unknown());
+        save(&shelf, "g", &book);
+        let body: Value = serde_json::from_str(shelf.peek(&spend_key("g")).unwrap().unwrap().content.as_deref().unwrap()).unwrap();
+        assert_eq!(body["by_avatar"]["local"]["spend_unknown"], true);
+        assert_eq!(body["by_phase"]["verification"]["calls"], 1);
+        assert_eq!(load(&shelf, "g"), book);
     }
 
     #[test]

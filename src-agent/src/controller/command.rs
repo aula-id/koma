@@ -64,12 +64,13 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("/rename", "Rename the current session"),
     (
         "/select",
-        "Dump full history to terminal for native copy (viewport is already selectable)",
+        "Print the full history to the terminal for native copy",
     ),
     (
         "/notification",
         "Search saved session and App notifications",
     ),
+    ("/tips", "Show or hide the tips line (saved for every chat)"),
     ("/help", "List the available commands"),
     ("/update", "Install the latest koma and reopen this session"),
     ("/quit", "Quit koma"),
@@ -80,22 +81,23 @@ pub const COMMANDS: &[(&str, &str)] = &[
 /// of the Help mode (the command half comes from [`COMMANDS`]). Lifted out of
 /// the old hardcoded help overlay so the help screen is fully data-driven.
 pub const KEYBINDINGS: &[(&str, &str)] = &[
-    ("Enter", "send message / run command"),
-    ("Tab", "complete the selected command"),
-    ("Ctrl+R", "resend the last message"),
-    ("Ctrl+E", "toggle internet mode (simple / full)"),
-    ("Ctrl+J", "insert a newline"),
-    ("Ctrl+V", "paste an image from the clipboard"),
-    ("Ctrl+P", "open staged attachments (pastes + images)"),
-    ("Alt+E", "edit nearest composer attachment chip"),
+    ("Enter", "Send message / run command"),
+    ("Tab", "Complete the selected command"),
+    ("Ctrl+R", "Resend the last message"),
+    ("Ctrl+E", "Toggle internet mode (simple / full)"),
+    ("Ctrl+J", "Insert a newline"),
+    ("Ctrl+V", "Paste an image from the clipboard"),
+    ("Ctrl+P", "Open staged attachments (pastes + images)"),
+    ("Alt+E", "Edit nearest composer attachment chip"),
     (
         "Ctrl+B",
-        "background blocking sub-agent(s) / FG bash job(s)",
+        "Background blocking sub-agent(s) / FG bash job(s)",
     ),
-    ("Ctrl+X", "kill the selected bash job / sub-agent"),
-    ("Esc", "interrupt while busy (kills still-blocking FG bash)"),
-    ("Esc Esc", "edit a previous message (rewind)"),
-    ("Up/Down/wheel", "scroll the transcript"),
+    ("Ctrl+X", "Kill the selected bash job / sub-agent"),
+    ("Esc", "Interrupt while busy (kills still-blocking FG bash)"),
+    ("Esc Esc", "Edit a previous message (rewind)"),
+    ("Up/Down", "Recall previous messages in the composer"),
+    ("PgUp/PgDn, wheel", "Scroll the transcript"),
 ];
 
 /// True while the user is still typing a command NAME: input starts with `/`
@@ -107,16 +109,25 @@ pub fn palette_active(input: &str) -> bool {
 /// Commands whose name starts with the typed prefix (case-insensitive).
 /// Empty when the palette isn't active.
 pub fn palette_matches(input: &str) -> Vec<(&'static str, &'static str)> {
+    palette_matches_with(input, crate::room::ultra::entry::dev_gate())
+}
+
+/// [`palette_matches`] with the `/ultra` dev gate given. `/ultra` is listed only under the gate.
+pub fn palette_matches_with(input: &str, gate: bool) -> Vec<(&'static str, &'static str)> {
     if !palette_active(input) {
         return Vec::new();
     }
     let prefix = input.to_lowercase();
     COMMANDS
         .iter()
+        .chain(gate.then_some(&ULTRA_ENTRY))
         .filter(|(name, _)| name.starts_with(&prefix))
         .copied()
         .collect()
 }
+
+/// The palette row for `/ultra`, shown only under the dev gate.
+const ULTRA_ENTRY: (&str, &str) = ("/ultra", "Open an ultra room: pick a team for this chat");
 
 /// Disposition of the CURRENT foreground session when `/new` spawns the next one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -179,6 +190,8 @@ pub enum Command {
     Store,
     /// Open the `/security` daemon control panel.
     Security,
+    /// `/ultra` (dev gate only): open the preset picker or the remembered room.
+    Ultra,
     /// Open the `/remote` host manager. Arguments are retained only so dispatch
     /// can reject the deprecated slash ad-hoc connection form with clear usage.
     Remote(String),
@@ -188,6 +201,9 @@ pub enum Command {
     Bash,
     /// Open the `/todo` task-panel (read-only view of session todos). Takes no args.
     Todo,
+    /// `/tips`: the OpenTUI terminal flips the tips line itself when it sees the line typed. A daemon that
+    /// still gets it (run from `/help`) only says where to type it.
+    Tips,
     /// Change the session's working directory to the held path (Phase 8). The
     /// USER path is UNRESTRICTED — no workspace allow-list check (the user is
     /// trusted); resolution is shell-like (`[N]` / absolute / relative-to-cwd).
@@ -233,6 +249,11 @@ pub enum Command {
 /// optional literal word `"session"` is stripped from the remainder before
 /// the name is extracted.
 pub fn parse(line: &str) -> Command {
+    parse_with(line, crate::room::ultra::entry::dev_gate())
+}
+
+/// [`parse`] with the `/ultra` dev gate given, so both states can be tested.
+pub fn parse_with(line: &str, gate: bool) -> Command {
     let trimmed = line.trim();
     let without = trimmed.strip_prefix('/').unwrap_or(trimmed);
 
@@ -286,12 +307,16 @@ pub fn parse(line: &str) -> Command {
         "extension" | "extensions" => Command::Extensions(rest.to_string()),
         "store" => Command::Store,
         "security" => Command::Security,
+        // Hidden until the release flip: without the dev gate `/ultra` is an ordinary unknown
+        // command (no hint).
+        "ultra" if gate => Command::Ultra,
         "remote" => Command::Remote(rest.to_string()),
         "task" => Command::Task(rest.to_string()),
         "model" => Command::Model(rest.to_string()),
         "skill" => Command::Skill(rest.to_string()),
         "bash" => Command::Bash,
         "todo" => Command::Todo,
+        "tips" => Command::Tips,
         "cd" => Command::Cd(rest.to_string()),
         "adddir" => Command::AddDir(rest.to_string()),
         "internet" => Command::Internet(InternetMode::from_token(rest)),

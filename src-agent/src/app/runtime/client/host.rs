@@ -1772,10 +1772,19 @@ fn host_swapper<P: Fn(String) + Clone + Send + 'static>(
                 if let Some(h) = oauth_task.take() {
                     h.abort();
                 }
-                match crate::model::app_config::OAuthProvider::from_wire_id(&provider) {
+                // `Some(None)` = the "ClaudeAI (Plan)" detect row (not an OAuthProvider).
+                let flow = if provider == crate::service::claude_sub::WIRE_ID {
+                    Some(None)
+                } else {
+                    crate::model::app_config::OAuthProvider::from_wire_id(&provider).map(Some)
+                };
+                match flow {
                     Some(p) => {
                         let (tx, mut orx) = tokio::sync::mpsc::unbounded_channel();
-                        let flow_join = handle.spawn(crate::service::oauth::flow::run_flow(p, tx));
+                        let flow_join = match p {
+                            Some(p) => handle.spawn(crate::service::oauth::flow::run_flow(p, tx)),
+                            None => handle.spawn(crate::service::claude_sub::run_detect_flow(tx)),
+                        };
                         oauth_task = Some(flow_join.abort_handle());
 
                         let push2 = P::clone(push);
@@ -1838,6 +1847,39 @@ fn host_swapper<P: Fn(String) + Clone + Send + 'static>(
                                             None,
                                             None,
                                             None,
+                                            conns,
+                                            providers,
+                                        );
+                                        break;
+                                    }
+                                    crate::service::oauth::OAuthEvent::PlanReady { .. } => {
+                                        // Keyless Plan provider conn; re-load fresh (no
+                                        // in-memory config pre-session), ensure, save.
+                                        let mut cfg = crate::model::app_config::AppConfig::load();
+                                        let existed = cfg.providers.iter().any(|p| {
+                                            p.api_type == crate::model::app_config::ApiType::ClaudeSub
+                                        });
+                                        crate::service::claude_sub::ensure_provider(&mut cfg);
+                                        if let Err(e) = cfg.save() {
+                                            crate::model::store::append_global_error_log(
+                                                "gui",
+                                                &format!(
+                                                    "pre-session ClaudeAI (Plan) setup: config write failed: {e}"
+                                                ),
+                                            );
+                                        }
+                                        let (conns, providers) = build_host_oauth_state();
+                                        // First use: the experimental note rides the
+                                        // `success` push (`error` = informational note).
+                                        push_oauth_state(
+                                            &push2,
+                                            "success".to_string(),
+                                            None,
+                                            None,
+                                            None,
+                                            (!existed).then(|| {
+                                                crate::service::claude_sub::FIRST_USE_NOTE.to_string()
+                                            }),
                                             conns,
                                             providers,
                                         );

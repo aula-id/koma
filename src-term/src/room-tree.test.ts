@@ -14,6 +14,14 @@ test("the shelf reads as folders, folders first, with counts", () => {
   expect(rows.find((r) => r.id === "item:claims/web/ssrf")!.detail).toBe("SSRF in fetch")
 })
 
+test("an ultracode room's progress/ folder lists one entry per task, by id and title", () => {
+  const tasks = [{ ...row("progress/t1", "login form", "review"), kind: "progress" }, { ...row("progress/t2", "token refresh", "queued"), kind: "progress" }]
+  const rows = shelfRows([...shelf, ...tasks], new Set())
+  expect(rows.map((r) => r.label).filter((l) => /^(progress\/|t\d)$/.test(l))).toEqual(["progress/", "t1", "t2"])
+  expect(rows.find((r) => r.id === "dir:progress/")!.mark).toBe("2")
+  expect(rows.find((r) => r.id === "item:progress/t1")!.detail).toBe("login form")
+})
+
 test("a collapsed folder hides what is inside it, and the others stay open", () => {
   const rows = shelfRows(shelf, new Set(["dir:claims/"]))
   expect(rows.map((r) => r.label)).toEqual(["assets/", "app", "claims/", "notes/", "plan"])

@@ -238,6 +238,7 @@ pub(crate) fn shadow_api_type(t: &str) -> ApiType {
         "codex" => ApiType::Codex,
         "koma_free" => ApiType::KomaFree,
         "command_code" => ApiType::CommandCode,
+        "claude_sub" => ApiType::ClaudeSub,
         _ => ApiType::OpenAiCompatible,
     }
 }
@@ -276,6 +277,8 @@ fn shadow_oauth_draft(o: OAuthDraftSnapshot) -> OAuthDraft {
 pub(super) fn shadow_oauth_flow(s: crate::ipc::proto::OAuthFlowSnapshot) -> OAuthFlowState {
     let provider = shadow_oauth_provider(&s.provider);
     match s.kind.as_str() {
+        // "ClaudeAI (Plan)" detect projects as a `starting` phase tagged `claudesub`.
+        "starting" if s.provider == "claudesub" => OAuthFlowState::Detecting,
         "starting" => OAuthFlowState::Starting { provider },
         "pick" => OAuthFlowState::Pick(s.cursor),
         "codex_wait" => OAuthFlowState::CodexWait {

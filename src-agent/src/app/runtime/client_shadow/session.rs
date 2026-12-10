@@ -169,10 +169,12 @@ pub(crate) fn shadow_session_runtime(s: &SessionSnapshot) -> SessionRuntime {
     // Carries ALL projected SDLC fields — including goal/open/sealed that were
     // previously reconstructed from blocking DB reads in project.rs.
     rt.sdlc_phase = s.sdlc_phase.clone();
+    rt.ultra = s.ultra.clone();
     rt.sdlc_branch = s.sdlc_branch.clone();
     rt.sdlc_goal = s.sdlc_goal.clone();
     rt.sdlc_open = s.sdlc_open;
     rt.sdlc_sealed = s.sdlc_sealed;
+    rt.plan_limits = s.plan_limits.clone();
     rt
 }
 
@@ -350,4 +352,27 @@ pub(crate) fn shadow_session(s: &SessionSnapshot) -> Session {
         settings,
         Conversation::from_messages(messages),
     )
+}
+
+#[cfg(test)]
+mod ultra_chip_tests {
+    use super::shadow_session_runtime;
+    use crate::app::mode::Mode;
+    use crate::app::state::AppState;
+
+    #[test]
+    fn shadow_mirrors_the_ultra_mark_for_the_gui_chip() {
+        let state = AppState::new(Mode::Chat);
+        let mut snap = crate::ipc::snapshot::build_snapshot(&state);
+        assert!(shadow_session_runtime(&snap.sessions[0]).ultra.is_none(), "no mark on the wire, no chip");
+        snap.sessions[0].ultra = Some(crate::room::ultra::entry::UltraMark {
+            preset: "casual".into(),
+            room: "r1".into(),
+            since: String::new(),
+            wiping: None,
+            next: None,
+        });
+        let rt = shadow_session_runtime(&snap.sessions[0]);
+        assert_eq!(rt.ultra.as_ref().map(|m| m.preset.as_str()), Some("casual"));
+    }
 }

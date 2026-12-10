@@ -90,3 +90,20 @@ test("shift+enter does not run a slash command while the palette is open", async
     await act(async () => { await view.dispose() })
   }
 })
+
+test("a backslash before the caret makes Enter a new line instead of a submit", async () => {
+  const { view, submitted, area } = await composer()
+  try {
+    await act(async () => { await view.mockInput.typeText("ab\\") })
+    await act(async () => { view.mockInput.pressEnter(); await new Promise((resolve) => setTimeout(resolve, 40)) })
+    expect(area().plainText).toBe("ab\n")
+    expect(submitted()).toBe(false)
+    await act(async () => { await view.mockInput.typeText("c\\d") })
+    expect(area().plainText).toBe("ab\nc\\d")
+    // A backslash elsewhere in the draft does not stop Enter.
+    await act(async () => { view.mockInput.pressEnter(); await new Promise((resolve) => setTimeout(resolve, 40)) })
+    expect(submitted()).toBe(true)
+  } finally {
+    await act(async () => { await view.dispose() })
+  }
+})

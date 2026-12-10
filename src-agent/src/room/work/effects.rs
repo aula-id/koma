@@ -27,4 +27,22 @@ pub enum Effect {
     /// A message every chat view should show. `nonce` makes posting idempotent,
     /// and `work_id` ties it to its work so it goes when that work ends.
     Visible { author: String, text: String, nonce: String, work_id: String, audience: Audience },
+    /// Run a daemon git op off the transaction. Its journal row is already `intent`; the result
+    /// comes back as `GitDone`. Dropped (and the row marked failed) while a hard checklist slot is empty.
+    Git(crate::room::git::GitOp),
+    /// Tell the Chief something needs it, as a clerk-style flag in its next input.
+    Flag { avatar: String, severity: String, note: String },
+    /// Stop the lane that runs this assignment at its turn boundary: the run was closed in the store.
+    StopLane { assignment: String, avatar: String },
+    /// A line for the Chief's next turn that starts no turn by itself. `nonce` makes it land once,
+    /// even across a restart.
+    ChiefNote { work_id: String, nonce: String, text: String },
+}
+
+impl Effect {
+    /// A short, plain progress line in the room chat ("alice started map-dsm5"). The terminal draws it
+    /// dim, for author `room`. `nonce` makes it post once, even across a restart.
+    pub fn note(work_id: &str, nonce: String, text: String) -> Effect {
+        Effect::Visible { author: "room".to_string(), text, nonce, work_id: work_id.to_string(), audience: Audience::User }
+    }
 }

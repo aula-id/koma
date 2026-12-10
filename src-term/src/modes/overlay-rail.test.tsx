@@ -13,7 +13,7 @@ test("bash and task lists show a scrollbar when they overflow", async () => {
   const view = await testRender(
     <box flexDirection="column" height={28}>
       <ModeSurface mode={{ Bash: { jobs, selected: 0 } }} theme={theme} columns={80} onMove={() => {}} send={() => {}} />
-      <SubagentPanel agents={agents} pending={[]} selected={0} theme={theme} wide onMove={() => {}} />
+      <SubagentPanel agents={agents} pending={[]} selected={0} theme={theme} onMove={() => {}} />
     </box>,
     { width: 80, height: 28 },
   )

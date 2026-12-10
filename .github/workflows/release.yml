@@ -2,7 +2,8 @@ name: release
 
 # Build koma on a version-tag push and attach the packages to the GitHub release.
 # Linux/macOS binary asset names MUST match install.sh:
-#   koma-linux-x64, koma-linux-arm64, koma-darwin-arm64, koma-darwin-x64
+#   koma-linux-x64, koma-linux-arm64, koma-darwin-arm64
+# (macOS Intel is not supported: no koma-darwin-x64.)
 # plus the headless Linux builds that `koma remote` installs on servers:
 #   koma-linux-x64-headless, koma-linux-arm64-headless
 # Headless builds leave out the gui feature, so they need no GTK or WebKit.
@@ -58,15 +59,10 @@ jobs:
             asset: koma-linux-arm64
             cross: true
             buildflags: "--no-default-features"
-          # ----- macOS (Apple Silicon runner; x86_64 cross-compiles natively) -----
+          # ----- macOS (Apple Silicon only) -----
           - os: macos-latest
             target: aarch64-apple-darwin
             asset: koma-darwin-arm64
-            cross: false
-            buildflags: ""
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            asset: koma-darwin-x64
             cross: false
             buildflags: ""
 
@@ -134,13 +130,6 @@ jobs:
         run: python scripts/prepare-terminal.py --target ${{ matrix.target }}
 
       - name: Build release binary
-        if: matrix.target != 'x86_64-apple-darwin'
-        run: cargo build --locked --release -p agent --target ${{ matrix.target }} ${{ matrix.buildflags }}
-
-      - name: Build Intel macOS release binary
-        if: matrix.target == 'x86_64-apple-darwin'
-        env:
-          RUST_MIN_STACK: "33554432"
         run: cargo build --locked --release -p agent --target ${{ matrix.target }} ${{ matrix.buildflags }}
 
       # The bin is named "koma" (see src-agent/Cargo.toml [[bin]]); rename to the
@@ -288,8 +277,6 @@ jobs:
             asset: koma-linux-arm64
           - os: macos-latest
             asset: koma-darwin-arm64
-          - os: macos-26-intel
-            asset: koma-darwin-x64
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -348,10 +335,6 @@ jobs:
           path: release-assets
       - uses: actions/download-artifact@v4
         with:
-          name: koma-darwin-x64
-          path: release-assets
-      - uses: actions/download-artifact@v4
-        with:
           name: koma-windows
           path: release-assets
       - name: Require the release files
@@ -363,7 +346,7 @@ jobs:
             mv "$found" release-assets/koma-x64.msi
           fi
           cp release-assets/koma-linux-arm64 release-assets/koma-linux-arm64-headless
-          for file in koma-linux-x64 koma-linux-x64-headless koma-linux-arm64 koma-linux-arm64-headless koma-darwin-arm64 koma-darwin-x64 koma-x64.msi; do
+          for file in koma-linux-x64 koma-linux-x64-headless koma-linux-arm64 koma-linux-arm64-headless koma-darwin-arm64 koma-x64.msi; do
             test -s "release-assets/$file" || { echo "::error::missing $file"; find release-assets -type f; exit 1; }
           done
       # install.sh and install.ps1 check their download against this file.
@@ -371,7 +354,7 @@ jobs:
         run: |
           set -euo pipefail
           cd release-assets
-          sha256sum koma-linux-x64 koma-linux-x64-headless koma-linux-arm64 koma-linux-arm64-headless koma-darwin-arm64 koma-darwin-x64 koma-x64.msi > SHA256SUMS
+          sha256sum koma-linux-x64 koma-linux-x64-headless koma-linux-arm64 koma-linux-arm64-headless koma-darwin-arm64 koma-x64.msi > SHA256SUMS
           cat SHA256SUMS
           sha256sum --check --strict SHA256SUMS
       - name: Hammer the release identity
@@ -389,7 +372,6 @@ jobs:
             release-assets/koma-linux-arm64
             release-assets/koma-linux-arm64-headless
             release-assets/koma-darwin-arm64
-            release-assets/koma-darwin-x64
             release-assets/koma-x64.msi
             release-assets/SHA256SUMS
             release.json

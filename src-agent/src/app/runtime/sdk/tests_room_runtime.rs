@@ -279,6 +279,28 @@ async fn serve(
                             write_value(&mut write, reply).await?;
                         }
                     }
+                    "get_budget" => {
+                        write_value(&mut write, &json!({"budget": {"preset": "casual", "preset_display": "Casual", "all": {}, "lanes": [], "lanes_total": 0,
+                            "concurrency": {}, "goal_extra": 0.0, "revision": "rev-1"}})).await?;
+                    }
+                    "propose_budget" => {
+                        let first = &value["propose_budget"]["edits"][0];
+                        let frame = if first["value"] == json!(99.0) {
+                            json!({"notice": {"text": "Nothing to save: no cell changed."}})
+                        } else {
+                            json!({"proposal": {"id": "p-1", "what": "budget", "title": "Save budget for every project?", "body": "hard $40",
+                                "draft": {"edits": value["propose_budget"]["edits"]}, "warnings": [], "base_revision": "rev-1"}})
+                        };
+                        write_value(&mut write, &frame).await?;
+                    }
+                    "goal_budget" => {
+                        write_value(&mut write, &json!({"notice": {"text": "This goal has no spend limit."}})).await?;
+                    }
+                    "decide" => {
+                        let d = &value["decide"];
+                        let outcome = if d["yes"] == json!(true) { "saved" } else { "discarded" };
+                        write_value(&mut write, &json!({"proposal_closed": {"id": d["id"], "outcome": outcome}})).await?;
+                    }
                     "sdk_reload" => {
                         let id = value["sdk_reload"]["id"].clone();
                         write_value(&mut write, &json!({"sdk_ack": {"id": id, "ok": true, "version": 3, "warnings": ["w1"]}})).await?;
@@ -351,6 +373,7 @@ fn rig(socks: HashMap<String, PathBuf>, rows: Vec<RegRowFullCreated>) -> Rig {
         sessions: Arc::new(move || Ok(rows.clone())),
         session_dir: Arc::new(move |hash, id| Ok(session_root.join(hash).join(id))),
         ensure_running: Arc::new(|_, _, _, _| Ok(false)),
+        ensure_ultra: Arc::new(|_, _, _, _, _| Ok(false)),
         start_log: Arc::new(|_| anyhow::bail!("no start log")),
         stop: Arc::new(|_| true),
         template_dir: Arc::new(|| None),
@@ -1568,4 +1591,53 @@ fn room_routes_and_hello_lists() {
     assert_eq!(hello["limits"]["list"]["rooms"], 500);
     assert_eq!(hello["limits"]["time"]["room_start_ms"], 30000);
     assert_eq!(hello["capabilities"].as_array().unwrap().len(), 10);
+}
+
+
+// ── unreleased: room.budget.* and room.decide ───────────────────────────
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_budget_methods_ask_the_room_and_a_decide_answers_with_its_outcome() {
+    use crate::app::runtime::sdk::room::ultra as handlers;
+    let (mut rig, fake) = single_room(Script::default());
+    attach(&mut rig, 0).await;
+    let request = |method: &str, params: Value| Request { id: method.into(), method: method.into(), params };
+
+    let view = handlers::handle_budget_get(request("room.budget.get", json!({})), &mut rig.adapter).await.unwrap();
+    assert_eq!(view["revision"], "rev-1");
+
+    let edits = json!([{"kind": "all", "field": "hard", "value": 40.0}]);
+    let proposal = handlers::handle_budget_propose(request("room.budget.propose", json!({"edits": edits})), &mut rig.adapter).await.unwrap();
+    assert_eq!((proposal["id"].as_str(), proposal["what"].as_str()), (Some("p-1"), Some("budget")));
+
+    // A refusal by the room is an error carrying the room's own text.
+    let refused = handlers::handle_budget_propose(request("room.budget.propose", json!({"edits": [{"kind": "all", "field": "hard", "value": 99.0}]})), &mut rig.adapter).await.unwrap_err();
+    assert_eq!(reason(&refused), Some("proposal_refused"));
+    assert!(refused.message.contains("Nothing to save"), "{}", refused.message);
+    let none = handlers::handle_budget_goal(request("room.budget.goal", json!({"delta": 5})), &mut rig.adapter).await.unwrap_err();
+    assert_eq!(reason(&none), Some("proposal_refused"));
+
+    // Bad params are refused before anything is written.
+    for (method, params) in [
+        ("room.budget.propose", json!({"edits": []})),
+        ("room.budget.propose", json!({"edits": [{"kind": "nope"}]})),
+        ("room.budget.goal", json!({"delta": -1})),
+        ("room.decide", json!({"id": "p-1", "yes": "yes", "base_revision": "rev-1"})),
+    ] {
+        let handler = match method {
+            "room.budget.propose" => handlers::handle_budget_propose,
+            "room.budget.goal" => handlers::handle_budget_goal,
+            _ => handlers::handle_decide,
+        };
+        let error = handler(request(method, params), &mut rig.adapter).await.unwrap_err();
+        assert_eq!(reason(&error), Some("out_of_range"), "{method}");
+    }
+
+    let no = handlers::handle_decide(request("room.decide", json!({"id": "p-1", "yes": false, "base_revision": "rev-1"})), &mut rig.adapter).await.unwrap();
+    assert_eq!((no["id"].as_str(), no["outcome"].as_str()), (Some("p-1"), Some("discarded")));
+    let yes = handlers::handle_decide(request("room.decide", json!({"id": "p-1", "yes": true, "base_revision": "rev-1"})), &mut rig.adapter).await.unwrap();
+    assert_eq!(yes["outcome"], "saved");
+    let tags = fake.received_tags();
+    assert_eq!(tags.iter().filter(|t| *t == "decide").count(), 2);
+    assert_eq!(tags.iter().filter(|t| *t == "propose_budget").count(), 2, "only the two valid proposals were sent");
 }

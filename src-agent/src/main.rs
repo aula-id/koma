@@ -49,6 +49,7 @@ mod coding;
 mod config;
 mod controller;
 mod dto;
+mod gitx;
 mod internet;
 mod ipc;
 #[cfg(feature = "linker")]
@@ -98,6 +99,21 @@ fn main() -> anyhow::Result<()> {
     #[cfg(windows)]
     if std::env::args().nth(1).as_deref() == Some("--ssh-askpass-self-test") {
         return remote::auth_windows::self_test();
+    }
+    // `koma plan-mcp --sock <path>`: the stdio MCP shim the claude CLI starts for
+    // "ClaudeAI (Plan)". Hidden plumbing; skips every app init and only relays bytes.
+    if service::claude_sub::SUPPORTED
+        && std::env::args().nth(1).as_deref() == Some(service::claude_sub::shim::SUBCOMMAND)
+    {
+        return service::claude_sub::shim::main();
+    }
+    // `koma plan-overage [status|allow|stop|clear]`: the overage hard stop's way
+    // out (lift a block, or opt in to continue on extra usage).
+    if service::claude_sub::SUPPORTED
+        && std::env::args().nth(1).as_deref() == Some(service::claude_sub::OVERAGE_SUBCOMMAND)
+    {
+        let rest: Vec<String> = std::env::args().skip(2).collect();
+        return service::claude_sub::limits::cli(&rest);
     }
     if std::env::args().nth(1).as_deref() == Some("remote-usage") {
         return model::usage::reader::run();
@@ -381,7 +397,7 @@ fn main() -> anyhow::Result<()> {
     // real daemon_loop hub) over a real socket: a client attaches, submits, sees
     // the resulting delta, then quits the daemon. Never returns (OK/FAIL exit).
     if let Some(kind) = opts.kind.as_deref() {
-        if kind != "secure" {
+        if kind != "secure" && kind != "ultra" {
             eprintln!("error: unknown daemon kind '{kind}'");
             std::process::exit(1);
         }
@@ -390,6 +406,9 @@ fn main() -> anyhow::Result<()> {
     if opts.daemon_selftest {
         if opts.kind.as_deref() == Some("secure") {
             return room::daemon::run_secure_daemon(opts);
+        }
+        if opts.kind.as_deref() == Some("ultra") {
+            return room::daemon::run_ultra_daemon(opts);
         }
         app::run_daemon_selftest();
     }
@@ -471,10 +490,13 @@ fn main() -> anyhow::Result<()> {
         if opts.kind.as_deref() == Some("secure") {
             return room::daemon::run_secure_daemon(opts);
         }
+        if opts.kind.as_deref() == Some("ultra") {
+            return room::daemon::run_ultra_daemon(opts);
+        }
         return app::run_daemon(opts);
     }
-    if opts.kind.as_deref() == Some("secure") {
-        eprintln!("error: --kind secure requires --daemon");
+    if let Some(kind @ ("secure" | "ultra")) = opts.kind.as_deref() {
+        eprintln!("error: --kind {kind} requires --daemon");
         std::process::exit(1);
     }
 

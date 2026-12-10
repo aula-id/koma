@@ -6,7 +6,10 @@
 //! `[✓]`/`[!]`/`[✗]` marker, then a one-line summary.
 //!
 //! STRICTLY READ-ONLY: this module must never spawn, restart, install, or kill
-//! anything, and must never write under `~/.koma`. Every socket/network
+//! anything, and must never write under `~/.koma`. The only processes it starts
+//! are short, bounded, read-only probes (`python3 --version`, `ps`, and — only
+//! when a "ClaudeAI (Plan)" provider is configured — `claude --version` and
+//! `claude auth status --json`, whose raw output is never printed). Every socket/network
 //! operation is bounded so a wedged daemon or a dead network can never hang the
 //! command. Lives inside `manage` (rather than a sibling module) so it can reuse
 //! the sync blocking wire helpers (`connect_managed`/`send_request`/`recv_frame`)
@@ -87,6 +90,7 @@ pub fn run_doctor(verbose: bool) -> i32 {
         check_internet_fullmode(),
         check_language_servers(),
         check_mcp_servers(config_ok),
+        check_claude_plan(),
         check_update(),
     ];
 
@@ -415,6 +419,7 @@ fn probe_session_hello(path: &Path) -> anyhow::Result<Option<String>> {
         &ClientRequest::Attach {
             foreground_id: None,
             cwd: None,
+            sync: None,
         },
     )?;
 
@@ -470,7 +475,10 @@ fn check_models() -> CheckResult {
                 .iter()
                 .find(|p| p.uuid == entry.provider_uuid)
             {
-                if provider.api_key.is_empty() && provider.api_type != ApiType::KomaFree {
+                // KomaFree and ClaudeAI (Plan) are keyless by design.
+                if provider.api_key.is_empty()
+                    && !matches!(provider.api_type, ApiType::KomaFree | ApiType::ClaudeSub)
+                {
                     status = Status::Warn;
                     details.push("provider key missing".to_string());
                     format!("main -> {label}, provider key missing")
@@ -963,7 +971,268 @@ fn check_mcp_servers(config_ok: bool) -> CheckResult {
     }
 }
 
-// ─── 9. Update ──────────────────────────────────────────────────────────────
+// ─── 9. ClaudeAI (Plan) ─────────────────────────────────────────────────────
+
+/// Upper bound for the whole Plan probe (`--version` + `auth status`, each
+/// already capped at 20 s inside `detect`).
+const PLAN_PROBE_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// What doctor learned about the claude CLI, gathered by [`check_claude_plan`]
+/// and rendered by the pure [`plan_report`] (unit-tested without a real CLI).
+struct PlanProbe {
+    /// A "ClaudeAI (Plan)" provider exists in config.
+    configured: bool,
+    /// The Main role's model sits on that provider.
+    main_on_plan: bool,
+    /// `locate_binary()` result.
+    bin: Option<std::path::PathBuf>,
+    /// The detect outcome: `None` when it was not run (not configured, no
+    /// binary) or did not answer in time (see `timed_out`).
+    outcome: Option<Result<crate::service::claude_sub::detect::Detected, crate::service::claude_sub::detect::DetectError>>,
+    timed_out: bool,
+    /// claude CLI processes whose parent is a koma process (`None` = could not
+    /// read the process table).
+    live_children: Option<usize>,
+    /// The overage policy/block line (`koma plan-overage status`), when configured.
+    overage: Option<String>,
+}
+
+/// `ClaudeAI (Plan)`: the user's claude CLI path, version, signed-in state,
+/// plan type, and how many claude children koma has running. Never runs the CLI
+/// unless a Plan provider is configured; never reads or prints credentials,
+/// email or org ids.
+fn check_claude_plan() -> CheckResult {
+    use crate::service::claude_sub::detect;
+    let config = AppConfig::load();
+    let plan_uuid = config
+        .providers
+        .iter()
+        .find(|p| p.api_type == ApiType::ClaudeSub)
+        .map(|p| p.uuid.clone());
+    let configured = plan_uuid.is_some();
+    let main_on_plan = plan_uuid.as_ref().is_some_and(|uuid| {
+        config
+            .models
+            .iter()
+            .find(|m| m.effective_roles().contains(&ModelRole::Main))
+            .is_some_and(|m| &m.provider_uuid == uuid)
+    });
+    let bin = detect::locate_binary();
+
+    let mut outcome = None;
+    let mut timed_out = false;
+    if configured && crate::service::claude_sub::SUPPORTED {
+        if let Some(bin) = bin.clone() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build();
+                let res = match rt {
+                    Ok(rt) => rt.block_on(detect::detect_with(&bin)),
+                    Err(e) => Err(detect::DetectError::Failed(e.kind().to_string())),
+                };
+                let _ = tx.send(res);
+            });
+            match rx.recv_timeout(PLAN_PROBE_TIMEOUT) {
+                Ok(res) => outcome = Some(res),
+                Err(_) => timed_out = true,
+            }
+        }
+    } else if configured {
+        outcome = Some(Err(detect::DetectError::Unsupported));
+    }
+
+    plan_report(PlanProbe {
+        configured,
+        main_on_plan,
+        bin,
+        outcome,
+        timed_out,
+        live_children: live_claude_children(),
+        overage: configured
+            .then(|| {
+                let store = crate::service::claude_sub::limits::LimitsStore::new(
+                    crate::service::claude_sub::limits::LimitsStore::default_path(),
+                );
+                crate::service::claude_sub::limits::run_cli(&store, "status").ok()
+            })
+            .flatten(),
+    })
+}
+
+/// Render a [`PlanProbe`]. Pure; every string passes through [`plan_safe`].
+fn plan_report(p: PlanProbe) -> CheckResult {
+    use crate::service::claude_sub::{self, detect::DetectError};
+    let mut details = Vec::new();
+    let bin_line = match &p.bin {
+        Some(b) => format!("claude CLI: {}", b.display()),
+        None => "claude CLI: not found (PATH, ~/.local/bin, KOMA_CLAUDE_BIN)".to_string(),
+    };
+    details.push(bin_line);
+    let live_line = match p.live_children {
+        Some(n) => format!(
+            "live claude children: {n} (cap {} session children machine-wide, idle ones stop after {} min)",
+            claude_sub::MAX_LIVE_SESSION_CHILDREN,
+            claude_sub::IDLE_KILL_SECS / 60
+        ),
+        None => "live claude children: unknown (could not read the process table)".to_string(),
+    };
+
+    if !p.configured {
+        details.push(live_line);
+        details.push(
+            "optional, experimental: add \"ClaudeAI (Plan)\" in Connector to use your own claude CLI login"
+                .to_string(),
+        );
+        return finish_plan(Status::Ok, "ClaudeAI (Plan) (not set up)".to_string(), details);
+    }
+
+    // A failure blocks every turn when Main is on Plan; otherwise it only
+    // affects the models that use it.
+    let bad = if p.main_on_plan { Status::Fail } else { Status::Warn };
+    let mains = if p.main_on_plan { ", main" } else { "" };
+
+    let (status, headline) = match (&p.bin, &p.outcome, p.timed_out) {
+        (_, Some(Err(DetectError::Unsupported)), _) => {
+            details.push(claude_sub::UNSUPPORTED_OS.to_string());
+            (bad, format!("ClaudeAI (Plan) (macOS and Linux only{mains})"))
+        }
+        (None, _, _) => {
+            details.push(DetectError::NotFound.to_string());
+            (bad, format!("ClaudeAI (Plan) (claude CLI not found{mains})"))
+        }
+        (Some(_), _, true) | (Some(_), None, false) => {
+            details.push(format!(
+                "the claude CLI did not answer within {} s",
+                PLAN_PROBE_TIMEOUT.as_secs()
+            ));
+            (Status::Warn, format!("ClaudeAI (Plan) (claude CLI not responding{mains})"))
+        }
+        (Some(_), Some(Ok(d)), false) => {
+            let v = format!("{}.{}.{}", d.version.0, d.version.1, d.version.2);
+            let (m0, m1, m2) = claude_sub::MIN_VERSION;
+            if d.newer_untested {
+                details.push(format!(
+                    "version: {v} (newer than the tested {m0}.{m1}.{m2}; it should work — report problems)"
+                ));
+            } else {
+                details.push(format!("version: {v}"));
+            }
+            details.push("signed in: yes (claude.ai login)".to_string());
+            let sub = d
+                .subscription_type
+                .as_deref()
+                .map(clean_token)
+                .filter(|s| !s.is_empty());
+            details.push(format!(
+                "subscription: {}",
+                sub.as_deref().unwrap_or("unknown")
+            ));
+            let plan_note = sub.map(|s| format!(", {s} plan")).unwrap_or_default();
+            (
+                Status::Ok,
+                format!("ClaudeAI (Plan) (claude CLI {v}, signed in{plan_note}{mains})"),
+            )
+        }
+        (Some(_), Some(Err(e)), false) => {
+            let short = match e {
+                DetectError::NotFound => "claude CLI not found",
+                DetectError::TooOld { .. } => "claude CLI too old",
+                DetectError::NotSignedIn => "not signed in",
+                DetectError::ApiKey => "claude CLI uses an API key",
+                DetectError::OtherProvider { .. } => "claude CLI not on a claude.ai plan",
+                DetectError::Unsupported => "not supported",
+                DetectError::Failed(_) => "claude CLI failed",
+            };
+            if matches!(e, DetectError::NotSignedIn) {
+                details.push("signed in: no".to_string());
+            }
+            details.push(e.to_string());
+            (bad, format!("ClaudeAI (Plan) ({short}{mains})"))
+        }
+    };
+    details.push(live_line);
+    if let Some(o) = p.overage {
+        details.push(o);
+    }
+    details.push(
+        "experimental: runs your own claude CLI with your own login; usage counts against your plan"
+            .to_string(),
+    );
+    finish_plan(status, headline, details)
+}
+
+/// Final scrub for every Plan line: redact anything email-shaped and never name
+/// the CLI's product (UI text says "the claude CLI").
+fn finish_plan(status: Status, headline: String, details: Vec<String>) -> CheckResult {
+    CheckResult {
+        status,
+        headline: plan_safe(&headline),
+        details: details.iter().map(|d| plan_safe(d)).collect(),
+    }
+}
+
+fn plan_safe(text: &str) -> String {
+    crate::service::claude_sub::errors::ui_safe(text)
+}
+
+/// Keep a display token (e.g. the plan type `"max"`) to `[A-Za-z0-9_-]`, 32 chars.
+fn clean_token(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .take(32)
+        .collect()
+}
+
+/// Count claude CLI processes whose parent is a koma process (session children
+/// and one-shots alike), from one `ps` snapshot. `None` on Windows or when `ps`
+/// cannot run.
+fn live_claude_children() -> Option<usize> {
+    if !crate::service::claude_sub::SUPPORTED {
+        return Some(0);
+    }
+    let out = std::process::Command::new("ps")
+        .args(["-A", "-o", "pid=,ppid=,comm="])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(count_claude_children(&String::from_utf8_lossy(&out.stdout)))
+}
+
+/// Parse `ps -A -o pid=,ppid=,comm=` output and count `claude` processes whose
+/// parent's executable name starts with `koma`.
+fn count_claude_children(ps: &str) -> usize {
+    let mut names = std::collections::HashMap::new();
+    let mut rows = Vec::new();
+    for line in ps.lines() {
+        let mut it = line.split_whitespace();
+        let (Some(pid), Some(ppid)) = (it.next(), it.next()) else {
+            continue;
+        };
+        let (Ok(pid), Ok(ppid)) = (pid.parse::<u32>(), ppid.parse::<u32>()) else {
+            continue;
+        };
+        let comm = it.collect::<Vec<_>>().join(" ");
+        let base = comm.rsplit('/').next().unwrap_or("").to_string();
+        names.insert(pid, base.clone());
+        rows.push((ppid, base));
+    }
+    rows.iter()
+        .filter(|(ppid, base)| {
+            base == "claude"
+                && names
+                    .get(ppid)
+                    .is_some_and(|parent| parent.starts_with("koma"))
+        })
+        .count()
+}
+
+// ─── 10. Update ──────────────────────────────────────────────────────────────
 
 fn check_update() -> CheckResult {
     let (tx, rx) = std::sync::mpsc::channel::<Option<crate::app::version::VersionInfo>>();

@@ -218,6 +218,7 @@ function cursorPage(x: Record<string, unknown>, key: string, item: (v: unknown) 
 function validateSessionRow(x: unknown): void {
   object(x); string(x.session_id, true); fields(x, ['name', 'workdir', 'parent_session_id', 'room_session_id']); string(x.kind, true);
   nullableInt(x.created_at); nullableInt(x.updated_at); bool(x.live); nullableBool(x.working); bool(x.locked); bool(x.bound); bool(x.room_live);
+  if ('preset' in x) nullableString(x.preset);
 }
 function validateTranscript(x: Record<string, unknown>, params: Record<string, unknown>): void {
   string(x.session_id, true); bool(x.live);
@@ -277,6 +278,7 @@ function validateSkills(method: string, x: Record<string, unknown>): void {
 function validateRoomInfo(x: unknown): void {
   object(x); string(x.session_id, true); fields(x, ['parent_session_id', 'parent_name', 'name', 'workdir']);
   bool(x.live); bool(x.locked); bool(x.bound); nullableInt(x.created_at); nullableInt(x.updated_at);
+  if ('preset' in x) nullableString(x.preset);
 }
 function validateRoomLine(x: unknown): void {
   object(x);
@@ -372,6 +374,11 @@ function validateRoom(method: string, x: Record<string, unknown>, params: Record
     case 'room.reports': cursorPage(x, 'reports', validateReport, 100); return;
     case 'room.spend': validateSpend(x); return;
     case 'room.team.get': validateTeam(x); return;
+    case 'room.retire': if (x.retired !== true) throw new SdkError('protocol', 'Invalid retire result'); string(x.room_session_id, true); string(x.preset, true); nullableString(x.next_preset); return;
+    case 'room.checklist': case 'room.target.set': list(x.slots, s => { object(s); string(s.slot, true); bool(s.hard); }); return;
+    case 'room.budget.get': string(x.preset); string(x.preset_display); object(x.all); list(x.lanes, l => object(l)); int(x.lanes_total); object(x.concurrency); string(x.revision); return;
+    case 'room.budget.propose': case 'room.budget.goal': string(x.id, true); string(x.what, true); string(x.title); string(x.body); string(x.base_revision); return;
+    case 'room.decide': string(x.id, true); string(x.outcome, true); return;
     case 'room.models.set': case 'room.avatars.upsert': case 'room.avatars.remove': validateTeamWrite(x, method, params); return;
     default: throw new SdkError('protocol', `No result validator for ${method}`);
   }

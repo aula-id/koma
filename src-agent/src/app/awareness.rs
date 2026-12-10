@@ -96,6 +96,14 @@ pub(crate) async fn summarize_with_fallback(
     if !settings.awareness_enabled {
         return SummaryResult::default();
     }
+    // "ClaudeAI (Plan)" never runs background roles: each call would cold-spawn the
+    // claude CLI and spend plan quota. Skip, never fall back to it (review #14).
+    let not_plan = |r: &&Resolved| !crate::service::claude_sub::is_plan(r.api_type);
+    let primary = primary.filter(not_plan);
+    let main = main.filter(not_plan);
+    if primary.is_none() && main.is_none() {
+        return SummaryResult::default();
+    }
     let mut corpus = String::new();
     for name in DOC_FILES {
         if corpus.chars().count() >= CORPUS_CAP {

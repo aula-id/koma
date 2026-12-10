@@ -1,14 +1,25 @@
 import { gcAndSweep } from "bun:jsc"
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import { memoryFootprint } from "./footprint.ts"
+import { clearPerfEntries } from "./perf-guard.ts"
 
 const MIB = 1024 * 1024
 export const PRESSURE_CHECK_MS = 5000
 export const CLEANUP_INTERVAL_MS = 30_000
-/** Quiet-turn collection. A live turn is left alone so a full GC does not stall a paint. */
+/** Quiet-turn collection with the "Cleanup…" label. A live turn only gets short unlabelled sweeps (`useLiveSweep`). */
 export const IDLE_COLLECT_MS = 30_000
-/** Below this, a quiet collect only pauses. The idle client is already small. */
-export const IDLE_COLLECT_FLOOR = 128 * MIB
+/**
+ * Below this, a quiet collect only pauses. The idle client is already small.
+ * The client targets under 100 MB: about 47 MB of runtime and renderer, the
+ * highlighter worker, and about 12 MB of mounted transcript at the tail.
+ */
+export const IDLE_COLLECT_FLOOR = 64 * MIB
+/**
+ * A quiet or turn-end sweep shows "Cleanup…" only at or above this footprint. Below it the
+ * client is in its normal 90-100 MB steady state and the 12-25 ms sweep runs unlabelled,
+ * so the label does not flash after every turn. Must stay above `LIVE_SWEEP_FLOOR`.
+ */
+export const CLEANUP_LABEL_FLOOR = 128 * MIB
 /** After a view recycle, wait this long before asking for another. Kept for the launcher gap. */
 export const RECYCLE_GAP_MS = 10 * 60 * 1000
 /** Shortest time "Cleanup…" stays on the status line, so a fast sweep is still readable. */
@@ -17,20 +28,38 @@ export const CLEANUP_MIN_MS = 500
 export const CLEANUP_PAINT_MS = 60
 /** During a live turn, a non-blocking collection hint at most this often. */
 export const LIVE_COLLECT_MS = 10_000
+/**
+ * A live turn over this footprint gets a short unlabelled sweep (`liveSweep`).
+ * A streamed reply leaves 15-30 MB of garbage and freed-but-dirty pages between hints.
+ * Measured at 8 MB of history (production build): streaming read 107-124 MB with hints
+ * only, and 92-102 MB (median about 97) with a sweep every 2 s. One sweep blocks 10-20 ms.
+ */
+export const LIVE_SWEEP_FLOOR = 85 * MIB
+/**
+ * Shortest gap between live sweeps. A slow sweep (a large heap) stretches the gap so
+ * sweeping stays under about 1/`LIVE_SWEEP_SHARE` of the turn, up to `LIVE_SWEEP_MAX_MS`.
+ * Footprint right after a sweep lags the pages it gave back, so the gap follows cost, not yield.
+ */
+export const LIVE_SWEEP_MS = 2000
+export const LIVE_SWEEP_MAX_MS = 30_000
+export const LIVE_SWEEP_SHARE = 60
 /** A full sweep runs this long after a turn ends, once the last paint has settled. */
 export const TURN_END_SWEEP_MS = 1500
 /** How often the collector looks at the turn and RSS. */
 export const COLLECT_TICK_MS = 1000
-/** Forced GC stops after this many cleanups in a row free less than `GC_USEFUL_BYTES`. */
-export const GC_USEFUL_BYTES = 32 * MIB
+/**
+ * Forced GC stops after this many cleanups in a row free less than `GC_USEFUL_BYTES`.
+ * Small against a client under 100 MB, so a sweep that frees a real share can count.
+ */
+export const GC_USEFUL_BYTES = 8 * MIB
 export const GC_MISSES = 2
 /** A valve that gave up on GC tries again once RSS has grown this much since. */
-export const GC_REARM_BYTES = 128 * MIB
+export const GC_REARM_BYTES = 32 * MIB
 
 export type PressureLimits = { high: number; low: number; warn: number }
 
 export type Pressure = {
-  /** The history window is shrunk until RSS falls below `low`. */
+  /** The history window is shrunk (half rows, half bytes) until RSS falls below `low`. */
   reduced: boolean
   cleanups: number
   lastAt: number
@@ -46,13 +75,16 @@ export type Pressure = {
 
 export const CALM: Pressure = { reduced: false, cleanups: 0, lastAt: 0, gcUseful: true, gcMisses: 0, hint: false, warned: false, stuckRss: 0 }
 
-/** `KOMA_TERM_MEM="high,low,warn"` in MiB. Missing or invalid parts keep their defaults. */
+/**
+ * `KOMA_TERM_MEM="high,low,warn"` in MiB. Missing or invalid parts keep their defaults:
+ * shrink above 160, restore below 120, warn above 512.
+ */
 export function pressureLimits(raw = process.env.KOMA_TERM_MEM): PressureLimits {
   const [high, low, warn] = (raw ?? "").split(",").map((part) => {
     const n = Number(part.trim())
     return part.trim() !== "" && Number.isFinite(n) && n > 0 ? n * MIB : null
   })
-  const limits = { high: high ?? 768 * MIB, low: low ?? 512 * MIB, warn: warn ?? 2048 * MIB }
+  const limits = { high: high ?? 160 * MIB, low: low ?? 120 * MIB, warn: warn ?? 512 * MIB }
   if (limits.low > limits.high) limits.low = limits.high
   return limits
 }
@@ -115,7 +147,8 @@ export type CollectAction = "none" | "light" | "full"
 /**
  * One collector tick.
  * - Live turn: a non-blocking hint every `LIVE_COLLECT_MS`, so garbage does not pile up
- *   through a long turn without stalling the stream.
+ *   through a long turn without stalling the stream. `useLiveSweep` adds short sweeps
+ *   on top when the live client is over `LIVE_SWEEP_FLOOR`.
  * - Turn end: one full sweep `TURN_END_SWEEP_MS` after the turn goes quiet.
  * - Quiet: the interval sweep from `idleCollectStep`.
  * A process under `IDLE_COLLECT_FLOOR` never collects.
@@ -201,9 +234,176 @@ export function useCleaning(): boolean {
 
 /** Full collection, then hand freed heap pages back so RSS can actually fall. */
 export function fullSweep(): void {
+  clearPerfEntries()
   gcAndSweep()
   Bun.gc(true)
   ;(Bun as { shrink?: () => void }).shrink?.()
+}
+
+/**
+ * The live-turn sweep: one synchronous collection (no second `Bun.gc(true)` pass), then
+ * hand freed pages back. About 10-20 ms with a 25-35 MB heap.
+ */
+export function liveSweep(): void {
+  clearPerfEntries()
+  gcAndSweep()
+  ;(Bun as { shrink?: () => void }).shrink?.()
+}
+
+export type LiveSweep = {
+  /** Last live sweep. */
+  at: number
+  /** Gap to the next one; grows when a sweep is slow. */
+  gap: number
+}
+
+export const LIVE_SWEEP: LiveSweep = { at: 0, gap: LIVE_SWEEP_MS }
+
+/** Whether a tick sweeps: only a live turn over `LIVE_SWEEP_FLOOR`, at most once per `gap`. */
+export function liveSweepDue(state: LiveSweep, now: number, live: boolean, rss: number): boolean {
+  return live && rss >= LIVE_SWEEP_FLOOR && now - state.at >= state.gap
+}
+
+/** The next live sweep waits `LIVE_SWEEP_SHARE` times as long as this one took, within bounds. */
+export function liveSweepResult(state: LiveSweep, now: number, tookMs: number): LiveSweep {
+  const gap = Math.min(LIVE_SWEEP_MAX_MS, Math.max(LIVE_SWEEP_MS, Math.round(tookMs * LIVE_SWEEP_SHARE)))
+  return { at: now, gap }
+}
+
+/**
+ * Short unlabelled sweeps while a turn streams and the client is over `LIVE_SWEEP_FLOOR`.
+ * `useIdleCollect` keeps the hints, the turn-end sweep and the quiet sweeps.
+ */
+export function useLiveSweep(
+  live: () => boolean,
+  readRss: () => number = () => memoryFootprint(),
+  tickMs = COLLECT_TICK_MS,
+  sweep: () => void = liveSweep,
+): void {
+  const liveRef = useRef(live)
+  const readRef = useRef(readRss)
+  const sweepRef = useRef(sweep)
+  liveRef.current = live
+  readRef.current = readRss
+  sweepRef.current = sweep
+  useEffect(() => {
+    let state = LIVE_SWEEP
+    const timer = setInterval(() => {
+      if (cleaningNow() || !liveRef.current()) return
+      const now = Date.now()
+      if (!liveSweepDue(state, now, true, readRef.current())) return
+      const started = performance.now()
+      try {
+        sweepRef.current()
+      } catch {
+        // A failed sweep frees nothing; the stream keeps going.
+      }
+      state = liveSweepResult(state, now, performance.now() - started)
+    }, tickMs)
+    return () => clearInterval(timer)
+  }, [tickMs])
+}
+
+/**
+ * Shortest gap between collections while the reader scrolls or pages. A fast fling allocates
+ * faster than JavaScriptCore collects on its own (heapUsed 22 -> 68 MB in 6 s, then one
+ * collection back to 21 MB, footprint 160-171 MB); a 6 ms average, 15 ms worst collection every
+ * 500 ms keeps the fling at 94-109 MB (was 145) and the lifetime peak at 110-143 MB (was 164).
+ * The sweeps that also shrink keep the `LIVE_SWEEP_MS` gap.
+ */
+export const SCROLL_COLLECT_MS = 500
+/** While the footprint is below `LIVE_SWEEP_FLOOR`, how long to wait before reading it again. */
+export const SCROLL_CHECK_MS = 250
+/** A collection may take about 1/`SCROLL_SHARE` of the main thread (5%). */
+export const SCROLL_SHARE = 20
+
+/** Collection without the page hand-back: cheap enough to run twice a second while scrolling. */
+export function collectOnly(): void {
+  clearPerfEntries()
+  gcAndSweep()
+}
+
+export type ScrollSweep = {
+  /** Last collection (any kind). */
+  at: number
+  /** Last sweep that also shrank. */
+  sweptAt: number
+  /** Gap to the next collection; grows when one is slow. */
+  gap: number
+  /** The footprint is not read before this time (it was below the floor). */
+  checkAt: number
+}
+
+export const SCROLL_SWEEP: ScrollSweep = { at: -Infinity, sweptAt: -Infinity, gap: SCROLL_COLLECT_MS, checkAt: -Infinity }
+
+/**
+ * One scroll event. Nothing inside the current gap; the footprint is read only when a collection
+ * could run, and below `LIVE_SWEEP_FLOOR` it is read again after `SCROLL_CHECK_MS`. A sweep (with
+ * shrink) when `LIVE_SWEEP_MS` has passed since the last one, else a collection only. The caller
+ * runs the action and reports it with `scrollSweepResult`.
+ */
+export function scrollSweepStep(
+  state: ScrollSweep,
+  now: number,
+  readRss: () => number,
+): { state: ScrollSweep; action: "none" | "collect" | "sweep" } {
+  if (now - state.at < state.gap || now < state.checkAt) return { state, action: "none" }
+  if (readRss() < LIVE_SWEEP_FLOOR) return { state: { ...state, checkAt: now + SCROLL_CHECK_MS }, action: "none" }
+  return { state, action: now - state.sweptAt >= LIVE_SWEEP_MS ? "sweep" : "collect" }
+}
+
+/** The next collection waits `SCROLL_SHARE` times as long as this one took, within bounds. */
+export function scrollSweepResult(state: ScrollSweep, now: number, tookMs: number, swept: boolean): ScrollSweep {
+  const gap = Math.min(LIVE_SWEEP_MAX_MS, Math.max(SCROLL_COLLECT_MS, Math.round(tookMs * SCROLL_SHARE)))
+  return { at: now, sweptAt: swept ? now : state.sweptAt, gap, checkAt: -Infinity }
+}
+
+/**
+ * Returns a stable `note()` to call on every scroll event and page landing. It collects (and now
+ * and then sweeps) while the footprint is over `LIVE_SWEEP_FLOOR`, in idle sessions too, and shows
+ * no label. It does nothing while a labelled cleanup is pending and never throws.
+ */
+export function useScrollSweep(
+  readRss: () => number = () => memoryFootprint(),
+  collect: () => void = collectOnly,
+  sweep: () => void = liveSweep,
+): () => void {
+  const fns = useRef({ readRss, collect, sweep })
+  fns.current = { readRss, collect, sweep }
+  const state = useRef(SCROLL_SWEEP)
+  return useRef(() => {
+    if (cleaningNow()) return
+    try {
+      const now = Date.now()
+      const step = scrollSweepStep(state.current, now, fns.current.readRss)
+      state.current = step.state
+      if (step.action === "none") return
+      const started = performance.now()
+      try {
+        if (step.action === "sweep") fns.current.sweep()
+        else fns.current.collect()
+      } finally {
+        state.current = scrollSweepResult(state.current, now, performance.now() - started, step.action === "sweep")
+      }
+    } catch {
+      // A failed collection frees nothing; scrolling keeps going.
+    }
+  }).current
+}
+
+/** Run a blocking sweep with no label; a throw from `work` is dropped like in `sweepVisibly`. */
+export function sweepQuietly(work: () => void): void {
+  try {
+    work()
+  } catch {
+    // A failed sweep frees nothing.
+  }
+}
+
+/** Labelled sweep at or above `CLEANUP_LABEL_FLOOR`, unlabelled below it. */
+export function sweepFor(rss: number, work: () => void, paintMs = CLEANUP_PAINT_MS): void {
+  if (rss >= CLEANUP_LABEL_FLOOR) sweepVisibly(work, paintMs)
+  else sweepQuietly(work)
 }
 
 /**
@@ -255,7 +455,7 @@ export function useIdleCollect(
       }
       if (step.action !== "full") return
       sweeping = true
-      sweepVisibly(() => {
+      sweepFor(rss, () => {
         try {
           fullSweep()
           state.current = idleCollectResult(state.current, rss, readRef.current())

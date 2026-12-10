@@ -15,6 +15,7 @@ use super::model::{
     is_host_handler, Avatar, LaneModel, Registry, Role, Skill, ToolDef, KNOWN_HANDLERS,
     SHELF_TOOLS, SINGLE_ROLES,
 };
+use super::preset;
 use super::source::Tree;
 use super::template;
 
@@ -93,9 +94,41 @@ pub struct Parsed {
     avatars: Option<Vec<Avatar>>,
     prompts: BTreeMap<String, String>,
     skills: BTreeMap<String, Skill>,
+    /// Raw `preset.toml`, if the tree has one.
+    preset: Option<String>,
 }
 
-fn valid_ident(s: &str, allow_dash: bool) -> bool {
+impl Parsed {
+    /// The avatars a template defined, for the one-time template migration (`ultra::migrate`).
+    pub(crate) fn avatars(&self) -> &[Avatar] {
+        self.avatars.as_deref().unwrap_or(&[])
+    }
+
+    /// One line per role, prompt and skill the file tree defined, and per role-level model.
+    /// None of them is carried into the global store; the migrator lists them as dropped.
+    pub(crate) fn non_avatar_entries(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for (id, parts) in &self.roles {
+            for (present, file) in [(parts.role.is_some(), "role.toml"), (parts.tools.is_some(), "tools.toml"), (parts.prompt.is_some(), "prompt.md")] {
+                if present {
+                    out.push(format!("roles/{id}/{file}"));
+                }
+            }
+            if let Some(role) = &parts.role {
+                for (lane, model) in [("chat", &role.chat), ("work", &role.work)] {
+                    if model.model.is_some() || model.provider.is_some() || model.effort.is_some() {
+                        out.push(format!("role-level {lane} model of {id}"));
+                    }
+                }
+            }
+        }
+        out.extend(self.prompts.keys().map(|k| format!("prompts/{k}")));
+        out.extend(self.skills.keys().map(|k| format!("skills/{k}")));
+        out
+    }
+}
+
+pub(super) fn valid_ident(s: &str, allow_dash: bool) -> bool {
     !s.is_empty()
         && s.len() <= MAX_IDENT
         && s.bytes().all(|b| {
@@ -105,6 +138,9 @@ fn valid_ident(s: &str, allow_dash: bool) -> bool {
             .first()
             .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
 }
+
+/// Tools that only the chief may have: they open an overlay for the user, or change the goal.
+const CHIEF_ONLY: [&str; 6] = ["ask_target_branch", "propose_goal", "clear_goal", "propose_land", "propose_git_init", "task_retry"];
 
 /// Parse every recognised file in `tree`. Files that fail validation are
 /// dropped and recorded in `warnings`.
@@ -118,6 +154,11 @@ pub fn parse(tree: &Tree, warnings: &mut Vec<String>) -> Parsed {
                 Err(e) => warnings.push(format!("{path}: {e}")),
             },
             ["roles", id, "tools.toml"] if valid_ident(id, true) => match parse_tools(text) {
+                // Only the chief may ask the user for a goal, clear it or suggest a git init.
+                Ok(tools) if *id != "chief" && tools.iter().any(|t| CHIEF_ONLY.contains(&t.handler.as_str())) => {
+                    let name = tools.iter().find(|t| CHIEF_ONLY.contains(&t.handler.as_str())).map(|t| t.handler.clone()).unwrap_or_default();
+                    warnings.push(format!("{path}: {name} is a chief-only tool"))
+                }
                 Ok(tools) => out.roles.entry((*id).to_string()).or_default().tools = Some(tools),
                 Err(e) => warnings.push(format!("{path}: {e}")),
             },
@@ -129,6 +170,7 @@ pub fn parse(tree: &Tree, warnings: &mut Vec<String>) -> Parsed {
                         Some(text.trim().to_string());
                 }
             }
+            ["preset.toml"] => out.preset = Some(text.clone()),
             ["avatars.toml"] => match parse_avatars(text) {
                 Ok(avatars) => out.avatars = Some(avatars),
                 Err(e) => warnings.push(format!("{path}: {e}")),
@@ -196,6 +238,7 @@ fn parse_avatars(text: &str) -> Result<Vec<Avatar>, String> {
             alias: a.alias.map(|s| s.trim().to_uppercase()).filter(|s| !s.is_empty() && s.chars().count() <= 3 && s.chars().all(|c| c.is_ascii_alphanumeric())),
             chat: a.chat,
             work: a.work,
+            ..Default::default()
         });
     }
     Ok(out)
@@ -322,7 +365,7 @@ fn parse_skill(dir_name: &str, text: &str) -> Result<Skill, String> {
 /// Build the base registry from the embedded files. Strict: any warning or
 /// missing part is an error, because the embedded copy is the fallback that
 /// must always be valid.
-pub fn build_base(tree: &Tree) -> Result<Registry, String> {
+pub fn build_base(preset_id: &str, tree: &Tree) -> Result<Registry, String> {
     let mut warnings = Vec::new();
     let parsed = parse(tree, &mut warnings);
     if !warnings.is_empty() {
@@ -331,6 +374,10 @@ pub fn build_base(tree: &Tree) -> Result<Registry, String> {
             warnings.join("; ")
         ));
     }
+    let Some(preset_text) = &parsed.preset else {
+        return Err(format!("embedded preset '{preset_id}' has no preset.toml"));
+    };
+    let meta = preset::parse(preset_id, preset_text)?;
     let mut registry = Registry {
         version: 1,
         prompts: parsed.prompts,
@@ -370,9 +417,15 @@ pub fn build_base(tree: &Tree) -> Result<Registry, String> {
                 alias: None,
                 chat: LaneModel::default(),
                 work: LaneModel::default(),
+                ..Default::default()
             })
             .collect()
     });
+    let listed: Vec<(String, String, Option<String>)> = avatars
+        .iter()
+        .map(|a| (a.id.clone(), a.role.clone(), a.alias.clone()))
+        .collect();
+    preset::validate(&meta, &registry.roles.keys().cloned().collect(), &listed)?;
     for a in avatars {
         if !registry.roles.contains_key(&a.role) {
             return Err(format!(
@@ -387,11 +440,16 @@ pub fn build_base(tree: &Tree) -> Result<Registry, String> {
             return Err(format!("embedded avatars must include '{single}'"));
         }
     }
+    registry.order = meta.lineup.clone();
+    registry.preset = meta;
     Ok(registry)
 }
 
 /// Layer an overlay on `registry`, enforcing the narrowing rule.
 pub fn apply_overlay(registry: &mut Registry, overlay: Parsed, warnings: &mut Vec<String>) {
+    if overlay.preset.is_some() {
+        warnings.push("preset.toml: not a registry file; ignored".to_string());
+    }
     for (id, parts) in overlay.roles {
         let Some(base) = registry.roles.get_mut(&id) else {
             warnings.push(format!("roles/{id}: the overlay cannot add roles; ignored"));
@@ -472,6 +530,7 @@ fn merge_avatar(lower: &Avatar, upper: Avatar) -> Avatar {
         work: merge_lane(&lower.work, upper.work),
         id: upper.id,
         role: upper.role,
+        ..lower.clone()
     }
 }
 
@@ -480,7 +539,7 @@ fn merge_avatar(lower: &Avatar, upper: Avatar) -> Avatar {
 /// provider from one layer never pairs with a model from another. An upper
 /// lane with only an effort keeps the lower model and sets the effort; an
 /// empty upper lane keeps the lower lane.
-fn merge_lane(lower: &LaneModel, upper: LaneModel) -> LaneModel {
+pub(crate) fn merge_lane(lower: &LaneModel, upper: LaneModel) -> LaneModel {
     if upper.model.is_some() || upper.provider.is_some() {
         return upper;
     }

@@ -107,6 +107,14 @@ impl OpenRouterClient {
     /// clean errors, no panics. Callers treat any `Err` as "capabilities
     /// unknown" and report that rather than opening a guessed capability menu.
     pub async fn list_models(&self, conn: Conn<'_>) -> Result<Vec<ModelInfo>> {
+        // "ClaudeAI (Plan)" has a static alias list; its sentinel endpoint is never
+        // fetched (callers build the Conn with a generic wire type, so key on the
+        // endpoint).
+        if conn.endpoint == crate::service::claude_sub::ENDPOINT
+            || conn.api_type == crate::model::app_config::ApiType::ClaudeSub
+        {
+            return Ok(crate::service::claude_sub::catalogue());
+        }
         // Refresh hook so an OAuth-backed catalogue connection (e.g. Kilo Code)
         // sends a live bearer + its org header; non-OAuth conns pass through.
         let (bearer, acct) =

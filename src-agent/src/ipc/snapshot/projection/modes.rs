@@ -150,6 +150,7 @@ pub fn onboard_provider_snapshot(op: &OnboardProviderState) -> OnboardProviderSn
     OnboardProviderSnapshot {
         results: crate::app::mode::onboard_provider::candidate_model_ids(
             op.provider,
+            op.plan,
             &op.query,
             &[],
             None,
@@ -161,7 +162,10 @@ pub fn onboard_provider_snapshot(op: &OnboardProviderState) -> OnboardProviderSn
         .to_string(),
         oauth_flow: oauth_flow_snapshot(&op.oauth_flow),
         new_conn_uuid: op.new_conn_uuid.clone(),
-        provider: op.provider.map(|p| {
+        provider: if op.plan {
+            Some("claudesub".to_string())
+        } else {
+            op.provider.map(|p| {
             match p {
                 crate::model::app_config::OAuthProvider::Codex => "codex",
                 crate::model::app_config::OAuthProvider::Kilocode => "kilocode",
@@ -173,7 +177,8 @@ pub fn onboard_provider_snapshot(op: &OnboardProviderState) -> OnboardProviderSn
                 crate::model::app_config::OAuthProvider::Extension => "extension",
             }
             .to_string()
-        }),
+            })
+        },
         query: op.query.clone(),
         result_sel: op.result_sel,
     }
@@ -397,6 +402,12 @@ pub fn oauth_flow_snapshot(
         OAuthFlowState::Starting { provider } => OAuthFlowSnapshot {
             kind: "starting".to_string(),
             provider: provider.wire_id().to_string(),
+            ..Default::default()
+        },
+        // Plan detect renders like a starting login, tagged with the `claudesub` id.
+        OAuthFlowState::Detecting => OAuthFlowSnapshot {
+            kind: "starting".to_string(),
+            provider: "claudesub".to_string(),
             ..Default::default()
         },
         OAuthFlowState::Pick(cursor) => OAuthFlowSnapshot {
@@ -655,11 +666,7 @@ pub fn agents_snapshot(a: &AgentsState, state: &AppState) -> AgentsSnapshot {
         })
         .collect();
     for c in &config.oauth_conns {
-        let name = if !c.name.trim().is_empty() {
-            c.name.clone()
-        } else {
-            c.provider.label().to_string()
-        };
+        let name = c.display_name();
         catalogue_providers.push(CatalogueProviderSnapshot {
             uuid: c.uuid.clone(),
             name,

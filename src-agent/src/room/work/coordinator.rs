@@ -14,24 +14,29 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::effects::{Audience, Effect};
-use super::finish::{assert_finishable, required_review_references};
-use super::goals::{append_goal, open_trajectory_goals};
-use super::model::{Assignment, ReviewItem, ReviewStatus, Work};
-use super::dispatch::{report_dispatch, review_queue};
-use super::queue::{complete_review_queue, enqueue_claim};
+use super::goals::append_goal;
+use super::model::{Assignment, ReviewItem, Work};
+#[allow(unused_imports)]
+use super::model::ReviewStatus;
+#[allow(unused_imports)]
+use super::queue::enqueue_claim;
+use super::queue::complete_review_queue;
 use super::reconcile::{ReconcileOutcome, Reconciler};
 use super::store::{self, new_id, WorkStore, R};
+use crate::room::policy::{
+    self, BatchCtx, DispatchCtx, Draft, FinishCtx, Gate, GoalCtx, ItemCtx, PresetPolicy,
+};
 use crate::room::registry::RegistryHandle;
 use crate::room::shelf::Shelf;
 use crate::room::transition::Observation;
 use crate::room::types::{
-    covers_references, same_references, validate_references, AssignmentKind, AssignmentStatus, Outcome,
-    Reference, WorkStatus,
+    covers_references, same_references, validate_references, AssignmentKind, AssignmentStatus, Outcome, Reference, WorkStatus,
 };
 
 /// A specialist that fails `group_task_complete` this many times is told to stop calling it.
 const COMPLETE_FAIL_LIMIT: u32 = 2;
-const SPECIALISTS: [&str; 7] = ["red", "re", "reviewer", "researcher", "reporter", "builder", "blue"];
+#[allow(unused_imports)]
+pub(crate) use crate::room::policy::security::SPECIALISTS;
 
 /// Who is calling a tool.
 #[derive(Debug, Clone, PartialEq)]
@@ -50,16 +55,8 @@ pub struct ToolOutcome {
 
 type Out = (Value, Vec<Effect>);
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct AssignmentInput {
-    avatar: String,
-    kind: AssignmentKind,
-    prompt: String,
-    reviews_id: Option<String>,
-    retry_of: Option<String>,
-    references: Option<Vec<Reference>>,
-}
+/// One assignment as the Chief asks for it; the policy owns the shape.
+type AssignmentInput = Draft;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -83,6 +80,9 @@ struct CompleteInput {
 #[serde(deny_unknown_fields)]
 struct FinishInput {
     report: String,
+    /// The Chief has read the clerk's open flags (casual).
+    #[serde(default)]
+    ack_clerk_flags: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -120,23 +120,24 @@ fn validate_delegate(input: &DelegateInput) -> R<()> {
     Ok(())
 }
 
-fn is_production_done(a: &Assignment) -> bool {
-    a.kind.is_production() && a.status == AssignmentStatus::Completed && a.outcome == Some(Outcome::Passed)
-}
-
-fn is_result_ref(key: &str) -> bool {
-    ["claim/", "claims/", "evidence/", "results/", "findings/"].iter().any(|p| key.starts_with(p))
-}
-
 pub struct Coordinator {
     store: WorkStore,
     shelf: Arc<Shelf>,
     registry: Arc<RegistryHandle>,
     complete_fails: Mutex<HashMap<String, u32>>,
     lane_settled: Box<dyn Fn(&str) -> bool + Send + Sync>,
+    policy: Arc<dyn PresetPolicy>,
+    /// The folder the lanes work in. The room daemon reads its git state (never writes it).
+    workspace: Option<std::path::PathBuf>,
+    /// Where the swarm's git runs (ultracode). `None` for a policy with no daemon git.
+    room_git: Option<crate::room::git::RoomGit>,
+    /// Where the lanes keep their conversations, so the next goal's overlay can count them.
+    lanes_dir: Mutex<Option<std::path::PathBuf>>,
 }
 
 impl Coordinator {
+    /// A coordinator under the security policy; [`with_policy`](Self::with_policy)
+    /// picks another.
     pub fn new(store: WorkStore, shelf: Arc<Shelf>, registry: Arc<RegistryHandle>) -> Self {
         Self {
             store,
@@ -144,7 +145,75 @@ impl Coordinator {
             registry,
             complete_fails: Mutex::new(HashMap::new()),
             lane_settled: Box::new(|_| true),
+            policy: Arc::new(policy::security::SecurityPolicy),
+            workspace: None,
+            room_git: None,
+            lanes_dir: Mutex::new(None),
         }
+    }
+
+    /// Tell the coordinator where the lanes' conversations live (the actor does, when it starts).
+    pub fn set_lanes_dir(&self, dir: Option<std::path::PathBuf>) {
+        *self.lanes_dir.lock().unwrap_or_else(|e| e.into_inner()) = dir;
+    }
+
+    /// Tell a policy that runs git where it works: the folder, the repos in it, the room id and the worktrees
+    /// folder. Recorded in the database so the stepper needs only the connection. Other policies ignore it.
+    /// The first root, room id and worktrees folder a room recorded are kept: rewriting them would orphan this
+    /// room's worktrees and branches from the wipe, and a later open that cannot read git still finds where the
+    /// work is. Repos are merged: new ones appear, one no longer found is marked missing, none is forgotten.
+    pub fn with_room_git(mut self, room: Option<crate::room::git::RoomGit>) -> Self {
+        if !matches!(self.policy.host(), crate::room::policy::GitMode::Daemon) {
+            return self;
+        }
+        let recorded = self
+            .store
+            .with_tx(|conn| {
+                self.policy.migrate(conn)?;
+                if let Some(room) = &room {
+                    crate::room::ultra::write_room(conn, room)?;
+                }
+                Ok(crate::room::ultra::room_of(conn))
+            })
+            .ok()
+            .flatten();
+        self.room_git = recorded.or(room);
+        self
+    }
+
+    /// [`with_room_git`](Self::with_room_git) for a room with the one repo `.`.
+    pub fn with_git_env(self, env: Option<crate::room::git::GitEnv>) -> Self {
+        self.with_room_git(env.map(crate::room::git::RoomGit::single))
+    }
+
+    /// Where the swarm's git runs: `Some` for a room that has a swarm, even with no repo in it.
+    pub fn room_git(&self) -> Option<&crate::room::git::RoomGit> {
+        self.room_git.as_ref()
+    }
+
+    /// The room's first repo: the one repo of a room opened inside a repo.
+    pub fn git_env(&self) -> Option<&crate::room::git::GitEnv> {
+        self.room_git.as_ref()?.first()
+    }
+
+    /// The folder the lanes work in, for the branch check and the candidate list.
+    pub fn with_workspace(mut self, workspace: Option<std::path::PathBuf>) -> Self {
+        self.workspace = workspace;
+        self
+    }
+
+    pub fn workspace(&self) -> Option<&std::path::Path> {
+        self.workspace.as_deref()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shelf_for_tests(&self) -> Arc<Shelf> {
+        Arc::clone(&self.shelf)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn registry_for_tests(&self) -> Arc<crate::room::registry::Registry> {
+        self.registry.current()
     }
 
     /// Tell the coordinator whether an avatar's lane is provably idle. A retry of
@@ -152,6 +221,704 @@ impl Coordinator {
     pub fn with_lane_settled(mut self, f: impl Fn(&str) -> bool + Send + Sync + 'static) -> Self {
         self.lane_settled = Box::new(f);
         self
+    }
+
+    /// Run the room under `policy`. A policy that declares checklist slots gets
+    /// its table and one empty row per slot; one that declares none leaves the
+    /// database as it was.
+    pub fn with_policy(mut self, policy: Arc<dyn PresetPolicy>) -> Self {
+        if !policy.checklist().is_empty() {
+            let slots = policy.checklist().to_vec();
+            // A failure here would surface again at the first gate read, which refuses.
+            let _ = self.store.with_tx(|conn| policy::checklist::migrate(conn, &slots));
+        }
+        let _ = self.store.with_tx(|conn| policy.migrate(conn));
+        self.policy = policy;
+        self
+    }
+
+    /// The policy this room runs under; the clerk, actor and router read it here.
+    pub fn policy(&self) -> Arc<dyn PresetPolicy> {
+        Arc::clone(&self.policy)
+    }
+
+    /// The refusal a code-writing action gets now, or `None`. The slot is read
+    /// here, at the moment of action: with `conn` (inside a transaction) or, when
+    /// `None`, in a transaction of its own. A policy that has no kind writing
+    /// code or no hard slot never reads anything.
+    pub fn checklist_refusal(&self, conn: Option<&Connection>, kinds: &[AssignmentKind]) -> Option<String> {
+        if !kinds.iter().any(|k| self.policy.writes_code(*k)) {
+            return None;
+        }
+        self.slot_refusal(conn)
+    }
+
+    /// The same check for a chat lane's write tool, which has no assignment kind.
+    pub fn chat_write_refusal(&self) -> Option<String> {
+        if !self.policy.any_writes_code() {
+            return None;
+        }
+        self.slot_refusal(None)
+    }
+
+    fn slot_refusal(&self, conn: Option<&Connection>) -> Option<String> {
+        let slots = self.policy.checklist();
+        if !slots.iter().any(|s| s.hard) {
+            return None;
+        }
+        match conn {
+            Some(conn) => policy::checklist::refusal(conn, slots),
+            None => self.store.with_tx(|c| Ok(policy::checklist::refusal(c, slots))).unwrap_or_else(|_| Some(policy::checklist::REFUSAL.to_string())),
+        }
+    }
+
+    fn cancel_unstarted_code(&self, conn: &Connection, started: &dyn Fn(&str) -> bool) -> R<()> {
+        if let Some(work) = store::active_work(conn)? {
+            for a in work.assignments.iter().filter(|a| self.policy.writes_code(a.kind) && a.status == AssignmentStatus::Queued && !started(&a.id)) {
+                store::cancel_assignment(conn, &a.id, policy::checklist::GOAL_CLEARED)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The target was cleared: cancel the code assignments that have not started.
+    pub fn cancel_queued_code(&self, started: &dyn Fn(&str) -> bool) {
+        let _ = self.store.with_tx(|conn| self.cancel_unstarted_code(conn, started));
+    }
+
+    /// Whether the store still holds this assignment as one that may start. An
+    /// unknown id counts as pending: only a known settled or cancelled one is refused.
+    pub fn assignment_pending(&self, id: &str) -> bool {
+        self.active_work()
+            .and_then(|w| w.assignments.into_iter().find(|a| a.id == id))
+            .is_none_or(|a| a.status.is_pending())
+    }
+
+    /// The checklist as the clients show it. Empty for a policy with no slots.
+    pub fn checklist_views(&self) -> Vec<policy::target::SlotView> {
+        let slots = self.policy.checklist();
+        if slots.is_empty() {
+            return Vec::new();
+        }
+        self.store.with_tx(|c| Ok(policy::target::views(c, slots))).unwrap_or_default()
+    }
+
+    /// The user's answer to the target card. Only a user frame reaches this; no
+    /// model tool does. Only a policy with a hard target slot (ultracode) takes it.
+    pub fn set_target(&self, target: policy::target::Target, confirm_default_branch: bool) -> Result<policy::target::Target, String> {
+        if !self.policy.checklist().iter().any(|s| s.id == policy::target::SLOT && s.hard) {
+            return Err("This room has no target branch.".to_string());
+        }
+        if !matches!(target.kind.as_str(), "branch" | "new" | "workspace") {
+            return Err(format!("Unknown target kind '{}': use branch, new or workspace.", target.kind));
+        }
+        // The older frame speaks of one repo. With several repos, or a previous goal to clean up, the user
+        // confirms the goal in the terminal.
+        if let Some(room) = self.room_now() {
+            let one = room.repos.len() == 1 && room.repos.contains_key(crate::room::git::DOT);
+            let settled = self.store.with_tx(|c| Ok(crate::room::ultra::goal::state(c) == crate::room::ultra::goal::GoalState::Settled)).unwrap_or(false);
+            if !one || settled {
+                return Err(format!(
+                    "This room has {} repos (or a previous goal to clean up): confirm the goal in the terminal.",
+                    room.repos.len()
+                ));
+            }
+        }
+        let name = target.name.clone().unwrap_or_default();
+        if target.kind != "workspace" && name.trim().is_empty() {
+            return Err("A branch target needs a name.".to_string());
+        }
+        let ws = self.workspace.as_deref();
+        let mut base_sha = None;
+        // A swarm works in worktrees, so any branch may be the target; its tip is the plan's base.
+        {
+            if let Some(ws) = ws.filter(|w| crate::gitx::is_repo(w)) {
+                match target.kind.as_str() {
+                    "branch" => {
+                        base_sha = crate::gitx::rev_parse(ws, &name);
+                        if base_sha.is_none() {
+                            return Err(format!("There is no branch called {name}. Pick an existing branch, or a new one from a commit."));
+                        }
+                        if !confirm_default_branch && crate::gitx::default_branch(ws).as_deref() == Some(name.as_str()) {
+                            return Err(format!("{name} is your default branch. Confirm it to use it as the target."));
+                        }
+                    }
+                    "new" => {
+                        let from = target.from.clone().unwrap_or_default();
+                        base_sha = crate::gitx::rev_parse(ws, &from);
+                        if base_sha.is_none() {
+                            return Err(format!("A new branch needs a commit to start from; '{from}' is not one."));
+                        }
+                        if crate::gitx::list_heads(ws).contains(&name) {
+                            return Err(format!("{name} already exists: pick it as an existing branch instead."));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+        self.store.with_tx(|conn| {
+            if policy::target::locked_by(conn).is_some() {
+                let holding = policy::target::value(conn).and_then(|v| v.name).unwrap_or_else(|| "the workspace".to_string());
+                return Err(crate::room::ultra::goal::goal_locked(&holding));
+            }
+            policy::target::set(conn, &target, base_sha.as_deref(), now)?;
+            // A new goal starts not settled: an old land or drop does not carry over.
+            crate::room::ultra::goal::begin(conn)?;
+            Ok(())
+        })?;
+        Ok(target)
+    }
+
+    /// Empty the slot at the user's request. Refused while a goal holds code work.
+    pub fn clear_target(&self) -> Result<(), String> {
+        if self.policy.checklist().is_empty() {
+            return Err("This room has no target branch.".to_string());
+        }
+        self.store.with_tx(|conn| {
+            if policy::target::locked_by(conn).is_some() {
+                let holding = policy::target::value(conn).and_then(|v| v.name).unwrap_or_else(|| "the workspace".to_string());
+                return Err(crate::room::ultra::goal::goal_locked(&holding));
+            }
+            policy::target::clear(conn)
+        })
+    }
+
+    /// What the target card shows: the checked-out branch and the local ones.
+    pub fn target_ask(&self, reason: &str) -> policy::target::Ask {
+        let mut ask = policy::target::Ask { reason: reason.to_string(), repo: true, ..Default::default() };
+        match self.workspace.as_deref() {
+            None => ask.repo = false,
+            Some(ws) => match crate::gitx::current_branch(ws) {
+                None => ask.repo = false,
+                Some(crate::gitx::Head::Branch(name)) => ask.current = name,
+                Some(crate::gitx::Head::Detached(sha)) => ask.detached = Some(sha),
+            },
+        }
+        if let (true, Some(ws)) = (ask.repo, self.workspace.as_deref()) {
+            ask.default_branch = crate::gitx::default_branch(ws).unwrap_or_default();
+            ask.candidates = crate::gitx::list_heads(ws).into_iter().take(64).collect();
+        }
+        ask
+    }
+
+    /// The room's repos as the database knows them now (the repos a `git init` added show up here).
+    pub fn room_now(&self) -> Option<crate::room::git::RoomGit> {
+        self.room_git.as_ref()?;
+        self.store.with_tx(|c| Ok(crate::room::ultra::room_of(c))).ok().flatten().or_else(|| self.room_git.clone())
+    }
+
+    /// What the goal overlay shows for `draft`, from git as it is now. A fresh token is the caller's to add.
+    pub fn goal_preview(&self, draft: &crate::room::ultra::goal::GoalDraft) -> crate::room::ultra::goal::GoalPreview {
+        let Some(room) = self.room_now() else {
+            return crate::room::ultra::goal::GoalPreview { branch: draft.branch.clone(), refusal: crate::room::ultra::NO_REPOS.to_string(), ..Default::default() };
+        };
+        let lanes_dir = self.lanes_dir.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let foot = crate::room::ultra::goal::Foot { lanes_dir: lanes_dir.as_deref(), shelf: Some(self.shelf.as_ref()) };
+        self.store.with_tx(|c| Ok(crate::room::ultra::goal::preview(c, &room, draft, foot))).unwrap_or_default()
+    }
+
+    // ---- a new goal over a previous one (M16 §9) ----
+
+    /// The user's yes when the previous goal has a footprint: check the draft against git again and, in one
+    /// transaction, keep it as `pending_new_goal` and hold the team. Nothing is deleted yet.
+    pub fn new_goal_begin(&self, draft: &crate::room::ultra::goal::GoalDraft, confirm_default_branch: bool) -> Result<(), String> {
+        if !self.policy.checklist().iter().any(|s| s.id == policy::target::SLOT && s.hard) {
+            return Err("This room has no goals.".to_string());
+        }
+        let room = self.room_now().ok_or_else(|| crate::room::ultra::NO_REPOS.to_string())?;
+        self.store.with_tx(|conn| {
+            let goal = crate::room::ultra::goal::checked(conn, &room, draft, confirm_default_branch)?;
+            crate::room::ultra::goal::begin_new_goal(conn, &crate::room::ultra::goal::PendingNewGoal::of(draft, &goal))
+        })
+    }
+
+    /// The new goal waiting for its cleanup, if the room is part-way through one.
+    pub fn pending_new_goal(&self) -> Option<crate::room::ultra::goal::PendingNewGoal> {
+        self.store.with_tx(|c| Ok(crate::room::ultra::goal::pending_new_goal(c))).ok().flatten()
+    }
+
+    /// Journal one cleanup op per repo of the room (idempotent) and return the ones not yet run. A failed
+    /// op is journaled again, so a retry runs it once more.
+    pub fn new_goal_cleanup_effects(&self, retry_failed: bool) -> Vec<Effect> {
+        let Some(room) = self.room_now() else { return Vec::new() };
+        self.store
+            .with_tx(|conn| {
+                let seq = crate::room::ultra::goal::goal_seq(conn);
+                let mut fx = Vec::new();
+                for (id, env) in &room.repos {
+                    let op = crate::room::git::GitOp {
+                        op_id: crate::room::ultra::goal::cleanup_op_id(seq, id),
+                        kind: crate::room::git::GitKind::CleanupGoal,
+                        args: json!({}),
+                    }
+                    .in_repo(id);
+                    // A repo with nothing of this goal in it needs no git step (its journal row, if any, stays).
+                    let (worktrees, branches) = crate::room::ultra::goal::repo_footprint(env);
+                    if worktrees.is_empty() && branches.is_empty() && crate::room::git::journal::state_of(conn, &op.op_id).is_none() {
+                        continue;
+                    }
+                    if retry_failed && crate::room::git::journal::state_of(conn, &op.op_id).as_deref() == Some(crate::room::git::journal::FAILED) {
+                        conn.execute("DELETE FROM ultra_git_ops WHERE op_id = ?1", [&op.op_id]).map_err(|e| e.to_string())?;
+                    }
+                    if crate::room::git::journal::insert_intent(conn, &op)? {
+                        fx.push(Effect::Git(op));
+                    }
+                }
+                Ok(fx)
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn new_goal_progress(&self) -> crate::room::ultra::goal::CleanupProgress {
+        self.store.with_tx(crate::room::ultra::goal::cleanup_progress).unwrap_or(crate::room::ultra::goal::CleanupProgress::Waiting)
+    }
+
+    /// Every repo is clean: empty the old goal's tables and fill the slot with the new goal, in one
+    /// transaction.
+    pub fn new_goal_reset(&self) -> Result<policy::target::GoalTarget, String> {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+        self.store.with_tx(|conn| {
+            let pending = crate::room::ultra::goal::pending_new_goal(conn).ok_or_else(|| "There is no new goal waiting.".to_string())?;
+            let goal = pending.target();
+            crate::room::ultra::goal::reset_tables(conn, &goal, now)?;
+            Ok(goal)
+        })
+    }
+
+    /// Keep the proposal the user has not answered, so `/target` reopens it prefilled.
+    pub fn save_goal_draft(&self, draft: &crate::room::ultra::goal::GoalDraft) {
+        let _ = self.store.with_tx(|c| crate::room::ultra::goal::save_draft(c, draft));
+    }
+
+    pub fn forget_goal_draft(&self) {
+        let _ = self.store.with_tx(crate::room::ultra::goal::forget_draft);
+    }
+
+    /// The cleanup of the previous goal failed for good: give the new goal up. It stops being pending and
+    /// the team is no longer held; the user confirms again to try once more.
+    pub fn new_goal_abandon(&self) {
+        let _ = self.store.with_tx(|c| {
+            crate::room::ultra::store::meta_del(c, crate::room::ultra::goal::META_PENDING_NEW_GOAL)?;
+            crate::room::ultra::store::meta_del(c, "hold:goal")
+        });
+    }
+
+    /// The draft `/target` opens: the proposal not yet answered, else the goal now in the slot, else the one
+    /// repo (on its checked-out branch).
+    pub fn goal_draft_now(&self) -> crate::room::ultra::goal::GoalDraft {
+        if let Some(saved) = self.store.with_tx(|c| Ok(crate::room::ultra::goal::saved_draft(c))).ok().flatten() {
+            return saved;
+        }
+        let room = self.room_now();
+        let current = self.store.with_tx(|c| Ok(policy::target::goal_of(c))).ok().flatten();
+        if let Some(goal) = current {
+            return crate::room::ultra::goal::GoalDraft { branch: goal.branch, scope: goal.scope, ..Default::default() };
+        }
+        let Some(room) = room else { return Default::default() };
+        let mut draft = crate::room::ultra::goal::GoalDraft::default();
+        if room.repos.len() == 1 {
+            if let Some((id, env)) = room.repos.iter().next() {
+                draft.scope = vec![id.clone()];
+                if let Some(crate::gitx::Head::Branch(name)) = crate::gitx::current_branch(&env.repo) {
+                    draft.branch = name;
+                }
+            }
+        }
+        draft
+    }
+
+    /// The user's yes to a goal overlay. The draft is checked against git again here, so the slot holds
+    /// what the daemon saw now. `Err` is the refusal, in the user's words, with nothing written.
+    pub fn set_goal(&self, draft: &crate::room::ultra::goal::GoalDraft, confirm_default_branch: bool) -> Result<policy::target::GoalTarget, String> {
+        if !self.policy.checklist().iter().any(|s| s.id == policy::target::SLOT && s.hard) {
+            return Err("This room has no goals.".to_string());
+        }
+        let room = self.room_now().ok_or_else(|| crate::room::ultra::NO_REPOS.to_string())?;
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+        self.store.with_tx(|conn| {
+            let goal = crate::room::ultra::goal::checked(conn, &room, draft, confirm_default_branch)?;
+            policy::target::set_goal(conn, &goal, now)?;
+            crate::room::ultra::goal::begin(conn)?;
+            Ok(goal)
+        })
+    }
+
+    /// The chief empties the slot. Allowed whenever no goal work is in flight; nothing is cleaned.
+    pub fn clear_goal_by_chief(&self) -> Result<(), String> {
+        if self.policy.checklist().is_empty() {
+            return Err("This room has no goals.".to_string());
+        }
+        self.store.with_tx(|conn| {
+            if crate::room::ultra::goal::state(conn) == crate::room::ultra::goal::GoalState::InFlight {
+                let branch = policy::target::goal_of(conn).map(|g| g.branch).unwrap_or_default();
+                return Err(crate::room::ultra::goal::goal_locked(&branch));
+            }
+            policy::target::clear(conn)
+        })
+    }
+
+    /// The refusal text while a goal has work in flight, else `None`.
+    pub fn goal_locked(&self) -> Option<String> {
+        self.store
+            .with_tx(|c| {
+                Ok((crate::room::ultra::goal::state(c) == crate::room::ultra::goal::GoalState::InFlight)
+                    .then(|| crate::room::ultra::goal::goal_locked(&policy::target::goal_of(c).map(|g| g.branch).unwrap_or_default())))
+            })
+            .ok()
+            .flatten()
+    }
+
+    /// Whether the chief's chat lane may run git in bash now: an ultracode room with no goal in flight.
+    pub fn chief_git_allowed(&self) -> bool {
+        self.room_git.is_some() && self.store.with_tx(|c| Ok(crate::room::ultra::goal::state(c) != crate::room::ultra::goal::GoalState::InFlight)).unwrap_or(false)
+    }
+
+    /// The add-on to the chief's prompt for the goal's state. Empty for a policy with none.
+    pub fn chief_addon(&self) -> String {
+        let registry = self.registry.current();
+        self.store.with_tx(|c| Ok(self.policy.chief_addon(c, &registry))).ok().flatten().unwrap_or_default()
+    }
+
+    /// Look for repos again below the root (after a `git init`) and record the new ones. Nothing changes
+    /// for a room opened inside a repo.
+    pub fn rediscover(&self) -> Result<usize, String> {
+        let Some(cur) = self.room_now() else { return Err(crate::room::ultra::NO_REPOS.to_string()) };
+        if cur.repos.contains_key(crate::room::git::DOT) {
+            return Ok(cur.repos.len());
+        }
+        let mut room = crate::room::git::RoomGit::empty(cur.root.clone(), cur.room8.clone(), cur.worktrees_dir.clone());
+        match crate::gitx::run_ok(&cur.root, &["rev-parse", "--show-toplevel"]).map(|t| t.trim().to_string()).ok().filter(|t| !t.is_empty()) {
+            // The root itself became a repo: the room is now opened inside one.
+            Some(top) => room = room.with_repo(crate::room::git::DOT, std::path::PathBuf::from(top)),
+            None => {
+                for (id, path) in crate::room::git::discover::discover_repos(&cur.root).repos {
+                    room = room.with_repo(&id, path);
+                }
+            }
+        }
+        self.store.with_tx(|conn| {
+            crate::room::ultra::write_room(conn, &room)?;
+            Ok(crate::room::ultra::room_of(conn).map_or(0, |r| r.repos.len()))
+        })
+    }
+
+    /// A refusal for a work lane's write, edit, delete or bash call, from what its
+    /// assignment is: an investigation only reads, and a coder confined to its
+    /// `owned_paths` stays inside them. `None` lets the call through.
+    pub fn lane_write_refusal(&self, assignment_id: &str, tool: &str, args: &Value) -> Option<String> {
+        if !policy::checklist::WRITE_TOOLS.contains(&tool) {
+            return None;
+        }
+        let found = self
+            .store
+            .with_tx(|conn| {
+                let Some(work) = store::active_work(conn)? else { return Ok(None) };
+                let Some(a) = work.assignments.into_iter().find(|a| a.id == assignment_id) else { return Ok(None) };
+                let owned = policy::paths::of(conn, &a.id);
+                Ok(Some((a, owned)))
+            })
+            .ok()
+            .flatten()?;
+        let (assignment, owned) = found;
+        if self.policy.read_only_kind(assignment.kind) {
+            return Some(policy::casual::READ_ONLY_REFUSAL.to_string());
+        }
+        let registry = self.registry.current();
+        if tool != "bash" && !owned.is_empty() && self.policy.confines_writes(&registry) {
+            let path = args.get("path").and_then(Value::as_str)?;
+            if !policy::paths::covers(&owned, path, self.workspace.as_deref()) {
+                return Some(format!("Refused: {} owns {} only", assignment.avatar, owned.join(", ")));
+            }
+        }
+        None
+    }
+
+    /// What a chat lane's write is refused with when the policy keeps chat lanes read-only.
+    pub fn chat_lane_refusal(&self) -> Option<String> {
+        self.policy.chat_lanes_read_only().then(|| policy::ultracode::CHAT_REFUSAL.to_string())
+    }
+
+    /// The chief's plan (`put_plan`). It is checked and recorded in one transaction; a refusal
+    /// writes nothing, and the journal row for the integration branch exists only on success.
+    pub fn put_plan(&self, args: &Value) -> ToolOutcome {
+        let registry = self.registry.current();
+        let run = |dry: bool| {
+            self.store.with_tx(|conn| {
+                self.policy.put_plan(&policy::PlanCtx { conn, shelf: &self.shelf, registry: &registry, workspace: self.workspace.as_deref(), args, dry })
+            })
+        };
+        // Check without writing, put the plan record (a stale revision fails the call whole), then
+        // record the rows and the journal intent in one transaction.
+        let result = run(true).and_then(|(record, _)| {
+            self.shelf.call("put_plan", &record).map_err(|e| e.0)?;
+            run(false)
+        });
+        match result {
+            Ok((value, effects)) => ToolOutcome { value, effects },
+            Err(error) => ToolOutcome { value: json!({ "error": error }), effects: Vec::new() },
+        }
+    }
+
+    /// The check before a lane's shelf write lands. `Some` is the refusal the lane reads.
+    pub fn pre_publish(&self, avatar: &str, assignment_id: &str, tool: &str, args: &Value) -> Option<String> {
+        self.store
+            .with_tx(|conn| {
+                let Some(work) = store::active_work(conn)? else { return Ok(None) };
+                Ok(self.policy.pre_publish(conn, &work, avatar, assignment_id, tool, args).err())
+            })
+            .unwrap_or(None)
+    }
+
+    /// A daemon git op finished. Settles the journal and moves its task on.
+    pub fn git_done(&self, op_id: &str, result: &Result<Value, String>) -> Vec<Effect> {
+        let registry = self.registry.current();
+        let effects = self.store.with_tx(|conn| self.policy.git_done(conn, &self.shelf, &registry, op_id, result)).unwrap_or_default();
+        if self.room_git.is_some() {
+            crate::room::ultra::flush_outbox(&self.store, &self.shelf);
+        }
+        effects
+    }
+
+    /// The user's yes to the land prompt: journal a `Land` and return its Effect. `Err` is the refusal, in
+    /// the user's words, with nothing written. `confirm_default_branch` is the separate yes for the
+    /// repository's default branch.
+    pub fn land(&self, confirm_default_branch: bool) -> Result<Vec<Effect>, String> {
+        // The repos as the database knows them now: a `git init` after the room opened added one.
+        let env = self.room_now().and_then(|r| r.first().cloned()).ok_or_else(|| crate::room::ultra::NO_REPOS.to_string())?;
+        self.store.with_tx(|conn| crate::room::ultra::land::start(conn, &env, confirm_default_branch))
+    }
+
+    /// What the land prompt shows, or `None` when this room has nothing to land.
+    pub fn land_summary(&self) -> Option<crate::room::ultra::land::Summary> {
+        self.room_git.as_ref()?;
+        self.store.with_tx(crate::room::ultra::land::summary).ok().flatten()
+    }
+
+    /// The key of the goal whose spend the swarm's tasks show: the goal that owns the first task (it may
+    /// have finished), else the active one.
+    pub fn spend_goal(&self) -> Option<String> {
+        self.store
+            .with_tx(|conn| {
+                if let Some(t) = crate::room::ultra::store::all_tasks(conn)?.first() {
+                    if let Some(w) = store::work_by_id(conn, &t.work_id)? {
+                        return Ok(Some(w.key));
+                    }
+                }
+                Ok(store::active_work(conn)?.map(|w| w.key))
+            })
+            .ok()
+            .flatten()
+    }
+
+    /// The swarm picture for the status frame. `None` in a room with no daemon git.
+    pub fn swarm_status(&self) -> Option<Box<crate::room::ultra::swarm::SwarmStatus>> {
+        self.room_git.as_ref()?;
+        let mut status = self.store.with_tx(crate::room::ultra::swarm::build).ok().flatten()?;
+        status.resources = Some((&crate::room::heavy::resources()).into());
+        Some(Box::new(status))
+    }
+
+    // ---- the user's inputs to the swarm (`/tasks`). User frames only: `call` has no arm for them. ----
+
+    fn user_act(&self, action: &str, f: impl FnOnce(&Connection) -> R<crate::room::ultra::user::Outcome>) -> crate::room::ultra::user::Outcome {
+        use crate::room::ultra::user::{Outcome, TaskActionResult};
+        if self.room_git.is_none() {
+            return Outcome { result: TaskActionResult::refused(action, "", "This room has no swarm."), ..Default::default() };
+        }
+        self.store.with_tx(f).unwrap_or_else(|e| Outcome { result: TaskActionResult::refused(action, "", e), ..Default::default() })
+    }
+
+    /// Hold (`on`) or resume one task.
+    pub fn hold_task(&self, id: &str, on: bool) -> crate::room::ultra::user::TaskActionResult {
+        let action = if on { "hold" } else { "resume" };
+        self.user_act(action, |c| Ok(crate::room::ultra::user::Outcome { result: crate::room::ultra::user::hold_task(c, id, on)?, ..Default::default() })).result
+    }
+
+    /// Hold (`on`) or resume the whole goal.
+    pub fn hold_goal(&self, on: bool) -> crate::room::ultra::user::TaskActionResult {
+        let action = if on { "hold_goal" } else { "resume_goal" };
+        self.user_act(action, |c| Ok(crate::room::ultra::user::Outcome { result: crate::room::ultra::user::hold_goal(c, on)?, ..Default::default() })).result
+    }
+
+    pub fn drop_task(&self, id: &str, reason: &str) -> crate::room::ultra::user::Outcome {
+        self.user_act("drop", |c| crate::room::ultra::user::drop_task(c, id, reason))
+    }
+
+    pub fn drop_goal(&self, reason: &str) -> crate::room::ultra::user::Outcome {
+        self.user_act("drop_goal", |c| crate::room::ultra::user::drop_goal(c, reason))
+    }
+
+    pub fn retry_task(&self, id: &str, note: &str) -> crate::room::ultra::user::Outcome {
+        self.user_act("retry", |c| crate::room::ultra::user::retry_task(c, id, note))
+    }
+
+    /// What the user holds now.
+    pub fn holds(&self) -> crate::room::ultra::user::Holds {
+        if self.room_git.is_none() {
+            return Default::default();
+        }
+        self.store.with_tx(crate::room::ultra::user::Holds::load).unwrap_or_default()
+    }
+
+    /// A task's frozen diff (`round` counts from 0; default the latest).
+    pub fn task_diff(&self, id: &str, round: Option<usize>) -> crate::room::ultra::user::TaskDiffView {
+        let fail = |error: String| crate::room::ultra::user::TaskDiffView { task: id.to_string(), error, ..Default::default() };
+        if self.room_git.is_none() {
+            return fail("This room has no swarm.".to_string());
+        }
+        self.store.with_tx(|c| crate::room::ultra::user::task_diff(c, &self.shelf, id, round)).unwrap_or_else(fail)
+    }
+
+    /// Why a task is where it is.
+    pub fn task_why(&self, id: &str) -> crate::room::ultra::user::TaskWhyView {
+        let fail = |error: String| crate::room::ultra::user::TaskWhyView { task: id.to_string(), error, ..Default::default() };
+        if self.room_git.is_none() {
+            return fail("This room has no swarm.".to_string());
+        }
+        self.store.with_tx(|c| crate::room::ultra::user::task_why(c, &self.shelf, id)).unwrap_or_else(fail)
+    }
+
+    /// The tasks of an ultracode room by id, for the `progress/` folder. Empty in any other room. Reads no history.
+    pub fn progress_rows(&self) -> Vec<crate::room::ultra::progress::ProgressRow> {
+        if self.room_git.is_none() {
+            return Vec::new();
+        }
+        self.store.with_tx(crate::room::ultra::progress::rows).unwrap_or_default()
+    }
+
+    /// One task's timeline, built now from the room's records. `None` when the room has no swarm or no such task.
+    pub fn progress_text(&self, id: &str) -> Option<String> {
+        self.room_git.as_ref()?;
+        self.store.with_tx(|c| crate::room::ultra::progress::render(c, &self.shelf, id)).ok().flatten()
+    }
+
+    /// The `progress/` entries a `shelf_find` query matches, as the finder shows them. Timelines are built only for a query.
+    pub fn progress_hits(&self, query: &str) -> Vec<serde_json::Value> {
+        if self.room_git.is_none() {
+            return Vec::new();
+        }
+        let query = query.to_lowercase();
+        let terms: Vec<&str> = query.split_whitespace().collect();
+        let hits = self.store.with_tx(|c| {
+            let rows = crate::room::ultra::progress::rows(c)?;
+            Ok(rows.into_iter().filter(|r| crate::room::ultra::progress::matches(c, &self.shelf, r, &terms)).collect::<Vec<_>>())
+        });
+        hits.unwrap_or_default()
+            .into_iter()
+            .map(|r| serde_json::json!({ "type": "progress", "key": format!("{}{}", crate::room::ultra::progress::PREFIX, r.id), "title": r.title, "snippet": r.phase }))
+            .collect()
+    }
+
+    /// What `/land` would do, from the same check the real land runs.
+    pub fn land_dry_run(&self) -> Result<crate::room::ultra::land::DryRun, String> {
+        if self.room_git.is_none() {
+            return Err(crate::room::ultra::NO_REPOS.to_string());
+        }
+        self.store.with_tx(crate::room::ultra::land::dry_run)
+    }
+
+    /// Why the chief may not offer the land now (what is still open), or `None` when the goal is landable:
+    /// every task integrated or dropped with at least one integrated, and nothing in flight.
+    pub fn land_offer_refusal(&self) -> Option<String> {
+        self.land_offer_state().0
+    }
+
+    /// The refusal for a land offer and a fingerprint of the tasks' phases: a change of either closes an open offer.
+    pub fn land_offer_state(&self) -> (Option<String>, String) {
+        if self.room_git.is_none() {
+            return (Some(crate::room::ultra::NO_REPOS.to_string()), String::new());
+        }
+        let out = self.store.with_tx(|conn| {
+            use crate::room::ultra::store::{self as st, phase};
+            let tasks = st::all_tasks(conn)?;
+            let key = tasks.iter().map(|t| format!("{}:{}", t.id, t.phase)).collect::<Vec<_>>().join(",");
+            if crate::room::ultra::goal::settled_how(conn) == Some("landed") {
+                return Ok((Some("This work is already landed.".to_string()), key));
+            }
+            let open: Vec<&str> = tasks.iter().filter(|t| !matches!(t.phase.as_str(), phase::INTEGRATED | phase::DROPPED)).map(|t| t.id.as_str()).collect();
+            if !open.is_empty() {
+                return Ok((Some(format!("The goal is not finished: {} still open ({}). Offer the land once every task is integrated or dropped.", open.len(), open.join(", "))), key));
+            }
+            Ok((crate::room::ultra::land::refusal(conn)?, key))
+        });
+        out.unwrap_or_else(|e| (Some(format!("could not read the goal: {e}")), String::new()))
+    }
+
+    /// The land prompt, or the refusal in the user's words.
+    pub fn land_prompt(&self) -> Result<crate::room::ultra::land::Summary, String> {
+        if self.room_git.is_none() {
+            return Err(crate::room::ultra::NO_REPOS.to_string());
+        }
+        self.store.with_tx(|conn| {
+            if let Some(why) = crate::room::ultra::land::refusal(conn)? {
+                return Err(why);
+            }
+            crate::room::ultra::land::summary(conn)?.ok_or_else(|| "There is nothing to land.".to_string())
+        })
+    }
+
+    /// Settle the journal after a crash. Runs before the first reconcile.
+    pub fn recover(&self) -> Vec<Effect> {
+        let registry = self.registry.current();
+        self.store.with_tx(|conn| self.policy.recover(conn, &self.shelf, &registry)).unwrap_or_default()
+    }
+
+    /// Where an avatar's tools are rooted now. Read on every tool call.
+    pub fn lane_root(&self, avatar: &str) -> crate::room::ultra::LaneRoot {
+        if self.room_git.is_none() {
+            return crate::room::ultra::LaneRoot::Primary;
+        }
+        let registry = self.registry.current();
+        self.store
+            .with_tx(|conn| Ok(self.policy.lane_root(conn, &registry, avatar)))
+            .unwrap_or(crate::room::ultra::LaneRoot::Denied)
+    }
+
+    /// Mark a journal row failed when its Effect was dropped before it ran (the hard check).
+    pub fn fail_git_op(&self, op_id: &str, why: &str) {
+        let _ = self.store.with_tx(|conn| {
+            use crate::room::git::{journal, GitKind};
+            journal::settle(conn, op_id, journal::FAILED, why)?;
+            // A lane that was being prepared goes back to the queue; nothing was started for it.
+            if let Some(row) = journal::get(conn, op_id)?.filter(|r| r.op.kind == GitKind::PrepareLane) {
+                crate::room::ultra::store::release(conn, row.op.arg("task"))?;
+            }
+            Ok(())
+        });
+    }
+
+    /// A lane stopped at its spend limit: close its unfinished assignment as failed (a cancelled
+    /// one would cancel the whole goal) and, for an ultracode code run, hand the task back to the
+    /// queue with its branch and worktree kept. Returns the task id when one went back.
+    pub fn requeue_for_budget(&self, assignment_id: &str, why: &str) -> Option<String> {
+        let found = self.active_work().and_then(|w| w.assignments.into_iter().find(|a| a.id == assignment_id));
+        self.store
+            .with_tx(|conn| {
+                let Some(a) = found else { return Ok(None) };
+                // A lane that already submitted its result has nothing to hand back.
+                if !a.status.is_pending() || a.status == crate::room::types::AssignmentStatus::Submitted || a.result.is_some() {
+                    return Ok(None);
+                }
+                store::set_assignment_status(conn, assignment_id, crate::room::types::AssignmentStatus::Failed)?;
+                let _ = why;
+                match crate::room::ultra::task_of_key(&a.dispatch_key) {
+                    Some(("code", task)) => {
+                        let task = task.to_string();
+                        crate::room::ultra::store::release(conn, &task)?;
+                        Ok(Some(task))
+                    }
+                    _ => Ok(None),
+                }
+            })
+            .ok()
+            .flatten()
+    }
+
+    /// Cancel a queued assignment whose start was refused by the checklist.
+    pub fn cancel_for_checklist(&self, assignment_id: &str, text: &str) {
+        let _ = self.store.with_tx(|conn| store::cancel_assignment(conn, assignment_id, text));
     }
 
     pub fn store(&self) -> &WorkStore {
@@ -169,36 +936,25 @@ impl Coordinator {
         now_ms: u64,
     ) -> R<ReconcileOutcome> {
         let registry = self.registry.current();
-        reconciler.tick_with(&self.store, observe, now_ms, |conn, work| {
-            let mut effects = review_queue(conn, &self.shelf, &registry, work, &lane_idle)?;
-            effects.extend(report_dispatch(conn, &self.shelf, &registry, work, &lane_idle)?);
-            Ok(effects)
-        })
+        reconciler.tick_with_signals(
+            &self.store,
+            observe,
+            now_ms,
+            |conn, work| self.policy.dispatch(&DispatchCtx { conn, shelf: &self.shelf, registry: &registry, work, lane_idle: &lane_idle }),
+            |conn, work| self.policy.task_signals(conn, work),
+        )
     }
 
     /// A probe lane just wrote to the shelf. If it was a claim or its evidence,
     /// queue the claim for review now instead of waiting for the lane to end.
     /// Returns why the claim was not queued, so the lane can fix it.
     pub fn on_publish(&self, avatar: &str, assignment_id: &str, tool: &str, args: &Value) -> Option<String> {
-        let claim_key = match tool {
-            "put_claim" => args.get("key"),
-            "put_evidence" => args.get("claim_key"),
-            _ => return None,
-        }?
-        .as_str()?
-        .to_string();
         self.store
             .with_tx(|conn| {
                 let Some(work) = store::active_work(conn)? else {
                     return Ok(None);
                 };
-                let source = work.assignments.iter().find(|a| {
-                    a.id == assignment_id && a.avatar == avatar && a.kind == AssignmentKind::Probe && a.status.is_pending()
-                });
-                match source {
-                    Some(source) => enqueue_claim(conn, &self.shelf, source, &claim_key),
-                    None => Ok(None),
-                }
+                self.policy.on_publish(conn, &self.shelf, &work, avatar, assignment_id, tool, args)
             })
             .unwrap_or(None)
     }
@@ -214,7 +970,18 @@ impl Coordinator {
 
     fn dispatch(&self, caller: &Caller, tool: &str, args: &Value) -> R<Out> {
         match tool {
-            "group_status" => self.store.with_tx(|c| self.status(c)),
+            "group_status" => {
+                let task = args.get("task").and_then(Value::as_str).map(str::to_string);
+                self.store.with_tx(|c| self.status(c, task.as_deref()))
+            }
+            "task_retry" => {
+                require_chief(caller, "Only the coordinator may retry a task")?;
+                let retried = self.store.with_tx(|c| self.policy.task_retry(c, args))?;
+                // The runs the retry closed are stopped at their turn boundary, like the user's retry does.
+                let mut effects: Vec<Effect> = retried.closed.into_iter().map(|c| Effect::StopLane { assignment: c.assignment, avatar: c.avatar }).collect();
+                effects.extend(retried.effects);
+                Ok((retried.value, effects))
+            }
             "group_nudge" => {
                 require_chief(caller, "Only the coordinator may nudge")?;
                 let input: NudgeInput = parse(args)?;
@@ -273,12 +1040,10 @@ impl Coordinator {
     }
 
     fn open_goals(&self) -> R<Vec<String>> {
-        let rows = self.shelf.scan("trajectory/").map_err(|e| e.0)?;
-        let contents: Vec<String> = rows.into_iter().filter_map(|r| r.content).collect();
-        Ok(open_trajectory_goals(&contents))
+        super::goals::open_goals_of(&self.shelf)
     }
 
-    fn status(&self, conn: &Connection) -> R<Out> {
+    fn status(&self, conn: &Connection, task: Option<&str>) -> R<Out> {
         let active = store::active_work(conn)?;
         let queue: Vec<ReviewItem> = match &active {
             Some(w) => store::review_items(conn, &w.id)?,
@@ -288,10 +1053,24 @@ impl Coordinator {
             Some(w) => Some(w),
             None => store::latest_work(conn)?,
         };
-        Ok((
-            json!({ "confirmationQueue": queue, "openGoals": self.open_goals()?, "work": work }),
-            Vec::new(),
-        ))
+        let load = crate::room::heavy::resources();
+        let resources = json!({
+            "slots": load.slots, "busy": load.busy, "waiting": load.waiting,
+            "mem_available_gb": load.mem_available_gb, "events": load.events,
+        });
+        // A preset with tasks adds them to the answer and keeps the assignment prompts to their first line.
+        let tasks = self.policy.task_status(conn, &self.shelf, task)?;
+        let mut work = json!(work);
+        if tasks.is_some() {
+            crate::room::ultra::chief_view::cut_prompts(&mut work);
+        }
+        let mut status = json!({ "confirmationQueue": queue, "openGoals": self.open_goals()?, "work": work, "resources": resources });
+        if let (Some(extra), Some(map)) = (tasks, status.as_object_mut()) {
+            if let Some(extra) = extra.as_object() {
+                map.extend(extra.clone());
+            }
+        }
+        Ok((status, Vec::new()))
     }
 
     fn nudge(&self, conn: &Connection, input: NudgeInput) -> R<Out> {
@@ -323,36 +1102,21 @@ impl Coordinator {
     }
 
     fn delegate(&self, conn: &Connection, input: DelegateInput) -> R<Out> {
+        // Gate 1: code work waits for a hard checklist slot, before anything is written.
+        let kinds: Vec<AssignmentKind> = input.assignments.iter().map(|a| a.kind).collect();
+        if let Some(refusal) = self.checklist_refusal(Some(conn), &kinds) {
+            return Err(refusal);
+        }
         let previous = store::work_by_key(conn, &input.goal_key)?;
         let active = store::active_work(conn)?;
-        let follow_up_probe = previous.is_some()
-            && input
-                .assignments
-                .iter()
-                .all(|a| matches!(a.kind, AssignmentKind::Probe | AssignmentKind::Investigation));
-        if let Some(prev) = &previous {
-            let only_follow_ups = input
-                .assignments
-                .iter()
-                .all(|a| matches!(a.kind, AssignmentKind::Verification | AssignmentKind::Report) || a.retry_of.is_some());
-            if prev.prompt != input.goal && !follow_up_probe && !only_follow_ups {
-                return Err(format!(
-                    "Goal key '{}' already names different work. Continue its original goal or finish it before starting another goal.",
-                    input.goal_key
-                ));
-            }
-            if prev.status != WorkStatus::Active {
-                return Err(format!("Goal '{}' is closed. Pick a new goal_key for follow-up work.", input.goal_key));
-            }
-        }
-        if let Some(act) = &active {
-            if act.key != input.goal_key {
-                return Err(format!(
-                    "Continue active goal_key '{}' for verification, reporting, and retries. Do not finish the goal before verifying it.",
-                    act.key
-                ));
-            }
-        }
+        let plan = self.policy.check_goal(&GoalCtx {
+            goal_key: &input.goal_key,
+            goal: &input.goal,
+            batch: &input.assignments,
+            previous: previous.as_ref(),
+            active: active.as_ref(),
+        })?;
+        let follow_up_probe = plan.follow_up_probe;
         let mut work: Work = match previous {
             Some(w) => w,
             None => store::insert_work(conn, &input.goal_key, &input.goal)?,
@@ -382,62 +1146,8 @@ impl Coordinator {
             return Ok((json!({ "assignments": replay, "replayed": true }), effects));
         }
 
-        let pending: Vec<&Assignment> = work.assignments.iter().filter(|a| a.status.is_pending()).collect();
-
-        if input.assignments.iter().any(|a| a.kind == AssignmentKind::Verification && a.retry_of.is_none()) {
-            let items: Vec<ReviewItem> = store::review_items(conn, &work.id)?
-                .into_iter()
-                .filter(|i| i.status != ReviewStatus::Superseded)
-                .collect();
-            if items.iter().any(|i| i.status != ReviewStatus::Completed) {
-                return Ok((
-                    json!({
-                        "pending": true,
-                        "note": "The confirmation queue owns these reviews and returned-claim follow-ups. Do not dispatch duplicate verification. Use group_status for failed items and retry_of for a failed review; otherwise end this turn and wait for queue progress."
-                    }),
-                    Vec::new(),
-                ));
-            }
-            let requested: Vec<Reference> = input
-                .assignments
-                .iter()
-                .flat_map(|a| match &a.references {
-                    Some(refs) => refs.clone(),
-                    None => work
-                        .assignments
-                        .iter()
-                        .filter(|s| is_production_done(s))
-                        .flat_map(|s| required_review_references(&s.references))
-                        .collect(),
-                })
-                .collect();
-            if !items.is_empty()
-                && !requested.is_empty()
-                && requested
-                    .iter()
-                    .all(|r| items.iter().any(|i| i.references.iter().any(|o| o.key == r.key && o.revision >= r.revision)))
-            {
-                return Err("These claim/evidence revisions are already verified by the confirmation queue. Continue reporting or group_finish; do not review them again.".to_string());
-            }
-        }
-
-        if !pending.is_empty() {
-            // A running batch may take more probe/investigation work for idle avatars; anything else waits.
-            // This returns instead of failing so the Chief's turn ends and it is woken when the batch settles.
-            let additive = input
-                .assignments
-                .iter()
-                .all(|a| matches!(a.kind, AssignmentKind::Probe | AssignmentKind::Investigation));
-            let no_busy_duplicate = input.assignments.iter().all(|a| !pending.iter().any(|p| p.avatar == a.avatar));
-            if !additive || !no_busy_duplicate {
-                return Ok((
-                    json!({
-                        "pending": true,
-                        "note": "A batch is still running. End your turn now — you are woken automatically when it settles or needs attention. To add parallel work mid-batch, dispatch only probe/investigation to idle specialists (one assignment per avatar)."
-                    }),
-                    Vec::new(),
-                ));
-            }
+        if let Gate::Defer(value) = self.policy.queue_gate(&BatchCtx { conn, work: &work, batch: &input.assignments })? {
+            return Ok((value, Vec::new()));
         }
 
         let mut avatars: Vec<&str> = input.assignments.iter().map(|a| a.avatar.as_str()).collect();
@@ -458,14 +1168,7 @@ impl Coordinator {
             }
         }
 
-        if work.assignments.is_empty() {
-            if input.assignments.iter().any(|a| a.kind == AssignmentKind::Report) {
-                return Err("Manager report follows verification; start a probe first".to_string());
-            }
-            if !input.assignments.iter().any(|a| matches!(a.kind, AssignmentKind::Probe | AssignmentKind::Execution)) {
-                return Err("Start a probe or an execution; Reviewer verifies the published results afterward".to_string());
-            }
-        }
+        self.policy.check_first_batch(&work, &input.assignments)?;
 
         let existing = work.assignments.clone();
         let registry = self.registry.current();
@@ -485,101 +1188,16 @@ impl Coordinator {
                 store::set_assignment_status(conn, &old.id, AssignmentStatus::Superseded)?;
             }
 
-            // The avatar's role decides what it may take.
-            let role = registry.avatar(&item.avatar).map(|a| a.role.as_str());
-            if role == Some("clerk") {
-                return Err("The Clerk keeps its own loop".to_string());
-            }
-            if !role.is_some_and(|r| SPECIALISTS.contains(&r)) || role.and_then(|r| registry.role(r)).is_none() {
-                return Err("Specialist membership required".to_string());
-            }
-            if !role.is_some_and(|r| item.kind.allows(r)) {
-                return Err(match item.kind {
-                    AssignmentKind::Probe => "Only Lab Red or Lab RE may take probe",
-                    AssignmentKind::Investigation => "Only Reviewer, Lab Researcher or Lab Blue may take investigation",
-                    AssignmentKind::Verification => "Only Reviewer may take verification",
-                    AssignmentKind::Report => "Only Lab Reporter may take report",
-                    AssignmentKind::Execution => "Only Lab Builder or Lab Blue may take execution",
-                }
-                .to_string());
-            }
+            self.policy.check_item(&mut ItemCtx {
+                conn,
+                shelf: &self.shelf,
+                registry: &registry,
+                existing: &existing,
+                item: &mut item,
+                workspace: self.workspace.as_deref(),
+            })?;
 
-            match item.kind {
-                AssignmentKind::Verification => {
-                    let reviewed_id = item
-                        .reviews_id
-                        .clone()
-                        .or_else(|| existing.iter().find(|a| is_production_done(a)).map(|a| a.id.clone()));
-                    item.reviews_id = reviewed_id.clone();
-                    let reviewed = existing
-                        .iter()
-                        .find(|a| Some(&a.id) == reviewed_id.as_ref() && is_production_done(a))
-                        .filter(|a| a.avatar != item.avatar)
-                        .ok_or("Verification must follow completed independent probe")?;
-                    let mut snapshot = match &item.references {
-                        Some(refs) => refs.clone(),
-                        None => {
-                            let mut by_key: Vec<Reference> = Vec::new();
-                            for r in existing.iter().filter(|a| is_production_done(a)).flat_map(|a| a.references.iter()) {
-                                match by_key.iter_mut().find(|k| k.key == r.key) {
-                                    Some(slot) => *slot = r.clone(),
-                                    None => by_key.push(r.clone()),
-                                }
-                            }
-                            for r in &mut by_key {
-                                if let Some(row) = self.shelf.peek(&r.key).map_err(|e| e.0)? {
-                                    r.revision = row.revision.max(0) as u64;
-                                }
-                            }
-                            by_key
-                        }
-                    };
-                    snapshot.sort_by(|a, b| a.key.cmp(&b.key));
-                    if snapshot.is_empty() {
-                        return Err("Verification requires published claim, evidence, or result references".to_string());
-                    }
-                    if !snapshot.iter().any(|r| is_result_ref(&r.key)) {
-                        return Err("Reviewer needs published claims, evidence, or results before verification; an asset map alone is not ready for review".to_string());
-                    }
-                    if !covers_references(&reviewed.references, &snapshot) {
-                        return Err("Review must cover every published result key at its current revision".to_string());
-                    }
-                    self.shelf.verify_references(&snapshot).map_err(|e| e.0)?;
-                    item.references = Some(snapshot);
-                    for old in existing.iter().filter(|a| {
-                        a.kind == AssignmentKind::Investigation
-                            && a.avatar == item.avatar
-                            && !a.status.is_pending()
-                            && a.status != AssignmentStatus::Superseded
-                    }) {
-                        store::set_assignment_status(conn, &old.id, AssignmentStatus::Superseded)?;
-                    }
-                }
-                AssignmentKind::Report => {
-                    let verified = existing
-                        .iter()
-                        .find(|a| {
-                            Some(&a.id) == item.reviews_id.as_ref()
-                                && a.kind == AssignmentKind::Verification
-                                && a.status == AssignmentStatus::Completed
-                                && a.outcome == Some(Outcome::Passed)
-                        })
-                        .filter(|a| a.avatar != item.avatar)
-                        .ok_or("Manager report must follow a completed independent verification")?;
-                    let snapshot = item.references.clone().unwrap_or_else(|| verified.references.clone());
-                    self.shelf.verify_references(&snapshot).map_err(|e| e.0)?;
-                }
-                _ => {
-                    if item.reviews_id.is_some() {
-                        return Err("Only verification or report can reference prior work".to_string());
-                    }
-                    if item.references.is_some() {
-                        return Err("Only verification or report can select result revisions".to_string());
-                    }
-                }
-            }
-
-            let review_refs = if item.kind.may_reference() {
+            let review_refs = if self.policy.may_reference(item.kind) {
                 match &item.references {
                     Some(refs) => refs.clone(),
                     None => existing
@@ -606,6 +1224,15 @@ impl Coordinator {
                 references: review_refs,
             };
             store::insert_assignment(conn, &assignment)?;
+            if let Some(paths) = item.owned_paths.as_ref().filter(|p| !p.is_empty()) {
+                if self.policy.confines_writes(&registry) {
+                    policy::paths::save(conn, &assignment.id, paths)?;
+                }
+            }
+            if self.policy.writes_code(item.kind) && !self.policy.checklist().is_empty() {
+                // A goal now holds code work: the target stays put until it ends.
+                policy::target::lock(conn, &work.id)?;
+            }
             if let Some(retry_of) = &item.retry_of {
                 store::reassign_failed_items(conn, retry_of, &assignment.id)?;
             }
@@ -617,6 +1244,14 @@ impl Coordinator {
                 work_id: work.id.clone(),
                 audience: Audience::Team,
             });
+            // Scouting is seen as it happens (ultracode): who looks around, and what they were asked.
+            if item.kind == AssignmentKind::Investigation && self.policy.id() == "ultracode" {
+                effects.push(Effect::note(
+                    &work.id,
+                    format!("scout-start:{}", assignment.id),
+                    format!("{display} is scouting: {}", crate::room::ultra::swarm::summary_of(&item.prompt)),
+                ));
+            }
             effects.push(Effect::StartLane { assignment: assignment.clone(), goal: work.prompt.clone() });
             created.push(assignment);
         }
@@ -674,17 +1309,8 @@ impl Coordinator {
         }
         let fail = |msg: &str| Err(self.fail_complete(&own.id, msg));
 
-        let passed = input.outcome == Outcome::Passed;
-        if passed && own.kind == AssignmentKind::Probe && input.references.is_empty() {
-            return fail("Probe must publish claim/evidence shelf references.");
-        }
-        if passed && own.kind == AssignmentKind::Report && !input.references.iter().any(|r| r.key.starts_with("reports/")) {
-            return fail("Report must publish reports/ shelf references (technical per finding + manager executive).");
-        }
-        if passed && own.kind == AssignmentKind::Report {
-            if let Err(e) = self.shelf.assert_reporter_pack_complete() {
-                return fail(&e.0);
-            }
+        if let Err(e) = self.policy.on_task_complete(own, input.outcome, &input.references, &self.shelf) {
+            return fail(&e);
         }
         if own.kind == AssignmentKind::Verification {
             match complete_review_queue(conn, &self.shelf, own, input.outcome, &input.references) {
@@ -719,47 +1345,24 @@ impl Coordinator {
 
         self.complete_fails.lock().unwrap_or_else(|e| e.into_inner()).remove(&own.id);
         store::submit_assignment(conn, &own.id, &input.result, input.outcome, &input.references)?;
-        Ok((
-            json!({ "ok": true, "note": "Result recorded; completion waits for this run to end. End your turn." }),
-            vec![Effect::Visible {
-                author: avatar.clone(),
-                text: input.result,
-                nonce: format!("group-result:{}", own.id),
-                work_id: own.work_id.clone(),
-                audience: Audience::Team,
-            }],
-        ))
+        let mut effects = vec![Effect::Visible {
+            author: avatar.clone(),
+            text: input.result,
+            nonce: format!("group-result:{}", own.id),
+            work_id: own.work_id.clone(),
+            audience: Audience::Team,
+        }];
+        if own.kind == AssignmentKind::Investigation && self.policy.id() == "ultracode" {
+            let who = self.registry.current().display_of(avatar).to_string();
+            effects.push(Effect::note(&own.work_id, format!("scout-done:{}", own.id), format!("{who} finished scouting")));
+        }
+        Ok((json!({ "ok": true, "note": "Result recorded; completion waits for this run to end. End your turn." }), effects))
     }
 
     fn finish(&self, conn: &Connection, input: FinishInput) -> R<Out> {
         let active = store::active_work(conn)?.ok_or("No active group goal")?;
-        let blocking = store::review_items(conn, &active.id)?.iter().any(|i| i.status.blocks_finish());
-        if blocking {
-            return Err("Confirmation queue remains unresolved; wait for Reviewer or address returned/failed items before group_finish".to_string());
-        }
-        assert_finishable(&active.assignments)?;
-        self.shelf.assert_reporter_pack_complete().map_err(|e| e.0)?;
-        let open = self.open_goals()?;
-        if !open.is_empty() {
-            return Err(format!(
-                "Open trajectory goals remain: {}. Dispatch another probe round, or mark each met, done, stopped, or budget exhausted. group_finish waits until every goal is exhausted.",
-                open.join("; ")
-            ));
-        }
-        // The newest revision of everything a passed verification covered must still exist.
-        let mut reviewed: Vec<Reference> = Vec::new();
-        for review in active.assignments.iter().filter(|a| {
-            a.kind == AssignmentKind::Verification && a.status == AssignmentStatus::Completed && a.outcome == Some(Outcome::Passed)
-        }) {
-            for r in &review.references {
-                match reviewed.iter_mut().find(|k| k.key == r.key) {
-                    Some(slot) if slot.revision < r.revision => *slot = r.clone(),
-                    Some(_) => {}
-                    None => reviewed.push(r.clone()),
-                }
-            }
-        }
-        self.shelf.verify_references(&reviewed).map_err(|e| e.0)?;
+        let registry = self.registry.current();
+        self.policy.assert_finishable(&FinishCtx { conn, shelf: &self.shelf, active: &active, acknowledged: input.ack_clerk_flags, registry: &registry })?;
 
         store::set_work_status(conn, &active.id, WorkStatus::Completed, Some(&input.report))?;
         Ok((
@@ -781,3 +1384,11 @@ fn require_chief(caller: &Caller, message: &str) -> R<()> {
         Caller::Lane { .. } => Err(message.to_string()),
     }
 }
+
+#[cfg(test)]
+#[path = "parity_delegate_tests.rs"]
+mod parity_delegate_tests;
+
+#[cfg(test)]
+#[path = "parity_finish_tests.rs"]
+mod parity_finish_tests;

@@ -23,6 +23,7 @@ use crate::ipc::{split_stream, IpcListener, IpcWriteHalf};
 use crate::room::actor::{ActorMsg, RoomEvent};
 use super::models::ModelBook;
 use super::stage::{with_inserts, Pasted, Staging};
+use super::wipe::Wiper;
 use crate::room::wire::{RoomAck, RoomClient, RoomServer};
 
 /// Spoken lines kept for a client that attaches late.
@@ -124,7 +125,22 @@ pub async fn run(
     book: Arc<ModelBook>,
     stage: Arc<Staging>,
 ) {
-    serve(listener, to_actor, events, status, shutting_down, book, stage, BACKLOG_CAP).await;
+    serve(listener, to_actor, events, status, shutting_down, book, stage, None, BACKLOG_CAP).await;
+}
+
+/// [`run`] for an ultra room, which also answers the wipe frames.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_ultra(
+    listener: IpcListener,
+    to_actor: UnboundedSender<ActorMsg>,
+    events: UnboundedReceiver<RoomEvent>,
+    status: SessionStatus,
+    shutting_down: Arc<AtomicBool>,
+    book: Arc<ModelBook>,
+    stage: Arc<Staging>,
+    wiper: Arc<Wiper>,
+) {
+    serve(listener, to_actor, events, status, shutting_down, book, stage, Some(wiper), BACKLOG_CAP).await;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -136,6 +152,7 @@ async fn serve(
     shutting_down: Arc<AtomicBool>,
     book: Arc<ModelBook>,
     stage: Arc<Staging>,
+    wiper: Option<Arc<Wiper>>,
     cap: usize,
 ) {
     let (sub_tx, mut sub_rx) = unbounded_channel::<Subscription>();
@@ -155,8 +172,9 @@ async fn serve(
                         let book = Arc::clone(&book);
                         let stage = Arc::clone(&stage);
                         let note_tx = note_tx.clone();
+                        let wiper = wiper.clone();
                         tokio::spawn(async move {
-                            let _ = handle_conn(stream, to_actor, sub_tx, status, shutting_down, book, stage, note_tx).await;
+                            let _ = handle_conn(stream, to_actor, sub_tx, status, shutting_down, book, stage, note_tx, wiper).await;
                         });
                     }
                     Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
@@ -199,6 +217,7 @@ async fn handle_conn(
     book: Arc<ModelBook>,
     stage: Arc<Staging>,
     note_tx: UnboundedSender<RoomServer>,
+    wiper: Option<Arc<Wiper>>,
 ) -> std::io::Result<()> {
     let (mut read, mut write) = split_stream(stream);
     let mut reader = FrameReader::new();
@@ -220,10 +239,20 @@ async fn handle_conn(
     let (replayed_tx, replayed_rx) = oneshot::channel();
     let _ = sub_tx.send(Subscription { tx, replayed: replayed_tx });
     let replayed = replayed_rx.await.unwrap_or(0);
-    let hello = RoomServer::hello(replayed, crate::model::store::build_fingerprint(), book.template_revision());
+    let hello = if book.is_ultra() {
+        RoomServer::hello_ultra(replayed, crate::model::store::build_fingerprint())
+            .with_preset(crate::room::hello::hello_preset(&book.registry_snapshot()))
+    } else {
+        RoomServer::hello(replayed, crate::model::store::build_fingerprint(), book.template_revision())
+            .with_preset(crate::room::hello::hello_preset(&book.registry_snapshot()).for_secure_room())
+    };
     write_json(&mut write, &hello).await?;
     // The replayed status can be minutes old: ask for a current one.
     let _ = to_actor.send(ActorMsg::Resync);
+    // A card that was on screen when the terminal left is shown again; the ones behind it wait.
+    if let Some(card) = book.current_proposal() {
+        write_json(&mut write, &card).await?;
+    }
     loop {
         tokio::select! {
             incoming = read_frame_from(&mut read, &mut reader) => {
@@ -262,6 +291,12 @@ async fn handle_conn(
                     RoomClient::Browse => {
                         let _ = to_actor.send(ActorMsg::Browse);
                     }
+                    RoomClient::Notes => {
+                        let _ = to_actor.send(ActorMsg::Notes);
+                    }
+                    RoomClient::DeleteNote { key } => {
+                        let _ = to_actor.send(ActorMsg::DeleteNote { key });
+                    }
                     RoomClient::Open { key } => {
                         let _ = to_actor.send(ActorMsg::Open { key });
                     }
@@ -275,10 +310,99 @@ async fn handle_conn(
                         write_json(&mut write, &models_frame(&book)).await?;
                     }
                     RoomClient::SetModel { avatar, lane, model } => {
-                        if let Err(text) = book.set(&avatar, &lane, &model) {
+                        // An ultra room saves a model only after a yes (ProposeModel, Decide).
+                        let result = if book.is_ultra() {
+                            Err("This room saves a model after a yes or no. Use /model.".to_string())
+                        } else {
+                            book.set(&avatar, &lane, &model)
+                        };
+                        if let Err(text) = result {
                             write_json(&mut write, &RoomServer::Notice { text }).await?;
                         }
                         write_json(&mut write, &models_frame(&book)).await?;
+                    }
+                    RoomClient::ProposeModel { avatar, lane, choice } => {
+                        let proposed = book.propose_model_for(&avatar, &lane, &choice, false);
+                        send_proposed(&mut write, &to_actor, proposed).await?;
+                    }
+                    RoomClient::GetBudget => {
+                        if book.is_ultra() {
+                            let _ = to_actor.send(ActorMsg::GetBudget);
+                        } else {
+                            write_json(&mut write, &RoomServer::Notice { text: "This room has no /budget.".into() }).await?;
+                        }
+                    }
+                    RoomClient::BudgetDraft { edits } => {
+                        write_json(&mut write, &book.budget_draft(&edits)).await?;
+                    }
+                    RoomClient::ProposeBudget { edits } => {
+                        let proposed = book.propose_budget(edits);
+                        send_proposed(&mut write, &to_actor, proposed).await?;
+                    }
+                    RoomClient::GoalBudget { delta } => {
+                        if book.is_ultra() {
+                            // One proposal is open at a time: a saved-for-everyone card closes for this one.
+                            let (ids, told) = book.close_proposals_noting();
+                            for id in ids {
+                                write_json(&mut write, &RoomServer::ProposalClosed { id, outcome: "replaced".into() }).await?;
+                            }
+                            for text in told {
+                                let _ = to_actor.send(ActorMsg::TellChief(text));
+                            }
+                            let _ = to_actor.send(ActorMsg::GoalBudget { delta });
+                        } else {
+                            write_json(&mut write, &RoomServer::Notice { text: "This room has no /budget.".into() }).await?;
+                        }
+                    }
+                    RoomClient::Decide { id, yes, base_revision } if id.starts_with("gb-") => {
+                        // This goal's own raise lives in the room, not in the store.
+                        let _ = to_actor.send(ActorMsg::DecideGoal { id, yes, base_revision });
+                    }
+                    RoomClient::Decide { id, yes, base_revision } => {
+                        // A commit can wait on another process's lock and fsyncs: off the async workers.
+                        let blocking = Arc::clone(&book);
+                        let decided = tokio::task::spawn_blocking(move || blocking.decide_outcome(&id, yes, &base_revision))
+                            .await
+                            .unwrap_or_else(|_| super::models::Decided { frames: vec![RoomServer::Notice { text: "Couldn't save. Nothing changed.".into() }], ..Default::default() });
+                        let super::models::Decided { frames, told, promoted } = decided;
+                        let saved = frames.iter().any(|f| matches!(f, RoomServer::ProposalClosed { outcome, .. } if outcome == "saved"));
+                        for frame in frames {
+                            write_json(&mut write, &frame).await?;
+                        }
+                        // A proposal the chief made: the chief learns what the user decided.
+                        for text in told {
+                            let _ = to_actor.send(ActorMsg::TellChief(text));
+                        }
+                        // The next card comes up through the room, so every terminal gets it and a goal's raise closes.
+                        if let Some(note) = promoted {
+                            let _ = to_actor.send(ActorMsg::Proposal { note, replaced: Vec::new() });
+                        }
+                        write_json(&mut write, &models_frame(&book)).await?;
+                        // A saved budget takes effect at the next admission: this room does not wait for the poll.
+                        if saved {
+                            if let Some(applied) = book.budget_apply() {
+                                let _ = to_actor.send(ActorMsg::ApplyBudget(applied));
+                            }
+                        }
+                    }
+                    RoomClient::ListMinions { offset } => {
+                        let frame = if book.is_ultra() { book.list_minions(offset) } else { RoomServer::Notice { text: "This room has no /minion panel.".into() } };
+                        write_json(&mut write, &frame).await?;
+                    }
+                    RoomClient::GetMinion { id } => {
+                        let frame = book.get_minion(&id).unwrap_or_else(|text| RoomServer::Notice { text });
+                        write_json(&mut write, &frame).await?;
+                    }
+                    RoomClient::MinionDraft { draft } => {
+                        write_json(&mut write, &book.check_minion_draft(&draft)).await?;
+                    }
+                    RoomClient::ProposeMinion { draft } => {
+                        let proposed = book.propose_minion_for(&draft, false);
+                        send_proposed(&mut write, &to_actor, proposed).await?;
+                    }
+                    RoomClient::RemoveMinion { id } => {
+                        let proposed = book.propose_remove(&id);
+                        send_proposed(&mut write, &to_actor, proposed).await?;
                     }
                     RoomClient::Quit => {
                         let _ = write_json(&mut write, &RoomServer::Closed).await;
@@ -304,6 +428,93 @@ async fn handle_conn(
                         };
                         write_json(&mut write, &ack).await?;
                     }
+                    RoomClient::SetTarget { target, confirm_default_branch } => {
+                        let _ = to_actor.send(ActorMsg::SetTarget { target, confirm_default_branch });
+                    }
+                    RoomClient::ClearTarget => {
+                        let _ = to_actor.send(ActorMsg::ClearTarget);
+                    }
+                    RoomClient::SdkChecklist => {
+                        let _ = to_actor.send(ActorMsg::GetChecklistAlways);
+                    }
+                    RoomClient::GetChecklist => {
+                        let _ = to_actor.send(ActorMsg::GetChecklist);
+                    }
+                    RoomClient::AskTarget => {
+                        let _ = to_actor.send(ActorMsg::AskTarget { reason: String::new(), by_chief: false });
+                    }
+                    RoomClient::GoalDraft { branch, scope } => {
+                        let _ = to_actor.send(ActorMsg::GoalDraft { branch, scope });
+                    }
+                    RoomClient::SetGoal { token, confirm_default_branch } => {
+                        let _ = to_actor.send(ActorMsg::SetGoal { token, confirm_default_branch });
+                    }
+                    RoomClient::GoalDecline { token } => {
+                        let _ = to_actor.send(ActorMsg::GoalDecline { token });
+                    }
+                    RoomClient::GitInit { token, yes } => {
+                        let _ = to_actor.send(ActorMsg::GitInit { token, yes });
+                    }
+                    RoomClient::LandPreview => {
+                        let _ = to_actor.send(ActorMsg::LandPreview);
+                    }
+                    RoomClient::LandOfferNo { token } => {
+                        let _ = to_actor.send(ActorMsg::LandOfferNo { token });
+                    }
+                    RoomClient::LandDryRun => {
+                        let _ = to_actor.send(ActorMsg::LandDryRun);
+                    }
+                    RoomClient::HoldTask { task } => {
+                        let _ = to_actor.send(ActorMsg::HoldTask { task, on: true });
+                    }
+                    RoomClient::ResumeTask { task } => {
+                        let _ = to_actor.send(ActorMsg::HoldTask { task, on: false });
+                    }
+                    RoomClient::HoldGoal => {
+                        let _ = to_actor.send(ActorMsg::HoldGoal { on: true });
+                    }
+                    RoomClient::ResumeGoal => {
+                        let _ = to_actor.send(ActorMsg::HoldGoal { on: false });
+                    }
+                    RoomClient::DropTask { task, reason } => {
+                        let _ = to_actor.send(ActorMsg::DropTask { task, reason });
+                    }
+                    RoomClient::DropGoal { reason } => {
+                        let _ = to_actor.send(ActorMsg::DropGoal { reason });
+                    }
+                    RoomClient::RetryTask { task, note } => {
+                        let _ = to_actor.send(ActorMsg::RetryTask { task, note });
+                    }
+                    RoomClient::TaskDiff { task, round } => {
+                        let _ = to_actor.send(ActorMsg::TaskDiff { task, round });
+                    }
+                    RoomClient::TaskWhy { task } => {
+                        let _ = to_actor.send(ActorMsg::TaskWhy { task });
+                    }
+                    RoomClient::Land { token } => {
+                        let _ = to_actor.send(ActorMsg::LandConfirm { token });
+                    }
+                    RoomClient::WipePreview { next } => {
+                        let frame = match &wiper {
+                            Some(w) => w.preview(next),
+                            None => RoomServer::Notice { text: "This room cannot be wiped.".into() },
+                        };
+                        write_json(&mut write, &frame).await?;
+                    }
+                    RoomClient::Wipe { token } => {
+                        let Some(w) = &wiper else {
+                            write_json(&mut write, &RoomServer::Notice { text: "This room cannot be wiped.".into() }).await?;
+                            continue;
+                        };
+                        match w.execute(&token).await {
+                            Ok(done) => {
+                                write_json(&mut write, &done).await?;
+                                w.finish(&shutting_down);
+                                break;
+                            }
+                            Err(text) => write_json(&mut write, &RoomServer::Notice { text: format!("Could not wipe: {text}. Nothing was switched.") }).await?,
+                        }
+                    }
                     RoomClient::SdkReload { id } => {
                         let (version, warnings) = book.reload_registry();
                         write_json(&mut write, &RoomAck::reloaded(id, version, warnings)).await?;
@@ -320,6 +531,25 @@ async fn handle_conn(
         }
     }
     Ok(())
+}
+
+/// A proposal the user asked for: the card, after the ones it replaced are closed. A refusal is a
+/// one-line notice and nothing is open.
+async fn send_proposed(write: &mut IpcWriteHalf, to_actor: &UnboundedSender<ActorMsg>, proposed: Result<crate::room::ultra::proposer::Proposed, String>) -> std::io::Result<()> {
+    match proposed {
+        Ok(p) if !p.shown => {
+            write_json(write, &RoomServer::Notice { text: "Queued: it comes up when the card on screen is answered.".into() }).await
+        }
+        Ok(p) => {
+            // One card is on screen at a time: a goal's raise, kept by the room, closes too.
+            let _ = to_actor.send(ActorMsg::DropGoalAsk);
+            for id in p.replaced {
+                write_json(write, &RoomServer::ProposalClosed { id, outcome: "replaced".into() }).await?;
+            }
+            write_json(write, &RoomServer::from(p.note)).await
+        }
+        Err(text) => write_json(write, &RoomServer::Notice { text }).await,
+    }
 }
 
 fn pasted_frame(pasted: Pasted) -> RoomServer {
@@ -361,6 +591,9 @@ mod tests {
             lanes: Vec::new(),
             events: Vec::new(),
             now_ms: 0,
+            spend: Default::default(),
+            swarm: None,
+            idle_more: 0,
         }
     }
 

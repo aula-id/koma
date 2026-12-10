@@ -1,0 +1,39 @@
+---
+title: Commands inside a room
+description: What you can type inside an ultra room.
+---
+
+# Commands inside a room
+
+:::warning[Not released yet]
+`/ultra` is hidden until it ships.
+:::
+
+| Command | What it does | Teams |
+|---|---|---|
+| `/model` | Choose the model for a helper. | all |
+| `/minion` | Add, edit or remove your own helpers. | all |
+| `/clear` | Delete this room and start over. It asks first and the answer starts as No. Then the team picker opens, and the same team may be picked again. | all |
+| `/status` | The team and the spend so far (and the goal, in Ultracode). | all |
+| `/shelf` | The team's shared notes: search them, open one, delete one (it asks first, and the answer starts as No). | Casual, Ultracode |
+| `/budget` | Spend limits and how many helpers run at once. `/budget +usd` raises this goal's limit. | all |
+| `/leave` | Go back to the chat. | all |
+| `/target` | Optional shortcut: opens the goal screen to pick repos and one branch. You can also just tell the chief. | Ultracode |
+| `/checklist` | Show the goal and the test command, if any. | Ultracode |
+| `/lane <name>` | Open one helper's conversation. | Ultracode |
+| `/tasks` | Open the task dashboard: the list of tasks, and for each one its diff, its history, pause, retry or drop. Also pause, resume, drop or land the whole goal. | Ultracode |
+| `/land` | Show every repo and whether it is ready, then ask. If any repo is not ready, nothing lands. The answer starts as No. | Ultracode |
+
+## Tasks
+
+`/tasks` lists every task with its state, owner, changes and spend. Pick a task to see what you can do with it. The menu only offers what fits the task's state.
+
+- **See the diff** shows the task's changes, one round at a time.
+- **Why is it here** shows its reviews, test runs, conflicts and any drop or block.
+- **Pause this task** and **Resume this task** stop a task and start it again. A pause by you is separate from a spend pause, so one does not clear the other.
+- **Retry with a note** works on a blocked or conflicting task. It starts again, and koma prefers a different coder. Your note is added to its spec. If the task had commits, its branch is thrown away and the reply says so.
+- **Drop this task** removes a task. Tasks that depend on it are dropped or blocked too. Drop asks first and the answer starts as No.
+
+The list also has **Pause everything**, **Resume everything**, **Drop the goal** and **Land** the goal's branch in every repo. Drop the goal asks first and the answer starts as No. Integrated tasks are kept, so landing still works.
+
+Every question that deletes or changes something starts as No. Press `y` for yes.

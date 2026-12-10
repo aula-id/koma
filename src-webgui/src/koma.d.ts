@@ -432,7 +432,8 @@ declare global {
     // Start a login flow. `provider` is the wire id of one of the CURRENT
     // `OAuthState.providers` entries (data-driven — today "codex" (PKCE
     // browser), "kilocode" (device code), "xai" (device code), "claudeai"
-    // (PKCE browser), "komarun" (PKCE browser), or "codex_paste" (manual
+    // (PKCE browser, "ClaudeAI (Credit)"), "claudesub" (kind "detect":
+    // "ClaudeAI (Plan)", checks the local claude CLI login), "komarun" (PKCE browser), or "codex_paste" (manual
     // token), but never hardcode this list client-side). Dual-routed like
     // GetOAuthState/DeleteOAuthConn — works with NO session attached (the host
     // runs the flow itself); the attached daemon path is unchanged. Progress

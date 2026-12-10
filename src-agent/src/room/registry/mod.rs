@@ -1,7 +1,7 @@
 //! Hot-reloadable registry of the room's prompts, tool definitions, role files
 //! and skills.
 //!
-//! Three layers, lowest first: the files embedded from `src-misc/room` (always
+//! Three layers, lowest first: the files embedded from `src-misc/ultra/presets/<preset>` (always
 //! valid, the fallback), an optional template directory (`<koma data dir>/room/`)
 //! read once when the handle is built, and an optional per-session overlay
 //! directory (`<session dir>/room/`). Template and overlay use the same file
@@ -13,10 +13,12 @@
 //! breaks the narrowing rule, that file is skipped with a warning and the
 //! embedded version stays in force.
 
-mod load;
+pub(crate) mod load;
 mod model;
-mod source;
+pub(crate) mod preset;
+pub(crate) mod source;
 mod template;
+pub(crate) mod user_layer;
 mod watch;
 
 #[cfg(test)]
@@ -33,7 +35,7 @@ pub use source::read_overlay;
 // Public surface for the lane runners and the daemon, which land in later steps.
 #[allow(unused_imports)]
 pub use model::{
-    is_host_handler, Avatar, LaneKind, LaneModel, Registry, RenderError, Role, Skill, ToolDef,
+    is_host_handler, Avatar, LaneKind, Origin, LaneModel, Registry, RenderError, Role, Skill, ToolDef,
     HOST_HANDLERS, KNOWN_HANDLERS, SHELF_TOOLS, SINGLE_ROLES,
 };
 #[allow(unused_imports)]
@@ -79,7 +81,7 @@ pub fn layer_revision(tree: &Tree) -> String {
 /// Template warnings start with [`TEMPLATE_WARNING_PREFIX`]. Nothing is read
 /// from disk and no handle is touched.
 pub(crate) fn validate_layers(template: &Tree, session: Option<&Tree>) -> (Registry, Vec<String>) {
-    let base = match load::build_base(&source::embedded_tree()) {
+    let base = match load::build_base(source::SECURITY_PRESET, &source::embedded_tree(source::SECURITY_PRESET)) {
         Ok(base) => base,
         Err(e) => return (Registry::default(), vec![e]),
     };
@@ -142,6 +144,8 @@ pub struct RegistryHandle {
     base: Registry,
     template: Option<Template>,
     overlay: Option<PathBuf>,
+    /// The global store an ultra room reads instead of a template and an overlay.
+    user: Option<crate::room::ultra::layer::UserSource>,
     current: RwLock<Arc<Registry>>,
     report: Mutex<LoadReport>,
 }
@@ -150,12 +154,40 @@ impl RegistryHandle {
     /// A registry made of the embedded files only. Fails only if the embedded
     /// files are invalid, which the unit tests rule out.
     pub fn embedded() -> Result<Self, String> {
-        let base = load::build_base(&source::embedded_tree())?;
+        let base = load::build_base(source::SECURITY_PRESET, &source::embedded_tree(source::SECURITY_PRESET))?;
         Ok(Self {
             current: RwLock::new(Arc::new(base.clone())),
             base,
             template: None,
             overlay: None,
+            user: None,
+            report: Mutex::new(LoadReport::default()),
+        })
+    }
+
+    /// A handle over an already built base registry (a test may alter a preset's files first).
+    #[cfg(test)]
+    pub(crate) fn from_registry(base: Registry) -> Self {
+        Self {
+            current: RwLock::new(Arc::new(base.clone())),
+            base,
+            template: None,
+            overlay: None,
+            user: None,
+            report: Mutex::new(LoadReport::default()),
+        }
+    }
+
+    /// A registry made of the embedded files of `preset` only (no template, no
+    /// overlay). The user layer arrives with the global minion store.
+    pub fn embedded_preset(preset: &str) -> Result<Self, String> {
+        let base = load::build_base(preset, &source::embedded_tree(preset))?;
+        Ok(Self {
+            current: RwLock::new(Arc::new(base.clone())),
+            base,
+            template: None,
+            overlay: None,
+            user: None,
             report: Mutex::new(LoadReport::default()),
         })
     }
@@ -182,6 +214,60 @@ impl RegistryHandle {
         Ok(handle)
     }
 
+    /// The registry of an ultra room: the embedded files of `preset` plus the global store `source`
+    /// reads. No template and no session overlay is ever read (rule L14).
+    pub fn for_user_layer(preset: &str, source: crate::room::ultra::layer::UserSource) -> Result<Self, String> {
+        let base = load::build_base(preset, &source::embedded_tree(preset))?;
+        let handle = Self {
+            current: RwLock::new(Arc::new(base.clone())),
+            base,
+            template: None,
+            overlay: None,
+            user: Some(source),
+            report: Mutex::new(LoadReport::default()),
+        };
+        handle.reload_user_layer();
+        Ok(handle)
+    }
+
+    /// The preset's own registry, with no user layer: what a store write is checked against.
+    pub fn base(&self) -> &Registry {
+        &self.base
+    }
+
+    /// The global store this handle reads, for an ultra room.
+    pub fn user_source(&self) -> Option<&crate::room::ultra::layer::UserSource> {
+        self.user.as_ref()
+    }
+
+    /// On the room's 1 s tick: reload when the store's files look different (a stat of two files).
+    /// Returns whether the registry changed.
+    pub fn poll_user_layer(&self) -> bool {
+        match &self.user {
+            Some(user) if user.changed() => self.reload_user_layer(),
+            _ => false,
+        }
+    }
+
+    /// Re-read the global store and swap in the result; the version advances only when the
+    /// content changed. Running turns keep their snapshot.
+    pub fn reload_user_layer(&self) -> bool {
+        let Some(user) = &self.user else { return false };
+        let (mut next, warnings) = user.load(&self.base);
+        let changed = {
+            let mut slot = self.current.write().unwrap_or_else(|e| e.into_inner());
+            next.version = slot.version;
+            let changed = next != **slot;
+            if changed {
+                next.version = slot.version + 1;
+                *slot = Arc::new(next);
+            }
+            changed
+        };
+        *self.report.lock().unwrap_or_else(|e| e.into_inner()) = LoadReport { warnings };
+        changed
+    }
+
     pub fn overlay_dir(&self) -> Option<&Path> {
         self.overlay.as_deref()
     }
@@ -204,6 +290,14 @@ impl RegistryHandle {
             None => (None, &[][..]),
         };
         layered(&self.base, template, template_read, None, warnings)
+    }
+
+    /// Swap in `next` as the current snapshot (a test stands in for a store reload).
+    #[cfg(test)]
+    pub(crate) fn replace_current(&self, mut next: Registry) {
+        let mut slot = self.current.write().unwrap_or_else(|e| e.into_inner());
+        next.version = slot.version + 1;
+        *slot = Arc::new(next);
     }
 
     /// The snapshot a new turn should use.
@@ -285,6 +379,9 @@ impl RegistryHandle {
     /// result. Returns whether the content changed; the version only advances
     /// when it did.
     pub fn reload(&self) -> bool {
+        if self.user.is_some() {
+            return self.reload_user_layer();
+        }
         let mut warnings = Vec::new();
         let mut next = self.below_overlay(&mut warnings);
         if let Some(dir) = &self.overlay {

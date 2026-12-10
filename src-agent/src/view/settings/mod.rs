@@ -253,6 +253,13 @@ pub fn draw(
                 let title = format!("starting {} login\u{2026}", provider.label());
                 oauth::draw_message(frame, palette, body, &title, None, false);
             }
+            OAuthFlowState::Detecting => {
+                let title = format!(
+                    "{} \u{b7} checking the claude CLI\u{2026}",
+                    crate::service::claude_sub::PROVIDER_NAME
+                );
+                oauth::draw_message(frame, palette, body, &title, None, false);
+            }
             _ => {}
         }
     }

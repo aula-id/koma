@@ -326,3 +326,7 @@ pub fn apply_gate_statuses(nodes: Vec<Node>, items: &[ShelfEntry]) -> Vec<Node> 
         })
         .collect()
 }
+
+#[cfg(test)]
+#[path = "parity_gate_tests.rs"]
+mod parity_gate_tests;

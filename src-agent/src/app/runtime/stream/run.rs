@@ -293,6 +293,12 @@ pub(crate) fn start_stream_task(
 
     // Current mode is request-local system context, outside the stable cache
     // prefix and outside B. Shape and budget only after it has been appended.
+    // The System length before the mode block splits it off for "ClaudeAI (Plan)",
+    // which sends the mode note separately (only when it changes).
+    let pre_mode_len = history
+        .first()
+        .filter(|m| m.role == Role::System)
+        .map(|m| m.content.len());
     if let Err(error) = super::mode_contract::append(&mut history, &state.rest.sessions[sess_idx]) {
         let rt = &mut state.rest.sessions[sess_idx];
         rt.waiting = false;
@@ -363,6 +369,27 @@ pub(crate) fn start_stream_task(
     // pricing (W3) when the provider reports cost as 0.0.
     state.rest.sessions[sess_idx].pending_dispatch_endpoint =
         main.as_ref().map(|m| m.endpoint.clone());
+    // "ClaudeAI (Plan)": the user's claude CLI owns the API history, so this turn
+    // sends only the delta (see `claude_sub`). Built here, before the spawn, from
+    // the session's cached per-message hashes.
+    let plan_ctx = if main
+        .as_ref()
+        .is_some_and(|m| crate::service::claude_sub::is_plan(m.api_type))
+    {
+        // Sticky context key: active skills + extension context, so a mid-session
+        // activation re-sends `<koma-context>` to a warm child.
+        let mut sticky = String::new();
+        append_session_ext_context(&mut sticky, &state.rest, sess_idx);
+        append_active_skills(&mut sticky, &state.rest.sessions[sess_idx].active_skills);
+        let key = plan_context_key(&sticky);
+        drop(sticky);
+        plan_ctx(&mut state.rest.sessions[sess_idx], &history, pre_mode_len).map(|mut c| {
+            c.context_key = key;
+            c
+        })
+    } else {
+        None
+    };
 
     // Surface the SILENT koma-free downgrade — but only ONCE per user-visible turn,
     // on its FIRST dispatch. `start_stream_task` re-enters on every tool-round
@@ -627,6 +654,37 @@ pub(crate) fn start_stream_task(
             } else {
                 0
             };
+        // "ClaudeAI (Plan)": no DRSS shaping (the child holds the whole history;
+        // koma owns compaction) and no first-hop tool nudge (it would change the
+        // user message the child already received). ContextPrepared still goes
+        // out so the context % has a window until the child reports usage.
+        if let Some(plan) = plan_ctx {
+            let prompt_est = super::super::shortsend::budget::prompt_tokens(&history, schemas);
+            let _ = tx.send(crate::service::StreamEvent::ContextPrepared {
+                prompt_tokens: prompt_est,
+                effective_window: limits.effective_window,
+                drss_active: false,
+            });
+            if let Err(error) = c
+                .stream_complete_plan(
+                    model.conn(),
+                    plan,
+                    &model.model_id,
+                    &model.effort,
+                    history,
+                    &advertise,
+                    &mcp_tools,
+                    image_ctx,
+                    tx.clone(),
+                )
+                .await
+            {
+                let _ = tx.send(crate::service::StreamEvent::Error(format!(
+                    "Model request failed: {error:#}"
+                )));
+            }
+            return;
+        }
         let (mut history, drss_active) = match reshape {
             Some((session_dir, settings, user_intent, goal_wire)) => {
                 let shaped = if computer_frames {
@@ -730,6 +788,67 @@ pub(crate) fn start_stream_task(
         }
     });
     state.rest.sessions[sess_idx].current_task = Some(jh.abort_handle());
+}
+
+/// Build the "ClaudeAI (Plan)" request context for this session's turn.
+///
+/// - `chain`: the conversation's cached per-message hashes, used only when it
+///   lines up with the outgoing history (same non-system count and roles);
+///   otherwise empty, and the transport hashes the history itself.
+/// - `mode_note`: the runtime mode block `mode_contract::append` added (sent on
+///   change); `volatile`: the System tail after the cache mark, without it.
+/// - `interrupted`: the previous turn was interrupted, so the interrupted
+///   assistant/tool range may have vanished from history (review #2).
+fn plan_ctx(
+    rt: &mut crate::app::state::SessionRuntime,
+    history: &[ChatMessage],
+    pre_mode_len: Option<usize>,
+) -> Option<crate::service::claude_sub::PlanCtx> {
+    let interrupted = rt.agent_steps == 0
+        && rt
+            .last_turn
+            .as_ref()
+            .is_some_and(|t| t.state == crate::ipc::proto::turn::TurnState::Interrupted);
+    let sess = rt.session.as_mut()?;
+    let chain = sess.conversation.plan_chain();
+    let body: Vec<&ChatMessage> = history.iter().filter(|m| m.role != Role::System).collect();
+    let chain = if chain.len() == body.len() {
+        chain
+    } else {
+        Vec::new()
+    };
+    let (mode_note, volatile) = match (history.first(), pre_mode_len) {
+        (Some(sys), Some(at)) if sys.role == Role::System && at <= sys.content.len() => {
+            let before = &sys.content[..at];
+            let volatile = before
+                .split_once(crate::dto::chat::CACHE_SPLIT_MARK)
+                .map(|(_, tail)| tail.trim().to_string())
+                .unwrap_or_default();
+            (sys.content[at..].trim().to_string(), volatile)
+        }
+        _ => (String::new(), String::new()),
+    };
+    Some(crate::service::claude_sub::PlanCtx {
+        scope: crate::service::claude_sub::session_scope(&sess.id),
+        chain,
+        mode_note,
+        volatile,
+        cwd: Some(sess.workdir()),
+        session_dir: Some(sess.path.clone()),
+        interrupted,
+        context_key: 0,
+    })
+}
+
+/// [`PlanCtx::context_key`](crate::service::claude_sub::PlanCtx::context_key) of
+/// the sticky tail text; 0 when there is none.
+fn plan_context_key(sticky: &str) -> u64 {
+    if sticky.trim().is_empty() {
+        return 0;
+    }
+    let mut h = crate::service::claude_sub::session::Fnv::default();
+    h.field(sticky);
+    h.finish().max(1)
 }
 
 /// Filter published context by this session's activation before appending it.

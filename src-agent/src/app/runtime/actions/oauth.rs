@@ -59,6 +59,32 @@ pub(super) fn handle_oauth_start(
     Ok(())
 }
 
+/// Handle `Action::ClaudeSubConnect` (the "ClaudeAI (Plan)" picker row): supersede
+/// any in-flight flow exactly like [`handle_oauth_start`], show `Detecting`, and run
+/// the claude CLI detect on a background task. Its `PlanReady`/`Failed` event rides
+/// the same `oauth_rx` channel, so cancel, the GUI push side-channel and the drain
+/// all work unchanged. No credential is read or stored.
+pub(super) fn handle_claude_sub_connect(
+    state: &mut AppState,
+    handle: &tokio::runtime::Handle,
+) -> Result<()> {
+    if let Some(h) = state.rest.oauth_task.take() {
+        h.abort();
+    }
+    state.rest.oauth_rx = None;
+    state.rest.oauth_gui_client = None;
+    match state.mode_mut() {
+        Mode::Settings(s) => s.oauth_flow = OAuthFlowState::Detecting,
+        Mode::OnboardProvider(op) => op.oauth_flow = OAuthFlowState::Detecting,
+        _ => {}
+    }
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    state.rest.oauth_rx = Some(rx);
+    let join = handle.spawn(crate::service::claude_sub::run_detect_flow(tx));
+    state.rest.oauth_task = Some(join.abort_handle());
+    Ok(())
+}
+
 /// Handle `Action::OAuthCancel`: abort the in-flight task, drop the receiver,
 /// and return the submenu to `Idle`. The daemon owns the flow state, so this
 /// does not optimistically pre-set anything beyond what actually happened.

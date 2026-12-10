@@ -42,6 +42,7 @@ pub(crate) use misc::open_settings;
 pub(crate) mod new_session;
 pub(crate) mod skill_cmd;
 pub(crate) mod security;
+mod ultra;
 // `pub(crate)` so `store_row_from_item`/`store_detail_from_wire` (the `/store` row/detail
 // mappers) are reachable from `event_loop::global::drains::drain_store`, which folds a
 // landed catalogue/detail fetch into `Mode::ExtStore` the SAME way this module's own
@@ -94,6 +95,7 @@ pub(super) fn apply_slash(
         Command::Extensions(args) => extensions::handle_extensions(&args, state, handle)?,
         Command::Store => store::handle_store(state, handle)?,
         Command::Security => security::handle_security(state)?,
+        Command::Ultra => ultra::handle_ultra(state)?,
         Command::Remote(args) => {
             if args.is_empty() {
                 let hosts = crate::remote::hosts::load_hosts();
@@ -129,6 +131,9 @@ pub(super) fn apply_slash(
         Command::Bash => bash::handle_bash(state)?,
         Command::Skill(args) => skill_cmd::handle_skill(args, state)?,
         Command::Todo => todo::handle_todo(state)?,
+        Command::Tips => {
+            state.rest.fg_mut().status = "Type /tips in the chat box and press Enter to show or hide the tips line".into();
+        }
         Command::Cd(path) => cd::handle_cd(path, state, client, handle)?,
         Command::AddDir(path) => cd::handle_adddir(path, state)?,
         Command::Internet(target) => internet::handle_internet(target, state)?,

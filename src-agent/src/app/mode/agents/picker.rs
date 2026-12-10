@@ -155,9 +155,10 @@ fn entry_provider_name(config: &AppConfig, entry: &ModelEntry) -> String {
         .iter()
         .find(|c| c.uuid == entry.provider_uuid)
     {
-        // Prefer the stored display name; fall back to provider kind + short uuid.
-        if !c.name.trim().is_empty() {
-            return c.name.clone();
+        // Prefer the display name (relabels legacy claude.ai conns as Credit);
+        // fall back to provider kind + short uuid.
+        if !c.name.trim().is_empty() || c.provider == crate::model::app_config::OAuthProvider::ClaudeAI {
+            return c.display_name();
         }
         let kind = c.provider.label();
         let short: String = c.uuid.chars().take(8).collect();

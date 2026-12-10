@@ -61,13 +61,23 @@ for (const name of ["light", "dark", "forest"] as const) {
     const theme = themeFor(name)
     const view = await testRender(
       <box flexGrow={1} flexDirection="column" backgroundColor={theme.bg} paddingLeft={2} paddingRight={2}>
-        <OpeningSplash theme={theme} />
+        <OpeningSplash theme={theme} escBack />
       </box>,
       { width: 80, height: 24 },
     )
     try {
       await act(async () => { await view.waitForVisualIdle() })
-      expect(view.captureCharFrame()).toContain("opening session")
+      const opening = view.captureCharFrame()
+      expect(opening).toContain("opening session")
+      expect(opening).toMatch(/[\u2800-\u28ff] {1}opening session/)
+      expect(opening).toContain("esc to go back")
+      const quiet = await testRender(<OpeningSplash theme={theme} />, { width: 80, height: 24 })
+      try {
+        await act(async () => { await quiet.waitForVisualIdle() })
+        expect(quiet.captureCharFrame()).not.toContain("esc to go back")
+      } finally {
+        await act(async () => { await quiet.dispose() })
+      }
       const title = paint(view, "koma")
       expect(title.fg).toBe(theme.accent)
       expect(title.bg).toBe(theme.bg)

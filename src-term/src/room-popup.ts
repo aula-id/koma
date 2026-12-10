@@ -1,4 +1,4 @@
-import { suggest, type Suggestion } from "./room-suggest.ts"
+import { suggest, SECURITY_ROSTER, type Roster, type Suggestion } from "./room-suggest.ts"
 
 /** Where the highlight is, tied to the draft it was made for. A new draft starts over. */
 export type PopupState = { draft: string; at: number; dismissed: boolean }
@@ -8,8 +8,8 @@ export const CLOSED: PopupState = { draft: "", at: 0, dismissed: false }
 export type PopupView = { rows: Suggestion[]; title: string; selected: number; open: boolean }
 
 /** What the popup shows for a draft. Editing resets the highlight and reopens a dismissed popup. */
-export function popupView(draft: string, state: PopupState): PopupView {
-  const { rows, title } = suggest(draft)
+export function popupView(draft: string, state: PopupState, roster: Roster = SECURITY_ROSTER): PopupView {
+  const { rows, title } = suggest(draft, roster)
   const fresh = state.draft === draft
   const dismissed = fresh && state.dismissed
   const at = fresh ? state.at : 0
@@ -20,6 +20,11 @@ export function popupView(draft: string, state: PopupState): PopupView {
 export function moved(state: PopupState, draft: string, view: PopupView, direction: -1 | 1): PopupState {
   const next = Math.max(0, Math.min(view.rows.length - 1, view.selected + direction))
   return { draft, at: next, dismissed: false }
+}
+
+/** A dismissal lasts only until the draft changes: any other draft starts over closed. */
+export function settled(state: PopupState, draft: string): PopupState {
+  return state.dismissed && state.draft !== draft ? CLOSED : state
 }
 
 export function dismissed(draft: string, view: PopupView): PopupState {

@@ -54,6 +54,12 @@ pub(crate) fn clean_compaction_summary(summary: &str) -> Option<String> {
 /// messages always appends to the end.
 pub struct Conversation {
     messages: Vec<ChatMessage>,
+    /// Prefix cache of full-content message hashes (`claude_sub::message_hash`),
+    /// one per entry of `messages`; valid for indices `< plan_hashes.len()`.
+    /// Filled lazily by [`Self::plan_chain`] (only "ClaudeAI (Plan)" sends need
+    /// it) so each message is hashed once; every in-place mutation truncates it
+    /// back to the first changed index. 8 bytes per message.
+    plan_hashes: Vec<u64>,
 }
 
 impl Conversation {
@@ -62,6 +68,7 @@ impl Conversation {
     pub fn new(system_prompt: impl Into<String>) -> Self {
         Self {
             messages: vec![ChatMessage::new(Role::System, system_prompt)],
+            plan_hashes: Vec::new(),
         }
     }
 
@@ -69,7 +76,10 @@ impl Conversation {
     /// the caller (`Session::load`) calls `rebuild_system()` immediately after,
     /// which seeds the system message via `set_system`.
     pub fn from_messages(messages: Vec<ChatMessage>) -> Self {
-        Self { messages }
+        Self {
+            messages,
+            plan_hashes: Vec::new(),
+        }
     }
 
     /// Append a user turn.
@@ -146,12 +156,13 @@ impl Conversation {
     /// for the composed user-facing plan digest, so the transcript renders the
     /// digest with no view-layer changes. No-op if the id isn't found.
     pub fn set_tool_call_args(&mut self, call_id: &str, arguments: String) {
-        for msg in self.messages.iter_mut().rev() {
+        for (i, msg) in self.messages.iter_mut().enumerate().rev() {
             let Some(tcs) = msg.tool_calls.as_mut() else {
                 continue;
             };
             if let Some(tc) = tcs.iter_mut().find(|c| c.id == call_id) {
                 tc.function.arguments = arguments;
+                self.plan_hashes.truncate(i);
                 return;
             }
         }
@@ -248,6 +259,80 @@ impl Conversation {
         out
     }
 
+    /// The "ClaudeAI (Plan)" sync chain for [`Self::history`]: one full-content
+    /// hash (`claude_sub::message_hash`) per NON-system message that `history()`
+    /// returns, in the same order. Each stored message is hashed once and cached
+    /// (see `plan_hashes`); only an assistant whose dangling tool calls
+    /// `history()` strips is hashed fresh (its sent form differs from storage).
+    pub fn plan_chain(&mut self) -> Vec<u64> {
+        use crate::service::claude_sub::message_hash;
+        let start = self.plan_hashes.len().min(self.messages.len());
+        self.plan_hashes.truncate(start);
+        for m in &self.messages[start..] {
+            // The system message is never part of the chain; keep a placeholder
+            // so indices line up (its in-place edits need no invalidation).
+            let h = if m.role == Role::System { 0 } else { message_hash(m) };
+            self.plan_hashes.push(h);
+        }
+        let valid = Self::answered_tool_ids(&self.messages);
+        let mut out = Vec::with_capacity(self.messages.len());
+        for (i, m) in self.messages.iter().enumerate() {
+            match m.role {
+                Role::System => {}
+                Role::Assistant => {
+                    if let Some(tcs) = m.tool_calls.as_ref() {
+                        if tcs.iter().all(|c| valid.contains(c.id.as_str())) {
+                            out.push(self.plan_hashes[i]);
+                        } else if !m.content.trim().is_empty() {
+                            let mut m2 = m.clone();
+                            m2.tool_calls = None;
+                            out.push(message_hash(&m2));
+                        }
+                    } else if !m.reasoning_promoted {
+                        out.push(self.plan_hashes[i]);
+                    }
+                }
+                Role::Tool => {
+                    if m.tool_call_id.as_deref().is_some_and(|id| valid.contains(id)) {
+                        out.push(self.plan_hashes[i]);
+                    }
+                }
+                Role::User => out.push(self.plan_hashes[i]),
+            }
+        }
+        out
+    }
+
+    /// Ids of tool calls whose whole group is answered by the contiguous run of
+    /// `Tool` messages right after it (pass 1 of [`Self::history`]).
+    /// Borrowed keys: no per-id allocation on the per-turn Plan path.
+    fn answered_tool_ids(msgs: &[ChatMessage]) -> std::collections::HashSet<&str> {
+        use std::collections::HashSet;
+        let mut valid_ids: HashSet<&str> = HashSet::new();
+        for (i, m) in msgs.iter().enumerate() {
+            if m.role == Role::Assistant {
+                if let Some(tcs) = &m.tool_calls {
+                    let mut responded: HashSet<&str> = HashSet::new();
+                    for later in &msgs[i + 1..] {
+                        if later.role == Role::Tool {
+                            if let Some(id) = &later.tool_call_id {
+                                responded.insert(id.as_str());
+                            }
+                        } else {
+                            break;
+                        }
+                    }
+                    if tcs.iter().all(|c| responded.contains(c.id.as_str())) {
+                        for c in tcs {
+                            valid_ids.insert(c.id.as_str());
+                        }
+                    }
+                }
+            }
+        }
+        valid_ids
+    }
+
     /// Insert or replace the system message at index 0.
     ///
     /// "Absent" means the vec is empty or `messages[0].role != System`. In
@@ -268,6 +353,8 @@ impl Conversation {
             // No system message present — prepend one.
             self.messages
                 .insert(0, ChatMessage::new(Role::System, content));
+            // Indices shifted.
+            self.plan_hashes.clear();
         }
     }
 
@@ -408,6 +495,7 @@ impl Conversation {
         ];
         rebuilt.extend(kept_tail);
         self.messages = rebuilt;
+        self.plan_hashes.clear();
     }
 
     /// Rewind the conversation to JUST BEFORE the message at `idx`, dropping that
@@ -425,6 +513,7 @@ impl Conversation {
             return;
         }
         self.messages.truncate(idx);
+        self.plan_hashes.truncate(idx);
     }
 
     /// Drop every non-system turn. Keeps `messages[0]` when it is System;
@@ -441,6 +530,7 @@ impl Conversation {
         } else {
             self.messages.clear();
         }
+        self.plan_hashes.truncate(self.messages.len());
     }
 
     /// Pop all trailing `Assistant` messages (used before a resend so the
@@ -458,6 +548,7 @@ impl Conversation {
             self.messages.pop();
             removed += 1;
         }
+        self.plan_hashes.truncate(self.messages.len());
         removed
     }
 
@@ -518,3 +609,70 @@ impl Conversation {
 #[cfg(test)]
 #[path = "conversation_clear_body_tests.rs"]
 mod clear_body_tests;
+
+#[cfg(test)]
+mod plan_chain_tests {
+    use super::*;
+    use crate::dto::chat::FunctionCall;
+    use crate::service::claude_sub::message_hash;
+
+    fn expected(c: &Conversation) -> Vec<u64> {
+        c.history()
+            .iter()
+            .filter(|m| m.role != Role::System)
+            .map(message_hash)
+            .collect()
+    }
+
+    fn call(id: &str) -> ToolCall {
+        ToolCall {
+            id: id.into(),
+            kind: "function".into(),
+            function: FunctionCall {
+                name: "read".into(),
+                arguments: "{\"path\":\"a\"}".into(),
+            },
+        }
+    }
+
+    #[test]
+    fn chain_matches_history_and_follows_every_mutation() {
+        let mut c = Conversation::new("sys");
+        c.push_user("u1");
+        c.push_assistant_with_tools(String::new(), vec![call("t1")], None, None);
+        c.push_tool("t1".into(), "result".into());
+        c.push_assistant("a1", None, false);
+        assert_eq!(c.plan_chain(), expected(&c));
+        assert_eq!(c.plan_chain().len(), 4);
+        // An in-place edit invalidates from the edited message on.
+        let before = c.plan_chain();
+        c.set_tool_call_args("t1", "{\"path\":\"b\"}".into());
+        let after = c.plan_chain();
+        assert_eq!(after, expected(&c));
+        assert_eq!(before[0], after[0]);
+        assert_ne!(before[1], after[1]);
+        // A system rebuild in place changes nothing in the chain.
+        c.set_system("new system");
+        assert_eq!(c.plan_chain(), after);
+        // A dangling tool group is stripped exactly as history() strips it.
+        c.push_user("u2");
+        c.push_assistant_with_tools("thinking aloud".into(), vec![call("t2")], None, None);
+        assert_eq!(c.plan_chain(), expected(&c));
+        // Rewind, pop, clear and compaction keep it consistent.
+        c.truncate_to_before_index(5);
+        assert_eq!(c.plan_chain(), expected(&c));
+        c.push_assistant("partial", None, false);
+        c.pop_trailing_assistants();
+        assert_eq!(c.plan_chain(), expected(&c));
+        let (_, tail) = c.split_for_compaction(1);
+        c.apply_compaction("summary text here".into(), tail);
+        assert_eq!(c.plan_chain(), expected(&c));
+        c.clear_body();
+        assert!(c.plan_chain().is_empty());
+        // Promoted reasoning turns never reach the wire, nor the chain.
+        c.push_user("u3");
+        c.push_assistant("promoted", None, true);
+        assert_eq!(c.plan_chain(), expected(&c));
+        assert_eq!(c.plan_chain().len(), 1);
+    }
+}

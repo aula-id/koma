@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { CLOSED, chosen, completion, dismissed, moved, popupView } from "./room-popup.ts"
+import { CLOSED, chosen, completion, dismissed, moved, popupView, settled } from "./room-popup.ts"
 
 test("the popup opens for a lone / or @ word and closes once the word has a space", () => {
   expect(popupView("/st", CLOSED).open).toBe(true)
@@ -34,4 +34,13 @@ test("tab completes with a space, enter runs a command and only names a person",
   expect(completion(model!)).toBe("/model ")
   expect(chosen(model!)).toEqual({ run: "/model" })
   expect(chosen(red!)).toEqual({ insert: "@red " })
+})
+
+test("a dismissal lasts only until the draft changes", () => {
+  const state = dismissed("/", popupView("/", CLOSED))
+  expect(settled(state, "/")).toBe(state)
+  const after = settled(state, "")
+  expect(after).toBe(CLOSED)
+  expect(popupView("/", after).open).toBe(true)
+  expect(popupView("/m", settled(state, "/m")).open).toBe(true)
 })

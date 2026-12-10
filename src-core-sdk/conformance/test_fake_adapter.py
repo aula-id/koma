@@ -211,6 +211,46 @@ class Conformance(unittest.TestCase):
         self.assertEqual(replies['10']['result']['target'], 'template')
         self.assertBinding(replies['12'], 'already_bound', 'coding', ['unbound', 'room_closed'], 'session already bound')
 
+    def test_unreleased_budget_methods_follow_the_dev_gate(self):
+        """room.budget.* and room.decide exist only with the peer's dev gate, need a live room, and write only after a yes."""
+        budget = ['room.budget.get', 'room.budget.propose', 'room.budget.goal', 'room.decide']
+        hard = [dict(kind='all', field='hard', value=40)]
+        gated = lambda value: {**os.environ, 'KOMA_FAKE_ULTRA': value}
+        def peer(env, requests):
+            result = subprocess.run([sys.executable, str(HERE / 'fake_adapter.py'), '--scenario', 'room'],
+                input=''.join(json.dumps(r) + '\n' for r in requests), text=True, capture_output=True, timeout=5, env=env)
+            return [json.loads(line) for line in result.stdout.splitlines()]
+        ask = [call(1, 'room.budget.get'), call(2, 'room.decide', id='p-1', yes=False, base_revision='rev-1')]
+        off = {f['id']: f for f in peer(gated(''), ask) if f.get('type') == 'response'}
+        for rid in ('1', '2'):
+            self.assertEqual((off[rid]['error']['code'], off[rid]['error']['delivery']), ('unsupported_method', 'not_sent'))
+        hello = next(f for f in peer(gated(''), []) if f.get('type') == 'hello')
+        self.assertFalse(set(budget) & set(hello['methods']) or {'budget', 'proposals'} & set(hello['features']))
+        frames = peer(gated('1'), ask + [
+            call(3, 'room.open', parent_session_id='sess-coding-a', preset='casual'),
+            call(4, 'room.budget.get'), call(5, 'room.budget.goal', delta=5),
+            call(6, 'room.budget.propose', edits=[]), call(7, 'room.budget.propose', edits=hard),
+            call(8, 'room.decide', id='p-1', yes=False, base_revision='rev-1'),
+            call(9, 'room.budget.get'), call(10, 'room.budget.propose', edits=hard),
+            call(11, 'room.decide', id='p-2', yes=True, base_revision='rev-0'),
+            call(12, 'room.budget.get'), call(13, 'room.decide', id='p-2', yes=True, base_revision='rev-2'),
+            call(14, 'room.decide', id='p-2', yes='yes', base_revision='rev-2')])
+        on = {f['id']: f for f in frames if f.get('type') == 'response'}
+        hello = next(f for f in frames if f.get('type') == 'hello')
+        self.assertTrue(set(budget) <= set(hello['methods']) and {'budget', 'proposals'} <= set(hello['features']))
+        for rid in ('1', '2'):
+            self.assertBinding(on[rid], 'wrong_binding', 'unbound', ['room_live'])
+        self.assertEqual(on['4']['result']['all'], {})
+        self.assertReason(on['5'], 'invalid_request', 'proposal_refused')
+        self.assertReason(on['6'], 'invalid_request', 'out_of_range')
+        self.assertEqual((on['7']['result']['id'], on['7']['result']['what']), ('p-1', 'budget'))
+        self.assertEqual(on['8']['result'], dict(id='p-1', outcome='discarded'))
+        self.assertEqual(on['9']['result']['all'], {}, 'a no writes nothing')
+        self.assertEqual(on['11']['result'], dict(id='p-2', outcome='conflict'), 'a stale base is not saved')
+        self.assertEqual(on['12']['result']['all'], {})
+        self.assertEqual(on['13']['result'], dict(id='p-2', outcome='expired'), 'a proposal answers once')
+        self.assertReason(on['14'], 'invalid_request', 'out_of_range')
+
     def test_binding_errors_validate_against_schema(self):
         schema = validator()
         if schema is None:

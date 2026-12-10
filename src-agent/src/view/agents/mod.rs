@@ -80,7 +80,7 @@ fn provider_label(config: &AppConfig, provider_uuid: &str) -> Option<String> {
     }
     if let Some(c) = config.oauth_conns.iter().find(|c| c.uuid == provider_uuid) {
         return Some(if !c.name.trim().is_empty() {
-            c.name.clone()
+            c.display_name()
         } else {
             let short: String = c.uuid.chars().take(8).collect();
             format!("{} ({short})", c.provider.label())

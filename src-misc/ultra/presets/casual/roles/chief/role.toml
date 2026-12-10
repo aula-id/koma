@@ -1,0 +1,7 @@
+id = "chief"
+display = "Chief"
+# Shelf tools this role may call. The chief reads the shelf; the coders write to it.
+shelf_allow = ["get", "list", "shelf_put", "shelf_find", "shelf_get"]
+
+[chat]
+[work]

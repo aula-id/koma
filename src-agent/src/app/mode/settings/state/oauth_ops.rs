@@ -66,10 +66,10 @@ impl SettingsState {
         }
     }
 
-    /// Move the picker cursor down (clamps at the last option, index 7).
+    /// Move the picker cursor down (clamps at the last option).
     pub fn oauth_pick_down(&mut self) {
         if let OAuthFlowState::Pick(c) = &mut self.oauth_flow {
-            *c = (*c + 1).min(7);
+            *c = (*c + 1).min(crate::app::mode::settings::OAUTH_LAST);
         }
     }
 

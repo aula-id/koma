@@ -248,6 +248,10 @@ pub fn overlay_cost(
 /// Static-key picker fallback and shared model capability metadata. OAuth
 /// picker membership uses [`oauth_catalogue`] instead.
 pub fn models_for(endpoint: &str) -> Vec<ModelInfo> {
+    // "ClaudeAI (Plan)": the static CLI aliases, never an overlay lookup.
+    if endpoint == crate::service::claude_sub::ENDPOINT {
+        return crate::service::claude_sub::catalogue();
+    }
     let Some(lock) = OVERLAY.get() else {
         return Vec::new();
     };

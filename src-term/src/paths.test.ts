@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { createServer, type Socket } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { daemonReleased, dataDir, debugBinaryName, rustCanonicalForm, uuidV5Simple, ensureDaemon, holdDaemon, releaseDaemon, savedPalette, sessionDir, socketPath } from "./paths.ts"
+import { daemonReleased, dataDir, debugBinaryName, rustCanonicalForm, uuidV5Simple, ensureDaemon, holdDaemon, releaseDaemon, savedPalette, sessionDir, socketPath, ultraRoomId } from "./paths.ts"
 import { DaemonLink } from "./socket.ts"
 import { encodeFrame, FrameReader } from "./protocol.ts"
 
@@ -40,7 +40,13 @@ test("a session with no socket, pid, or lock is free", () => {
 
 test("local daemon link probes and attaches over a Unix socket or Windows named pipe", async () => {
   const requests = await attachFixture([])
-  expect(requests).toContainEqual({ Attach: { foreground_id: null, cwd: process.cwd() } })
+  const attach = requests.find((request): request is { Attach: Record<string, unknown> } =>
+    typeof request === "object" && request !== null && "Attach" in request)
+  expect(attach?.Attach).toMatchObject({
+    foreground_id: null,
+    cwd: process.cwd(),
+    sync: { progress_deltas: true, session_patch: true, history_window: expect.any(Object) },
+  })
   expect(requests).toContain("GetMenuCapabilities")
   expect(requests).not.toContainEqual({ SetProgressDeltas: { enabled: true } })
   expect(requests).not.toContain("Resync")
@@ -134,4 +140,32 @@ test("debugBinaryName adds .exe on win32 only", () => {
   expect(debugBinaryName("win32")).toBe("koma.exe")
   expect(debugBinaryName("darwin")).toBe("koma")
   expect(debugBinaryName("linux")).toBe("koma")
+})
+
+// The fake koma is a `#!/bin/sh` script, which Windows cannot execute.
+test.skipIf(process.platform === "win32")("kill and delete reject with stderr on a non-zero exit", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "koma bin "))
+  const bin = join(dir, "fake-koma")
+  writeFileSync(bin, "#!/bin/sh\necho \"no such session\" >&2\nexit 3\n", { mode: 0o755 })
+  const previous = process.env.KOMA_BIN
+  process.env.KOMA_BIN = bin
+  try {
+    const { killSession, deleteSession } = await import("./paths.ts")
+    await expect(killSession("abc")).rejects.toThrow("koma daemon kill failed: no such session")
+    await expect(deleteSession("abc")).rejects.toThrow("koma daemon delete failed: no such session")
+  } finally {
+    if (previous == null) delete process.env.KOMA_BIN
+    else process.env.KOMA_BIN = previous
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// The same literals are pinned in Rust (`room::tests::ultra_room_ids_match_the_terminal_derivation`).
+// If either derivation drifts, the terminal would probe a socket no daemon listens on.
+test("ultra room ids match the Rust derivation", () => {
+  const parent = "0123456789abcdef0123456789abcdef"
+  expect(ultraRoomId("casual", parent)).toBe("200380da86f6586abd285885eb13e5ea")
+  expect(ultraRoomId("ultracode", parent)).toBe("6b574b22d1bf510c878fbe4b6b8dcc63")
+  expect(ultraRoomId("security", parent)).toBe("b0d36506b8265305be2230661918edbb")
+  expect(ultraRoomId("casual", "parent")).toBe("86296b7df3ae591285da2d26f9f0149e")
 })

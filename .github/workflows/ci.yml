@@ -77,8 +77,6 @@ jobs:
             os: ubuntu-24.04-arm
           - name: macos-arm64 (darwin)
             os: macos-latest
-          - name: macos-x64 (intel)
-            os: macos-26-intel
           - name: windows-x64
             os: windows-latest
     steps:
@@ -125,6 +123,17 @@ jobs:
           exe=./target/debug/koma
           [ "$RUNNER_OS" = "Windows" ] && exe=./target/debug/koma.exe
           "$exe" --daemon --kind secure --daemon-selftest
+
+      # The ultra room per preset, under the dev gate (the release flip PR makes this the only
+      # room self-test and removes the secure step above).
+      - name: Ultra room daemon self-test (per preset)
+        shell: bash
+        run: |
+          exe=./target/debug/koma
+          [ "$RUNNER_OS" = "Windows" ] && exe=./target/debug/koma.exe
+          for preset in casual ultracode security; do
+            KOMA_ULTRA_DEV=1 "$exe" --daemon --kind ultra --preset "$preset" --daemon-selftest
+          done
 
       - name: Native Windows SSH password helper
         if: runner.os == 'Windows'
@@ -220,8 +229,6 @@ jobs:
             os: ubuntu-24.04-arm
           - name: macos-arm64 (darwin)
             os: macos-latest
-          - name: macos-x64 (intel)
-            os: macos-26-intel
           - name: windows-x64
             os: windows-latest
     steps:

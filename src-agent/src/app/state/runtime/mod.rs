@@ -262,6 +262,10 @@ pub struct SessionRuntime {
     /// In-flight request metadata used to pair fresh usage with its own window.
     /// Kept separate so starting another tool round cannot replace the readout.
     pub pending_context_usage: Option<crate::service::context_limits::ContextUsage>,
+    /// Last-known plan limit windows for a `ClaudeSub` (ClaudeAI Plan) session, set
+    /// from `StreamEvent::PlanLimits`. `None` for every other provider; projected as
+    /// the snapshot's `plan_limits` (absent from the wire when `None`).
+    pub plan_limits: Option<crate::service::claude_sub::PlanLimits>,
     /// Tool calls emitted by the in-flight stream, stashed on
     /// `StreamEvent::ToolCalls` and consumed by `advance_turn` once the stream
     /// finalises. Empty when the model returned a plain (final) answer.
@@ -463,6 +467,9 @@ pub struct SessionRuntime {
     pub sdlc_prev_short_send: Option<bool>,
     /// Active mission phase for THIS session: assess | execute | integrate | done.
     pub sdlc_phase: Option<String>,
+    /// The ultra room this chat remembers, mirrored from the snapshot for the thin-client shadow
+    /// (GUI chip). `None` unless the coding daemon runs under the `/ultra` dev gate.
+    pub ultra: Option<crate::room::ultra::entry::UltraMark>,
     /// Mission branch (intent or bound) for header/projection. Transient — not serialised.
     pub sdlc_branch: Option<String>,
     /// Approved mission goal projected from disk at snapshot time. Cached on the
@@ -764,6 +771,7 @@ impl SessionRuntime {
             model_routes: Vec::new(),
             context_usage: None,
             pending_context_usage: None,
+            plan_limits: None,
             pending_tool_calls: Vec::new(),
             agent_steps: 0,
             main_stall_nudges: 0,
@@ -805,6 +813,7 @@ impl SessionRuntime {
             sdlc_goal: None,
             sdlc_open: None,
             sdlc_sealed: None,
+            ultra: None,
             sdlc_assess_entry_branch: None,
             pending_mission_seed: None,
             pending_plan_seed: false,

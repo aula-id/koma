@@ -21,6 +21,13 @@ pub enum AssignmentKind {
     Report,
     /// Builder implements and tests a bounded coding task, publishing under `results/`.
     Execution,
+    /// A coder changes files in the workspace (casual). It waits for the target branch.
+    Code,
+    /// A reviewer reads a coder's committed work and judges it (ultracode). Read-only.
+    Review,
+    /// A tester judges a reviewed task's candidate and may add tests (ultracode). Its lane works in
+    /// the room's test worktree; the daemon commits what it adds.
+    Test,
 }
 
 impl AssignmentKind {
@@ -31,6 +38,9 @@ impl AssignmentKind {
             AssignmentKind::Verification => "verification",
             AssignmentKind::Report => "report",
             AssignmentKind::Execution => "execution",
+            AssignmentKind::Code => "code",
+            AssignmentKind::Review => "review",
+            AssignmentKind::Test => "test",
         }
     }
 
@@ -43,6 +53,9 @@ impl AssignmentKind {
             AssignmentKind::Verification => &["reviewer"],
             AssignmentKind::Report => &["reporter"],
             AssignmentKind::Execution => &["builder", "blue"],
+            AssignmentKind::Code => &["coder"],
+            AssignmentKind::Review => &["code-reviewer"],
+            AssignmentKind::Test => &["code-tester"],
         }
     }
 
@@ -222,3 +235,7 @@ mod tests {
         assert!(!same_references(&[r("a", 1)], &[r("a", 2)]));
     }
 }
+
+#[cfg(test)]
+#[path = "parity_types_tests.rs"]
+mod parity_types_tests;

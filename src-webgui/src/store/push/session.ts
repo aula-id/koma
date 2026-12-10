@@ -95,6 +95,7 @@ export function pushSession(set: StoreSet, get: StoreGet, env: PushEnvelope): bo
               sdlcBranch: env.mode === 'sdlc' ? (env.sdlcBranch ?? null) : null,
               sdlcOpen: env.mode === 'sdlc' ? (env.sdlcOpen ?? null) : null,
               sdlcSealed: env.mode === 'sdlc' ? (env.sdlcSealed ?? null) : null,
+              ultra: typeof env.ultra === 'string' && env.ultra ? env.ultra : null,
               // Plan/SDLC/Auto checklist rows: plan = plan_todos.md, sdlc = L2 graph,
               // otherwise memory/TODO.md. Locked Plan rails are dropped host-side
               // outside Plan/SDLC; adopt whatever the snapshot still carries.

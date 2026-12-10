@@ -6,7 +6,45 @@ export function composerIsAhead(local: string, remote: string): boolean {
   return remote.length > 0 && local.length > remote.length && local.startsWith(remote)
 }
 
-/** Daemon cursors are Unicode scalar indexes. The textarea offset is a UTF-16 index. */
+/**
+ * The part of an OpenTUI textarea the caret helpers read. Its `cursorOffset` is a
+ * display offset: wide characters (CJK, emoji) count their cell width, and a line
+ * break counts one. It is not a UTF-16 index and not a code point index.
+ */
+export interface CaretArea {
+  cursorOffset: number
+  readonly plainText: string
+  getTextRange(startOffset: number, endOffset: number): string
+  readonly editBuffer: { measureText(text: string): number }
+}
+
+/** The daemon's cursor unit (Unicode scalar values) for the textarea caret. */
+export function charIndexOf(area: CaretArea): number {
+  const offset = area.cursorOffset
+  if (offset <= 0) return 0
+  let chars = 0
+  for (const _ of area.getTextRange(0, offset)) chars++
+  return chars
+}
+
+/**
+ * The textarea display offset before the first `n` Unicode scalars. Anything at or
+ * past the end (Infinity included) is the end of the text. Setting `cursorOffset`
+ * past the end clamps the caret to 0, so never use `plainText.length` for the end.
+ */
+export function offsetOfChar(area: CaretArea, n: number): number {
+  const text = area.plainText
+  if (n <= 0 || text.length === 0) return 0
+  const end = utf16Offset(text, n)
+  return area.editBuffer.measureText(end >= text.length ? text : text.slice(0, end))
+}
+
+/** Put the textarea caret before the first `n` Unicode scalars. */
+export function setCaretChar(area: CaretArea, n: number): void {
+  area.cursorOffset = offsetOfChar(area, n)
+}
+
+/** Daemon cursors are Unicode scalar indexes. JS string indexes are UTF-16. */
 
 export function utf16Offset(text: string, charIndex: number): number {
   if (charIndex <= 0) return 0

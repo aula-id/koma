@@ -760,6 +760,8 @@ class SessionRow:
     parent_session_id: str | None
     room_session_id: str | None
     room_live: bool
+    preset: str | None = None
+    """The `/ultra` preset of a room row. Present only when the adapter has the `presets` feature (unreleased)."""
     @classmethod
     def from_wire(cls, value: Any) -> SessionRow:
         d = _object(value, "session")
@@ -767,7 +769,7 @@ class SessionRow:
                    _open(SessionKind, d, "kind"), _optional_count(d, "created_at"), _optional_count(d, "updated_at"),
                    _flag(d, "live"), _optional_flag(d, "working"), _flag(d, "locked"), _flag(d, "bound"),
                    _optional_text(d, "parent_session_id"), _optional_text(d, "room_session_id"),
-                   _flag(d, "room_live"))
+                   _flag(d, "room_live"), _optional_text(d, "preset") if "preset" in d else None)
 
 @dataclass(frozen=True)
 class SessionPage:

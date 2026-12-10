@@ -1,0 +1,51 @@
+# The /ultra preset manifest for the security lab. Parsed and validated by
+# registry/preset.rs; a mistake here is fatal because the file is embedded.
+
+schema = 1
+id = "security"
+display = "Security"
+summary = "The security lab: probe, verify, report."
+layout = "security"
+workflow = "security"
+order = 3
+singles = ["chief", "clerk"]
+# Display order. Today's avatars.toml order.
+lineup = ["chief", "red", "reviewer", "reporter", "clerk", "red-web", "red-api",
+          "researcher", "re", "builder", "blue"]
+commands = ["model", "minion", "clear", "status", "budget", "shelf", "trajectory", "report", "leave"]
+
+[[extend]]
+kind = "red"
+prefix = "red-"
+role = "red"
+
+[[extend]]
+kind = "blue"
+prefix = "blue-"
+role = "blue"
+
+# No [[checklist]]: security keeps its existing scope gate.
+
+[host]
+git = "none"
+
+# Equals AssignmentKind::roles() in room/types.rs, pinned by a parity test.
+[routing]
+probe = ["red", "re"]
+investigation = ["reviewer", "researcher", "blue"]
+verification = ["reviewer"]
+report = ["reporter"]
+execution = ["builder", "blue"]
+
+# Refusal text, verbatim from room/work/coordinator.rs.
+[messages]
+probe = "Only Lab Red or Lab RE may take probe"
+investigation = "Only Reviewer, Lab Researcher or Lab Blue may take investigation"
+verification = "Only Reviewer may take verification"
+report = "Only Lab Reporter may take report"
+execution = "Only Lab Builder or Lab Blue may take execution"
+
+[limits]
+# The fixed ceiling. It never binds for the 11-member lineup (10 work lanes),
+# so the lineup keeps today's start-at-once behaviour.
+max_live_lanes = 16

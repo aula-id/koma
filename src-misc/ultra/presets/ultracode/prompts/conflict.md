@@ -1,0 +1,1 @@
+Task {{task}} conflicts with work that landed on the integration branch since you started. Resolve the conflicts in {{files}}: the integration branch changed by tasks {{tasks}}. The conflict markers are already in your worktree. Keep both sides' intent, remove every marker, run the tests, and call group_task_complete once with outcome passed.

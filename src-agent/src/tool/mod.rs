@@ -41,6 +41,7 @@ mod screen_browser;
 pub mod sdlc;
 pub mod search;
 pub mod secure_shelf;
+pub mod ultra_shelf;
 pub mod seqthink;
 pub mod shell;
 pub mod shell_filter;
@@ -104,6 +105,7 @@ pub(crate) fn tool_allowed_in_plan(name: &str) -> bool {
             | "message_find"
             | "message_load"
             | "secure_shelf"
+            | "ultra_shelf"
             | "skill_find"
             | "skill_load"
             | "skill_unload"
@@ -627,7 +629,7 @@ pub trait Tool: Send + Sync {
 
 /// The built-in tool set.
 pub fn all_tools() -> Vec<Box<dyn Tool>> {
-    vec![
+    let mut tools: Vec<Box<dyn Tool>> = vec![
         Box::new(computer::Computer("computer_windows")),
         Box::new(computer::Computer("computer_select_window")),
         Box::new(computer::Computer("computer_observe")),
@@ -695,7 +697,12 @@ pub fn all_tools() -> Vec<Box<dyn Tool>> {
         Box::new(sdlc::MissionPrepare),
         Box::new(sdlc::MissionIntegrate),
         Box::new(seqthink::SeqThink),
-    ]
+    ];
+    // The additive rename of `secure_shelf` (design section 13): present only under the `/ultra` dev gate.
+    if crate::room::ultra::entry::dev_gate() {
+        tools.push(Box::new(ultra_shelf::UltraShelf));
+    }
+    tools
 }
 
 /// Tool names the /agents editor's tool picker EXCLUDES from the selectable list.
@@ -773,6 +780,7 @@ pub const DEFERRED_TOOLS: &[&str] = &[
     "message_load",
     "skill_find",
     "secure_shelf",
+    "ultra_shelf",
     "web_fetch",
     "web_search",
     "web_download",
@@ -977,6 +985,27 @@ fn canonicalize_or_verbatim(p: &Path) -> PathBuf {
 }
 
 /// Pure tool dispatcher: given a ready [`ToolCtx`] and a [`ToolCall`].
+/// The result for a call the session's Plan restriction blocks, or `None` when it may run.
+pub(crate) fn plan_refusal(
+    ctx: &ToolCtx,
+    call: &crate::dto::chat::ToolCall,
+    args: &serde_json::Value,
+) -> Option<String> {
+    if !ctx
+        .plan_read_only
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
+        return None;
+    }
+    let reason = plan_tool_call_allowed(&call.function.name, args).err()?;
+    Some(output::finish_tool_output(
+        ctx,
+        &call.function.name,
+        args,
+        format!("blocked: {reason}"),
+    ))
+}
+
 pub fn execute_tool(ctx: &ToolCtx, call: &crate::dto::chat::ToolCall) -> String {
     // The hard deny list comes before anything else: no tool, MCP or not,
     // runs by name when the host has switched it off.
@@ -986,18 +1015,8 @@ pub fn execute_tool(ctx: &ToolCtx, call: &crate::dto::chat::ToolCall) -> String 
     let sanitized = crate::dto::chat::sanitize_tool_arguments(&call.function.arguments);
     let args: serde_json::Value =
         serde_json::from_str(&sanitized).unwrap_or_else(|_| serde_json::json!({}));
-    if ctx
-        .plan_read_only
-        .load(std::sync::atomic::Ordering::Acquire)
-    {
-        if let Err(reason) = plan_tool_call_allowed(&call.function.name, &args) {
-            return output::finish_tool_output(
-                ctx,
-                &call.function.name,
-                &args,
-                format!("blocked: {reason}"),
-            );
-        }
+    if let Some(blocked) = plan_refusal(ctx, call, &args) {
+        return blocked;
     }
     for tool in all_tools() {
         if tool.name() == call.function.name {

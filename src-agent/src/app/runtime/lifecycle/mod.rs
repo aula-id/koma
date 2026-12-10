@@ -795,6 +795,9 @@ pub fn run_daemon(opts: crate::cli::Opts) -> Result<()> {
 
     // Shared, terminal-independent startup — identical to the TUI path.
     let (rt, handle, mut state, mut client) = build_startup(&opts)?;
+    // "ClaudeAI (Plan)": the claude child registry lives on THIS main runtime, so
+    // children spawned for short-lived callers keep their reader and reaper.
+    crate::service::claude_sub::init(handle.clone());
 
     // Take ownership of session `<id>`: create-or-load it, wrap in a SessionRuntime,
     // acquire its lock, and install it as the daemon's single foreground session —
@@ -915,6 +918,8 @@ pub fn run_daemon(opts: crate::cli::Opts) -> Result<()> {
     // clients"); it also releases every session lock and drops the runtime LAST. Then
     // remove the socket + pidfile so the next spawn binds fresh. (A second SIGTERM
     // during this window hard-exits via the signal task instead of reaching here.)
+    // Kill every "ClaudeAI (Plan)" claude child before the runtime goes away.
+    crate::service::claude_sub::shutdown();
     shutdown_runtime(&mut state, rt);
     // Unix-only: a unix socket is a filesystem object to unlink; a Windows named pipe
     // is released when the runtime (its owning handles) drops above, so there is no

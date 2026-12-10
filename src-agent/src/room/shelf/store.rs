@@ -22,6 +22,8 @@ use super::reporter;
 use super::trajectory;
 use super::ShelfError;
 
+/// Where the room's task timelines show. Built on demand, never stored, so no write may land here.
+pub(super) const PROGRESS: &str = "progress/";
 /// Prefixes the free `put` tool may write under; gate records use typed tools.
 const FREE_PUT_PREFIXES: &[&str] = &["results/", "skills/", "notes/"];
 const LIST_PAGE: usize = 100;
@@ -204,7 +206,7 @@ impl Shelf {
         Ok(Self { conn: Mutex::new(conn), subscribers: Mutex::new(Vec::new()) })
     }
 
-    fn lock(&self) -> MutexGuard<'_, Connection> {
+    pub(super) fn lock(&self) -> MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -266,12 +268,19 @@ impl Shelf {
         let Value::Object(args) = args else {
             return fail("Arguments must be an object");
         };
+        let writes = matches!(name, "put" | "shelf_put") || name.starts_with("put_");
+        if writes && args.get("key").and_then(Value::as_str).is_some_and(|k| k.starts_with(PROGRESS)) {
+            return fail("progress/ is read-only: it is built from the task's records");
+        }
         let (value, events) = {
             let mut conn = self.lock();
             match name {
                 "list" => (list_tool(&conn, args)?, Vec::new()),
                 "get" => (get_tool(&conn, args)?, Vec::new()),
                 "put" => put_free(&mut conn, args)?,
+                "shelf_put" => super::notes::put(&mut conn, args)?,
+                "shelf_find" => (super::notes::find(&conn, args)?, Vec::new()),
+                "shelf_get" => (super::notes::get(&conn, args)?, Vec::new()),
                 _ => match name.strip_prefix("put_") {
                     Some(kind) => put_typed(&mut conn, kind, args, link)?,
                     None => return fail("Unknown tool"),

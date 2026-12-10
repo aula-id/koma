@@ -322,6 +322,10 @@ future image renderer. Keep the existing daemon harness and Rust protocol checks
   gets the non-blocking `Bun.gc(false)` hint. The full sweep runs once the turn
   ends and on the quiet interval. `fullSweep` calls `Bun.shrink()` so freed heap
   pages leave RSS. The valve turns GC back on after RSS grows `GC_REARM_BYTES`.
+  Quiet and turn-end sweeps go through `sweepFor`: `cleanup…` shows only at or
+  above `CLEANUP_LABEL_FLOOR` (128 MiB); below it they run unlabelled, so the
+  label does not flash after every turn. Keep `CLEANUP_LABEL_FLOOR` above
+  `LIVE_SWEEP_FLOOR`.
 
 - Every memory reading goes through `memoryFootprint()` (`footprint.ts`), never
   `process.memoryUsage().rss`. macOS compresses and swaps idle pages, so RSS
@@ -329,10 +333,283 @@ future image renderer. Keep the existing daemon harness and Rust protocol checks
   valve (768 MB) and warning (2 GB) never fired. The footprint is
   `phys_footprint` on macOS (what Activity Monitor shows) and RSS + swap on Linux.
 
-- Keep props stable across renders in the history. OpenTUI keeps native memory
-  each time a mounted turn re-renders, even when nothing on screen changes. A
-  live turn re-renders many times a second, and a long session reached 2 GB this
-  way. `themeFor` and `scrollbars` return one object per palette. Border lists
-  are the shared `BORDER_*` constants. `Transcript` memoizes the mounted slice
-  and the tool-result map so `HistoryTurn` memo holds. Do not pass a fresh
-  object, array or closure to a history widget on each render.
+- Keep props stable across renders in the history. The growth that reached 2 GB
+  was not OpenTUI. It was React's DEVELOPMENT build, which ran because NODE_ENV
+  was unset. react-reconciler calls `performance.measure` with a deep props diff
+  on every re-render and never clears the entries. Bun keeps each entry in native
+  memory outside the JS heap (20,000 measures is about 634 MB). A live turn
+  re-renders many times a second, so a session grew from about 114 MB to 648 MB
+  in thirty replies. The launcher (`src-agent/src/app/term_preview.rs`) starts the
+  client with `NODE_ENV=production` and records the user's own value in
+  `KOMA_PARENT_NODE_ENV`. Every process the client spawns must take its
+  environment from `childEnv()` in `src/child-env.ts`, which restores the user's
+  NODE_ENV, so the session daemon and the commands it runs never see `production`.
+  `Bun.spawn` does not pick up changes to `process.env`, so always pass
+  `env: childEnv()`. `src/perf-guard-install.ts` is the first import of
+  `src/index.tsx` and disables `performance.measure` before React loads, for
+  starts that bypass the launcher. `KOMA_TERM_PROFILE=1` turns the guard off for
+  profiling. `fullSweep` clears measures and marks. `bun test` and
+  `packaging-self-test.tsx` keep the dev build because `act` needs it; never set
+  NODE_ENV=production for them. Stable props are still required, because they keep
+  `HistoryTurn` memo hits and avoid native work. `themeFor` and `scrollbars`
+  return one object per palette. Border lists are the shared `BORDER_*`
+  constants. `Transcript` memoizes the mounted slice and the tool-result map so
+  `HistoryTurn` memo holds. Do not pass a fresh object, array or closure to a
+  history widget on each render.
+
+- The client targets under 100 MB footprint in steady state (idle, streaming, a
+  200+ turn session, sub-agents). Budgets in `history.ts` enforce it:
+  `CHAT_TAIL_ROWS` / `CHAT_MOUNT_ROWS` / `CHAT_PAGE_ROWS`, `CHAT_WINDOW_BYTES`,
+  `LOADED_BYTES`, `ATTACH_TAIL_MESSAGES` / `ATTACH_TAIL_BYTES`, `PAGE_BYTES`;
+  thresholds are in `pressure.ts`. Re-measure any transcript, window, paging or
+  projection change with the pty bench against the table in
+  `docs/implementation/terminal-memory.md`; `footprint-budget.test.tsx` only
+  checks the bounds.
+
+## Interaction rulebook (keys, focus, saving, states)
+
+These rules apply to every screen in `src-term`: chat, overlays, full-screen
+menus, hub, remote and the secure room. They extend the sections above and do
+not replace them. When a rule here and the daemon's handler disagree, fix the
+client label or routing first; change the daemon only when the behaviour itself
+is wrong.
+
+### One meaning per key
+
+| Key | Lists | Forms | Overlays and popups | Confirmations |
+|---|---|---|---|---|
+| Enter | Activates the highlighted row | Browsing: opens the field editor or flips the toggle. Editing: confirms the field. On a focused Save/Cancel stop: does what that stop says | Accepts the highlighted choice | Commits the highlighted button |
+| Esc | Goes back one level | Editing: leaves the editor. Browsing: leaves the form | Closes only that overlay or popup | Cancels |
+| Tab / Shift+Tab | Switches tab or pane | Next / previous visible stop | Switches chip or button | Next / previous button |
+| Up / Down | Move the highlight, stop at both ends, never wrap | Move between fields while browsing | Move the highlight | – |
+| Left / Right | Fold, filter or pan only where the hint says so | Caret movement while editing | Move between buttons | Move between buttons |
+| PgUp / PgDn | Move one window | Scroll the form | Move one window, or scroll the detail | – |
+| Home / End | First / last row | – | First / last row | – |
+
+- Esc backs out exactly one level. The order is: popup, armed confirmation,
+  field editor, filter text, then the screen. One Esc press never does two of
+  these, and never tears down a connection (SSH bridge, daemon link) when there
+  is a level in between to return to.
+- A hidden stop never takes focus. Every stop Tab can reach must be drawn and
+  accented when it has the cursor. If a stop is not drawn, remove it from the
+  cycle.
+- Enter never discards. A stop where Enter throws work away must be labelled
+  Cancel or Discard and be visibly focused.
+- A single key press moves one row. Do not de-duplicate keys with a time window;
+  held-key repeat is real input.
+- Relative steps (replayed Up/Down) are computed from the selection the daemon
+  will have after the steps already sent, not from the snapshot captured at
+  keypress.
+- Letters are never both text and commands on the same screen state. While a
+  confirmation is armed or a field is being edited, command letters (`q`, `s`,
+  `d`) do not fire.
+- Scroll keys work wherever the wheel works. Every scrollable region
+  (transcript, approval detail, notification detail, room transcript, status
+  panels) scrolls with PgUp/PgDn, and with Up/Down when no list owns them. A
+  scroll region that only the mouse can move is a bug.
+- A view that follows live output opens pinned to the bottom, keeps following
+  until the user scrolls up, and returns to the bottom on End and when the user
+  sends a message. While not following, show a clickable `Latest ↓`.
+- In chat, End on an empty composer and Ctrl+End return to the newest message; PgUp/PgDn scroll the transcript; the hint reads Latest ↓ (end).
+
+### Mouse
+
+- Clicking a row that is not highlighted highlights it. Clicking the highlighted
+  row activates it (same as Enter). Action-looking rows (`+ New session`)
+  activate on the first click. Choosers that the earlier sections define as
+  "Enter/click commits" (model and provider choosers) keep committing on one
+  click.
+- Clicking a switch glyph toggles it. Clicking an editable field opens its
+  editor.
+- The wheel scrolls every list and scroll region it is over. In a windowed list
+  the wheel moves the window and does not activate or commit anything.
+- Anything drawn as a control responds to a click. Rows that cannot be selected
+  (queued sub-agents) are drawn as plain text, outside the list.
+
+### Hints and footers
+
+- The footer is built from the current submode: browsing, editing a field,
+  chooser open, confirmation armed, list empty. It changes when the submode
+  changes.
+- A label names what the key does now. `Save (enter)` appears only when Enter
+  saves. `Back (esc)` appears only when Esc goes back; use `Stop editing (esc)`,
+  `Cancel (esc)`, `Discard (esc)` or `Quit (esc)` otherwise.
+- Every key that works is shown, and every key shown works. Tips are held to the
+  same standard as hints.
+- Controls are listed once. Do not repeat a panel's controls in the footer.
+- Row-dependent actions (Edit, Delete, Connect, Kill) are disabled or hidden
+  when the list is empty or the row cannot take them.
+- A hint is one row. It is built from short segments and drops segments by
+  priority to fit the width; Esc and the mode switch are dropped last. It never
+  wraps and is never cut mid-word.
+
+### When edits save
+
+- Settings toggles, cycles and choices persist on activation. Text persists on
+  Enter. Esc drops only the unconfirmed text of the field being edited.
+- Leaving a field with Tab or a click confirms it, exactly like Enter. Only Esc
+  discards.
+- The editor is seeded with the raw value. Placeholders (`—`, `Not set`) are
+  never real text.
+- Numeric fields accept digits only. An empty or invalid value keeps the
+  previous value and says so; it never becomes 0 or 1 silently.
+- Multi-field forms (provider, model, agent, MCP, remote host) save only through
+  their Save action. Validation failures appear in the same place for key and
+  click. A form with unsaved input states in its footer that Esc discards it.
+- The composer draft is owned by the client while the user is typing. A snapshot
+  that is an echo of something the client sent never overwrites newer local
+  text. Only genuinely remote changes (recall, completion, paste marker, clear)
+  replace the draft.
+- Nothing blocks Esc. Interrupt is sent immediately and never waits behind a
+  paste, a flush or any other queued request. No client wait on the daemon
+  exceeds one second without visible feedback.
+
+### Destructive actions
+
+- One pattern: the first press arms and names the target in a warning line;
+  Enter (or `y` where the screen already uses it) confirms; Esc or any
+  navigation cancels. The footer switches to `Confirm (enter)` / `Cancel (esc)`
+  while armed.
+- This applies to stopping or deleting a session, killing a sub-agent, deleting
+  an agent, MCP server or host, uninstalling, clearing notifications and
+  clearing a text field.
+- An armed target is cleared when the selection, tab or filter changes. Confirm
+  acts only on the row that was armed and is still selected.
+- Backspace never deletes an item. Removing an item from a list uses Delete or a
+  named chord.
+- Two buttons never do the same thing under different names.
+- A destructive action that fails says so, and the message stays until the user
+  dismisses it or acts again.
+
+### Focus after an overlay closes
+
+- Focus returns to what had it when the overlay opened: the composer with its
+  draft, caret and selection, or the list row that was highlighted.
+- A prompt that is hidden does not receive keys. The key branch and the render
+  condition use the same test.
+- Local prompt state (leave prompt, armed confirmation, dismissed popup) is
+  cleared when the mode it belongs to goes away.
+- Approval owns `y`, `n`, `a`, Esc and the highlighted button. Enter only
+  commits a highlight the user has moved; the highlight starts on Deny. Scroll
+  keys scroll the detail.
+- State the user set by hand (an opened tool card, a scroll position, a folded
+  node) survives re-renders, the move from live to history, and a resize.
+- A resize below the minimum width covers the screen and keeps it mounted. The
+  cover quits only on Ctrl+C or `q`.
+
+### Loading, empty and error states
+
+- Loading is never drawn as data. Until the first result arrives show `Loading
+  …` (or `—` in value cells). Zeros and "nothing recorded" appear only after a
+  successful result.
+- Empty has three different texts: nothing exists yet (say how to create one),
+  nothing matches the filter (name the filter), and still loading.
+- A failed load shows the error in place of the data, with a retry control.
+- Background polling is silent once a result exists. `Refreshing…` is for the
+  first load and for a refresh the user asked for.
+- Errors and validation messages are visible on the screen where the action
+  happened, including full-screen menus and the sub-agent viewer. They live in a
+  reserved row or an overlay, never as inserted rows that move the content.
+- Error notices stay long enough to read: at least six seconds, scaled by
+  length, paused while hovered. Info notices keep the short countdown.
+- A message the daemon writes to `status` must be drawn by whichever screen is
+  in front.
+
+### Spinners and timers
+
+- A spinner runs only while the thing it stands for is live: the call is in
+  `pending_tool_calls`, the row is working, the request is in flight. A call
+  with no result and no live turn shows a static `interrupted` mark.
+- No interval runs for a glyph that is not on screen. Put the timer in the
+  smallest component that draws the glyph.
+- State that changes once a second is stored in whole seconds. Skip the store
+  update when a poll returns unchanged data.
+- Settling a stream changes glyphs, not layout. Reserve the final footprint
+  (code frame rows, card height) while streaming.
+- The first painted frame is already inside its bounds: seed widths and window
+  sizes from the known content size (terminal minus root padding), then correct
+  on the `frame` event.
+
+### Narrow and short terminals (50 columns, 18 rows)
+
+- Width is measured, not derived. Use the laid-out width from the `frame` event,
+  or `terminal width − 4` for the root padding, minus the component's own
+  chrome. Screens inside the root never add their own outer horizontal padding.
+- A list row is one line: `height={1}`, `flexShrink={0}`, `wrapMode="none"`,
+  with an ellipsis as the last visible cell.
+- Truncate from the side that carries less identity: paths lose their head
+  (`…/dir/file.rs`), titles lose their tail, and the label always keeps a
+  minimum share before the aside is shortened.
+- Badges and switches reserve their width at the right edge. Long text never
+  pushes status, time or a switch off-screen.
+- Header rows are one line. When left and right text do not fit, shorten by
+  priority instead of wrapping; keep a one-column gap.
+- Every clipped list shows that more exists: a range line, a rail, or a position
+  in the border. This costs no content row when three or fewer rows fit.
+- A fixed-height overlay never squeezes its neighbour below three rows. When the
+  room is not there, shrink the overlay to its content or hide the neighbour
+  completely; never draw a half box.
+- Chrome that grows (queued follow-ups, link lists, notices) has a height cap
+  and a `+N more` marker. The primary content keeps a guaranteed minimum.
+- User-typed text is shown as typed. Do not run Markdown over the user's own
+  message.
+- Titles that do not fit are shortened with an ellipsis, never dropped.
+
+### Verification
+
+- Every fix ships with a `testRender` regression at the size where it broke,
+  asserting on captured frames or sent requests. Run the four sizes (50×24,
+  80×18, 100×40, 160×45) for layout changes, inside a wrapper with the root's
+  two-column padding.
+- Key-routing tests press the key and assert the exact request list, including
+  that nothing is sent when nothing should be.
+
+### Open product decisions (not changed by this rulebook)
+
+- Double Esc clears a non-empty chat draft and the room draft. It stays, but
+  must be announced after the first Esc and listed in the tips.
+- Provider and model forms discard on Esc without a prompt (the settings rule
+  forbids screen-level save prompts). The footer must say `Discard (esc)`.
+- The suspended screen keeps `Exit (esc)`, because the button is labelled that
+  way.
+
+## /ultra (dev-gated until the release flip; added beside `/security`, which is unchanged)
+
+Design and engine notes are in `docs/ARCH_ULTRA.md`. Until the release flip PR, everything below
+exists only when the coding daemon runs with `KOMA_ULTRA_DEV=1`. Without it `/ultra` is an
+ordinary unknown command, and `/security` behaves exactly as before. Do not edit the `/security`
+notes above for `/ultra` work.
+
+- Presets are `casual` (layout `chat`), `ultracode` (layout `swarm`) and `security`. The layout
+  comes from `hello.layout`, never from a client constant. Do not derive room ids in the client:
+  the coding snapshot field `ultra` (`{preset, room}`) says which room a chat remembers, and
+  `ultra_presets` carries the picker rows (including "you added" counts and `available`).
+- The first `/ultra` in a chat shows the picker inside `RoomScreen` before the open effect (hook
+  order matters, see `session-lifecycle.test.tsx`). Esc leaves nothing behind. A remote transport
+  refuses `/ultra`.
+- Vocabulary (people, tips, empty copy, ink, browse prefixes, the command list) comes from
+  `hello.lineup[]` and the manifest `commands`, keyed by `hello.preset`.
+- Confirm keys: every question that deletes or changes something has No as its default. Enter
+  and Esc mean No, `y` means Yes. This covers the `/preset` wipe, saves from `/minion` and
+  `/model`, `/budget` edits and Land.
+- Layout: casual is the chat (about 70%) beside an agents box over a six-row changes box;
+  ultracode is the chat (about 55%), the agents box and the goal box, with a six-row latest
+  changes box under the two (`room-agents.ts`, `room-chat.tsx`, `room-swarm.tsx`). Bots are
+  pinned, only the coders scroll, spend sits in the box. Below 100x24 one line says to widen
+  the terminal: there is no collapsed layout. The changes rows are read from the transcript's
+  finished write/edit/delete calls, so the daemon sends nothing extra. A write counts its
+  content lines as added, an edit counts new and old lines, and a delete shows "deleted" with no
+  numbers. Only the capped transcript is seen.
+- `/tasks` (ultracode only, `room-tasks.ts(x)`) replaces `/plan` and `/queue`: list, a task's
+  menu filtered by state, diff and why reads, and default-No confirms for drop and retry. It
+  drops its reads (`onClear`) when it closes; `/land` shows the dry run above its confirm.
+- User-only frames (`HoldTask`, `ResumeTask`, `HoldGoal`, `ResumeGoal`, `DropTask`, `DropGoal`,
+  `RetryTask`, `TaskDiff`, `TaskWhy`, `LandDryRun`) are sent only by this TUI, through the
+  `room-link.ts` senders of the same names (`landDryRun`, `holdTask`, `dropTask`, `retryTask`,
+  `taskDiff`, `taskWhy`, ...). Drop sends the fixed reason "dropped by the user from /tasks".
+  Retry is the only action with a note. Engine rules are in `docs/ARCH_ULTRA.md` §7.6.
+- Memory: the boxes are plain text rows, the agents and goal boxes mount only the rows that
+  fit, and full views (`/lane`, `/tasks`) mount only while open. Keep `NODE_ENV=production`
+  and the steady footprint (`memoryFootprint`).
+- The web GUI is read-only: an `Ultra · <preset>` chip and the reply "/ultra opens in the
+  terminal (koma)." appear only when the snapshot carries `ultra`.

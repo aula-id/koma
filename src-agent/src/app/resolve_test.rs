@@ -1161,3 +1161,107 @@ fn kilocode_claude_model_stays_openai() {
         crate::service::oauth::registry::meta(OAuthProvider::Kilocode).chat_endpoint
     );
 }
+
+// ─── "ClaudeAI (Plan)" (ApiType::ClaudeSub) ──────────────────────────────────
+
+fn plan_config(model: &str) -> AppConfig {
+    let mut config = AppConfig::default();
+    let uuid = crate::service::claude_sub::ensure_provider(&mut config);
+    config.models.push(ModelEntry {
+        uuid: "model-plan".to_string(),
+        name: "Plan".to_string(),
+        model_id: model.to_string(),
+        provider_uuid: uuid,
+        roles: vec![ModelRole::Main],
+        ..ModelEntry::default()
+    });
+    config
+}
+
+#[test]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn plan_route_is_never_usable_off_macos_and_linux() {
+    let config = plan_config("sonnet");
+    let r = resolve_role(&config, &Settings::default(), ModelRole::Main).expect("resolves");
+    assert_eq!(r.api_type, ApiType::ClaudeSub);
+    assert!(!r.is_usable());
+}
+
+#[test]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn plan_route_is_keyless_and_usable() {
+    let config = plan_config("sonnet");
+    let settings = Settings {
+        effort: "high".into(),
+        ..Default::default()
+    };
+    let r = resolve_role(&config, &settings, ModelRole::Main).expect("resolves");
+    assert_eq!(r.api_type, ApiType::ClaudeSub);
+    assert_eq!(r.endpoint, crate::service::claude_sub::ENDPOINT);
+    assert_eq!(r.model_id, "sonnet");
+    assert!(r.api_key.is_empty());
+    // Empty oauth uuid: `fresh_key` takes its no-lock fast path, no refresh ever.
+    assert!(r.oauth_uuid.is_empty());
+    assert_eq!(r.effort, "high");
+    assert!(r.is_usable());
+    assert!(r.is_routable());
+    assert!(route_usable(&r));
+    assert_eq!(role_resolution(&config, &settings, ModelRole::Main).reason, None);
+}
+
+#[test]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn plan_main_is_never_downgraded_to_koma_free() {
+    let config = plan_config("opus");
+    let settings = Settings::default();
+    assert_eq!(main_fallback_reason(&config, &settings), None);
+    let dispatch = resolve_role_dispatch(&config, &settings, ModelRole::Main).unwrap();
+    assert_eq!(dispatch.api_type, ApiType::ClaudeSub);
+    assert_ne!(dispatch.endpoint, crate::service::koma_free::KOMA_FREE_ENDPOINT);
+    let turn = resolve_turn_model(&config, &settings, AgentMode::Auto).unwrap();
+    assert_eq!(turn.api_type, ApiType::ClaudeSub);
+}
+
+#[test]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn plan_route_has_no_credit_or_oauth_alternative() {
+    // A Plan turn resolves to exactly one route: nothing in the config points a
+    // fallback at the Credit (claude.ai OAuth) path or koma/apple.
+    let config = plan_config("haiku");
+    let settings = Settings::default();
+    assert!(config.oauth_conns.is_empty());
+    for role in [ModelRole::Main, ModelRole::Compactor, ModelRole::Planner] {
+        let r = resolve_role_dispatch(&config, &settings, role).unwrap();
+        assert_eq!(r.api_type, ApiType::ClaudeSub, "{role:?}");
+        assert_eq!(r.provider_uuid, config.providers[0].uuid);
+    }
+    assert!(crate::service::claude_sub::main_is_plan(&config, &settings));
+}
+
+#[test]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn background_roles_never_resolve_to_plan() {
+    // Review #14: awareness, the SDLC historian and skill re-rank fall back to Main;
+    // on a Plan Main they are skipped, never re-routed to a claude CLI one-shot.
+    let config = plan_config("sonnet");
+    let settings = Settings::default();
+    for role in [ModelRole::Main, ModelRole::Awareness, ModelRole::Compactor] {
+        assert!(resolve_role_dispatch(&config, &settings, role).is_some(), "{role:?}");
+        assert!(resolve_background_role(&config, &settings, role).is_none(), "{role:?}");
+    }
+    // A non-Plan Main still resolves for background roles.
+    let config = config_with("m", "https://example.invalid/v1", "p", "https://example.invalid/v1");
+    let r = resolve_background_role(&config, &settings, ModelRole::Awareness).unwrap();
+    assert_eq!(r.model_id, "m");
+}
+
+#[test]
+fn ext_models_invoke_refuses_plan_for_every_role() {
+    use crate::app::ext::broker::plan_role_refusal;
+    assert!(plan_role_refusal(ModelRole::Awareness, ApiType::ClaudeSub).is_some());
+    assert!(plan_role_refusal(ModelRole::Safeguard, ApiType::ClaudeSub).is_some());
+    let main = plan_role_refusal(ModelRole::Main, ApiType::ClaudeSub).unwrap();
+    assert!(main.contains("main") && !main.contains("Claude Code"), "{main}");
+    assert!(plan_role_refusal(ModelRole::Main, ApiType::OpenAiCompatible).is_none());
+    assert!(plan_role_refusal(ModelRole::Awareness, ApiType::OpenAiCompatible).is_none());
+}

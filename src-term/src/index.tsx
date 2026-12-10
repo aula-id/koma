@@ -1,3 +1,5 @@
+import "./perf-guard-install.ts"
+import "./runtime-warnings-install.ts"
 import { writeFileSync } from "node:fs"
 import { createCliRenderer, SyntaxStyle, type SyntaxStyle as SyntaxStyleHandle } from "@opentui/core"
 import { createRoot, useKeyboard, useRenderer, useSelectionHandler } from "@opentui/react"
@@ -7,13 +9,13 @@ import { useColumns } from "./columns.ts"
 import { copyText } from "./copy.ts"
 import { Hub } from "./hub.tsx"
 import { launchPalette, listSessions, savedPalette } from "./paths.ts"
-import { nativeMenuInput } from "./modes/bits.tsx"
 import type { RemoteHandoff } from "./protocol.ts"
-import { QuitScreen, type QuitState } from "./quit.tsx"
+import { QuitScreen, hubQuitStep, type QuitState } from "./quit.tsx"
 import { SessionScreen } from "./session.tsx"
 import { syntaxStyles } from "./syntax.ts"
 import { themeFor } from "./theme.ts"
 import { startMemoryLog } from "./memlog.ts"
+import { MIN_COLUMNS, TooNarrow, isCtrlC, useTooSmallGuard } from "./too-small.tsx"
 
 type Route = { kind: "hub" } | { kind: "session"; id: string } | { kind: "remote"; remote: RemoteHandoff }
 
@@ -23,7 +25,6 @@ function initialRoute(): Route {
   return { kind: "session", id: process.env.KOMA_SESSION || crypto.randomUUID() }
 }
 
-const MIN_COLUMNS = 50
 /** Matches `UPDATE_EXIT` in `src-agent/src/app/term_preview.rs`. */
 const UPDATE_EXIT = 75
 /** Matches `RECYCLE_EXIT`. The launcher respawns this view and leaves the daemon up. */
@@ -32,10 +33,6 @@ const UPDATE_FILE = process.env.KOMA_UPDATE_FILE
 
 process.title = "koma"
 startMemoryLog()
-
-function isCtrlC(key: { name?: string; ctrl?: boolean; sequence?: string }): boolean {
-  return (key.ctrl && key.name === "c") || key.sequence === "\u0003" || key.name === "ctrl+c"
-}
 
 let onInterrupt = () => {}
 
@@ -66,7 +63,7 @@ function App({ syntaxStyle: baseSyntaxStyle }: { syntaxStyle: SyntaxStyleHandle 
   }, [renderer, theme.bg])
   const returnSession = useRef<string | null>(null)
   const onHome = useCallback(() => setRoute((current) => { if (current.kind === "session") returnSession.current=current.id; return { kind: "hub" } }), [])
-  const openHubQuit = () => { void listSessions().then((rows) => setHubQuit({working:rows.live.filter((r)=>r.working).length,total:rows.live.length,selected:2})).catch(()=>setHubQuit({working:0,total:0,selected:2})) }
+  const openHubQuit = () => { void listSessions().then((rows) => setHubQuit({working:rows.live.filter((r)=>r.working).length,total:rows.live.length,selected:0})).catch(()=>setHubQuit({working:0,total:0,selected:0})) }
   const onOpen = useCallback((id: string) => {
     setPalette(savedPalette())
     setRoute({ kind: "session", id })
@@ -116,12 +113,10 @@ function App({ syntaxStyle: baseSyntaxStyle }: { syntaxStyle: SyntaxStyleHandle 
     if (text) copyText(text)
   })
 
+  useTooSmallGuard(tooSmall, leave)
+
   useKeyboard((key) => {
-    if (tooSmall) {
-      if (key.eventType === "release") return
-      if (key.name === "q" || key.name === "escape" || key.name === "return" || key.name === "enter" || isCtrlC(key)) leave()
-      return
-    }
+    if (tooSmall) return
     if (route.kind !== "hub") return
     if (key.eventType === "release") return
     if (isCtrlC(key)) {
@@ -129,25 +124,16 @@ function App({ syntaxStyle: baseSyntaxStyle }: { syntaxStyle: SyntaxStyleHandle 
       return
     }
     if (hubQuit) {
-      if (key.name === "left" || key.name === "h") {
-        setHubQuit((current) => current && { ...current, selected: Math.max(0, current.selected - 1) })
-      } else if (key.name === "right" || key.name === "l") {
-        setHubQuit((current) => current && { ...current, selected: Math.min(2, current.selected + 1) })
-      } else if (key.name === "tab") {
-        setHubQuit((current) => current && { ...current, selected: (current.selected + (key.shift ? 2 : 1)) % 3 })
-      } else if (key.name === "escape") setHubQuit(null)
-      else if (key.name === "k" || ((key.name === "return" || key.name === "enter") && hubQuit.selected === 0)) leave()
-      else if (key.name === "d" || ((key.name === "return" || key.name === "enter") && hubQuit.selected === 1)) leave()
-      else if ((key.name === "return" || key.name === "enter") && hubQuit.selected === 2) setHubQuit(null)
+      const step = hubQuitStep(hubQuit.selected, key)
+      if (step?.kind === "move") setHubQuit((current) => current && { ...current, selected: step.selected })
+      else if (step?.kind === "cancel") setHubQuit(null)
+      else if (step?.kind === "close") leave()
       return
     }
-    if (key.name === "q" && !nativeMenuInput.current) leave()
   })
 
   let screen
-  if (tooSmall) {
-    screen = <TooNarrow theme={theme} width={width} />
-  } else if (route.kind === "remote") {
+  if (route.kind === "remote") {
     screen = <RemoteScreen remote={route.remote} theme={theme} palette={palette} syntaxStyle={syntaxStyle} onHome={onHome} onExit={leave} onRemote={onRemote} onPalette={setPalette} ctrlC={sessionCtrlC} />
   } else if (route.kind === "session") {
     screen = (
@@ -167,26 +153,12 @@ function App({ syntaxStyle: baseSyntaxStyle }: { syntaxStyle: SyntaxStyleHandle 
       />
     )
   } else {
-    screen = <Hub overlay={hubQuit ? <QuitScreen scope="hub" state={hubQuit} theme={theme} exiting={null} onPick={(index) => {if(index===2)setHubQuit(null);else leave()}} /> : null} theme={theme} onOpen={onOpen} currentId={returnSession.current} onBack={returnSession.current ? () => onOpen(returnSession.current!) : undefined} />
-  }
-  if (tooSmall) {
-    return <TooNarrow theme={theme} width={width} />
+    screen = <Hub overlay={hubQuit ? <QuitScreen scope="hub" state={hubQuit} theme={theme} exiting={null} onPick={(index) => {if(index===1)setHubQuit(null);else leave()}} /> : null} theme={theme} onOpen={onOpen} onQuit={() => { if (!hubQuit) openHubQuit() }} currentId={returnSession.current} onBack={returnSession.current ? () => onOpen(returnSession.current!) : undefined} />
   }
   return (
-    <box flexGrow={1} flexDirection="column" backgroundColor={theme.bg} paddingLeft={2} paddingRight={2}>
-      {screen}
-    </box>
-  )
-}
-
-function TooNarrow({ theme, width }: { theme: ReturnType<typeof themeFor>; width: number }) {
-  return (
-    <box flexGrow={1} flexDirection="column" justifyContent="center" alignItems="center" backgroundColor={theme.bg} gap={1}>
-      <text fg={theme.error}>Terminal too small</text>
-      <text fg={theme.fg}>{`${width} columns`}</text>
-      <text fg={theme.dim}>need 50</text>
-      <text fg={theme.fg}>Resize if you can</text>
-      <text fg={theme.dim}>q  esc  ctrl+c</text>
+    <box flexGrow={1} flexDirection="column" backgroundColor={theme.bg} paddingLeft={2} paddingRight={2} position="relative">
+      <box flexGrow={1} flexDirection="column" minHeight={0} visible={!tooSmall}>{screen}</box>
+      {tooSmall ? <TooNarrow theme={theme} width={width} /> : null}
     </box>
   )
 }
@@ -200,6 +172,12 @@ const renderer = await createCliRenderer({
   debounceDelay: 0,
   targetFps: 30,
 })
+// Every screen, panel and overlay hooks the one key handler while mounted (opentui
+// removes each on unmount). /ultra stacks more than the default warning limit of 10,
+// and the runtime's warning is written to stderr straight over the TUI.
+renderer.keyInput.setMaxListeners(128)
+// Each mounted panel listens for "resize" and "frame" on the renderer itself (removed on unmount): not a leak.
+renderer.setMaxListeners(128)
 // Keep painting through a drag. The signal path still coalesces; this follows
 // the real tty size at 24fps and redraws the cells the emulator just exposed.
 let followSize = true

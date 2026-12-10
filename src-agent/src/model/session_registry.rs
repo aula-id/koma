@@ -155,6 +155,23 @@ pub fn set_name(uuid: &str, name: &str) -> Result<()> {
     Ok(())
 }
 
+/// Re-key a session row from `from` to `to` and set its name. `created_at` is kept, and an existing
+/// row `to` is left alone (the caller found both; the new one wins). Moving a legacy secure room into
+/// `/ultra` is the only caller.
+pub fn rekey(from: &str, to: &str, name: &str) -> Result<()> {
+    let conn = open()?;
+    let has_new: bool = conn.query_row("SELECT 1 FROM sessions WHERE uuid = ?1", rusqlite::params![to], |_| Ok(true)).optional()?.unwrap_or(false);
+    if has_new {
+        conn.execute("DELETE FROM sessions WHERE uuid = ?1", rusqlite::params![from])?;
+    } else {
+        conn.execute(
+            "UPDATE sessions SET uuid = ?2, name = ?3, updated_at = ?4 WHERE uuid = ?1",
+            rusqlite::params![from, to, name, now_secs()],
+        )?;
+    }
+    Ok(())
+}
+
 /// Bump a session's `updated_at` to now (marks it most-recently used so it sorts
 /// to the top of its bucket's listing).
 pub fn touch(uuid: &str) -> Result<()> {

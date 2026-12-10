@@ -129,13 +129,26 @@ fn harness(replies: Vec<((&str, usize), ModelReply)>) -> Harness {
 }
 
 fn harness_with(replies: Vec<((&str, usize), ModelReply)>, config: RoomConfig) -> Harness {
+    harness_under(replies, config, None)
+}
+
+/// A harness whose coordinator runs under `policy` (the security one when `None`).
+fn harness_under(
+    replies: Vec<((&str, usize), ModelReply)>,
+    config: RoomConfig,
+    policy: Option<Arc<dyn crate::room::policy::PresetPolicy>>,
+) -> Harness {
     let shelf = Arc::new(Shelf::open_in_memory().expect("shelf"));
     let registry = Arc::new(RegistryHandle::embedded().expect("registry"));
-    let coordinator = Arc::new(Coordinator::new(
+    let mut coordinator = Coordinator::new(
         WorkStore::open_in_memory().expect("store"),
         Arc::clone(&shelf),
         Arc::clone(&registry),
-    ));
+    );
+    if let Some(policy) = policy {
+        coordinator = coordinator.with_policy(policy);
+    }
+    let coordinator = Arc::new(coordinator);
     let script = Script {
         replies: replies
             .into_iter()
@@ -1072,4 +1085,140 @@ async fn the_clerk_starts_no_pass_when_no_specialist_is_working() {
     let status = status_after_ticks(&mut handle).await;
     assert_eq!(phase_of(&status, "clerk", "work"), "");
     assert_eq!(clerk_passes(&status), 0);
+}
+
+/// Gate 5: a code assignment that reaches `apply_effects` while a hard slot is empty is cancelled
+/// with the canonical refusal, and no lane starts for it.
+#[tokio::test]
+async fn gate_5_cancels_a_queued_code_assignment_and_starts_no_lane() {
+    use crate::room::policy::{checklist, tests::HardSlotPolicy};
+    let mut h = harness_under(vec![], RoomConfig::default(), Some(Arc::new(HardSlotPolicy::new())));
+    // A probe is the test policy's code-writing kind; put one in the store, as a resumed room would.
+    let assignment = h
+        .coordinator
+        .store()
+        .with_tx(|c| {
+            let work = crate::room::work::store::insert_work(c, "g", "goal")?;
+            let a = crate::room::work::Assignment {
+                id: "a1".into(),
+                work_id: work.id,
+                dispatch_key: "d1".into(),
+                avatar: "red".into(),
+                kind: crate::room::types::AssignmentKind::Probe,
+                prompt: "scan".into(),
+                reviews_id: None,
+                status: crate::room::types::AssignmentStatus::Queued,
+                result: None,
+                outcome: None,
+                references: Vec::new(),
+            };
+            crate::room::work::store::insert_assignment(c, &a)?;
+            Ok(a)
+        })
+        .expect("assignment");
+    h.send(ActorMsg::Effects(vec![Effect::StartLane { assignment: assignment.clone(), goal: "goal".into() }]));
+    let events = h
+        .wait_for("the refusal", |e| matches!(e, RoomEvent::Visible { text, .. } if text == checklist::REFUSAL))
+        .await;
+    assert!(events.iter().any(|e| matches!(e, RoomEvent::Visible { text, .. } if text == checklist::REFUSAL)));
+    let stored = h.coordinator.active_work().expect("work").assignments;
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].status, crate::room::types::AssignmentStatus::Cancelled);
+    assert_eq!(stored[0].result.as_deref(), Some(checklist::REFUSAL));
+    assert!(h.systems.lock().unwrap().is_empty(), "a lane started for a refused assignment");
+
+    // With the slot filled the same effect starts the lane.
+    h.coordinator
+        .store()
+        .with_tx(|c| {
+            crate::room::work::store::set_assignment_status(c, &assignment.id, crate::room::types::AssignmentStatus::Queued)?;
+            c.execute("UPDATE ultra_checklist SET value='{\"kind\":\"branch\",\"name\":\"x\"}' WHERE slot='target_branch'", [])
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .expect("fill");
+    h.send(ActorMsg::Effects(vec![Effect::StartLane { assignment, goal: "goal".into() }]));
+    h.wait_for("the lane", |e| !matches!(e, RoomEvent::Status(_))).await;
+    for _ in 0..50 {
+        if !h.systems.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(!h.systems.lock().unwrap().is_empty(), "the lane did not start once the slot was set");
+}
+
+// ---- a new goal over a previous one ----
+
+/// A model whose answer never comes, and which counts the replies that were cut off.
+struct CutsOff {
+    cut: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+struct CutCounter(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for CutCounter {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl ModelClient for CutsOff {
+    fn stream<'a>(&'a self, _request: ModelRequest) -> BoxFuture<'a, ModelReply> {
+        let guard = CutCounter(Arc::clone(&self.cut));
+        Box::pin(async move {
+            let _guard = guard;
+            std::future::pending::<ModelReply>().await
+        })
+    }
+}
+
+#[tokio::test]
+async fn new_goal_stops_every_lane_before_touching_transcripts() {
+    use crate::room::ultra::tests::rig_multi;
+    let mut r = rig_multi("actor-newgoal", &["alpha", "beta"]);
+    r.set_target();
+    r.plan(json!([{ "id": "ta", "title": "in alpha", "spec": "do a", "owned_paths": ["alpha/src/one"] }]));
+    r.settle();
+    assert!(r.co.drop_goal("not needed any more, thanks").result.ok);
+    let lanes = r.root.join("lanes");
+    let cut = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let registry = Arc::new(RegistryHandle::from_registry(r.co.registry_for_tests().as_ref().clone()));
+    let config = RoomConfig { git: Some(r.room.clone()), workspace: Some(r.repo.clone()), ..RoomConfig::default() };
+    let mut handle = spawn_room_in(Arc::clone(&r.co), r.co.shelf_for_tests(), registry, Arc::new(CutsOff { cut: Arc::clone(&cut) }), Arc::new(NoBuiltins), config, Some(lanes.clone()));
+    // The chief is mid-turn: its model has not answered, and its conversation is on disk.
+    handle.to_actor.send(ActorMsg::User("please look at alpha".into())).unwrap();
+    let transcript = lanes.join("chief.chat/messages.jsonl");
+    for _ in 0..200 {
+        if std::fs::read_to_string(&transcript).is_ok_and(|t| t.contains("please look at alpha")) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(std::fs::read_to_string(&transcript).unwrap_or_default().contains("please look at alpha"));
+    assert_eq!(cut.load(std::sync::atomic::Ordering::SeqCst), 0);
+    handle.to_actor.send(ActorMsg::GoalDraft { branch: "feat/next".into(), scope: vec!["alpha".into()] }).unwrap();
+    let token = loop {
+        if let RoomEvent::GoalProposal(p) = tokio::time::timeout(Duration::from_secs(10), handle.events.recv()).await.expect("a proposal").expect("open") {
+            assert!(p.cleanup.is_some(), "{p:?}");
+            break p.token;
+        }
+    };
+    handle.to_actor.send(ActorMsg::SetGoal { token: token.clone(), confirm_default_branch: false }).unwrap();
+    loop {
+        handle.to_actor.send(ActorMsg::Tick).unwrap();
+        match tokio::time::timeout(Duration::from_millis(50), handle.events.recv()).await {
+            Ok(Some(RoomEvent::GoalProposalClosed { outcome, .. })) => {
+                assert_eq!(outcome, "set");
+                break;
+            }
+            Ok(Some(_)) | Err(_) => {}
+            Ok(None) => panic!("the room closed"),
+        }
+    }
+    // The chief's cut-off turn was dropped before its conversation was removed, and nothing of the old
+    // conversation was written back afterwards.
+    assert!(cut.load(std::sync::atomic::Ordering::SeqCst) >= 1);
+    let after = std::fs::read_to_string(&transcript).unwrap_or_default();
+    assert!(!after.contains("please look at alpha"), "{after}");
 }

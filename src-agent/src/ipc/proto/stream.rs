@@ -80,6 +80,8 @@ impl StreamEventWire {
             StreamEvent::ReasoningDetails(_) => return None,
             // Display telemetry travels in SessionSnapshot, not the provider stream.
             StreamEvent::ContextPrepared { .. } => return None,
+            // Plan usage windows travel in the session snapshot, not the stream mirror.
+            StreamEvent::PlanLimits(_) => return None,
         })
     }
 }

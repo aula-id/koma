@@ -324,6 +324,11 @@ fn handle_oauth_page(s: &mut SettingsState, key: KeyEvent) -> Action {
 fn handle_oauth_flow(s: &mut SettingsState, key: KeyEvent) -> Action {
     match s.oauth_flow.clone() {
         OAuthFlowState::Idle => Action::None,
+        // Plan detect has no URL to copy/open; Esc still cancels it.
+        OAuthFlowState::Detecting => match key.code {
+            KeyCode::Esc => Action::OAuthCancel,
+            _ => Action::None,
+        },
         OAuthFlowState::Starting { .. }
         | OAuthFlowState::CodexWait { .. }
         | OAuthFlowState::KiloWait { .. } => match key.code {
@@ -344,28 +349,18 @@ fn handle_oauth_flow(s: &mut SettingsState, key: KeyEvent) -> Action {
                     s.oauth_pick_down();
                 }
                 KeyCode::Enter => {
-                    return match cursor {
-                        0 => Action::OAuthStart(OAuthProvider::Codex),
-                        1 => Action::OAuthStart(OAuthProvider::Kilocode),
-                        2 => Action::OAuthStart(OAuthProvider::KomaRun),
-                        3 => Action::OAuthStart(OAuthProvider::Xai),
-                        4 => Action::OAuthStart(OAuthProvider::ClaudeAI),
-                        5 => Action::OAuthStart(OAuthProvider::CommandCode),
-                        6 => {
+                    use crate::app::mode::settings::{oauth_pick, OAuthPick};
+                    return match oauth_pick(cursor) {
+                        Some(OAuthPick::Start(provider)) => Action::OAuthStart(provider),
+                        Some(OAuthPick::ClaudeSub) => Action::ClaudeSubConnect,
+                        Some(OAuthPick::Paste(provider)) => {
                             s.oauth_flow = OAuthFlowState::CodexPaste {
                                 input: String::new(),
-                                provider: OAuthProvider::Codex,
+                                provider,
                             };
                             Action::None
                         }
-                        7 => {
-                            s.oauth_flow = OAuthFlowState::CodexPaste {
-                                input: String::new(),
-                                provider: OAuthProvider::CommandCode,
-                            };
-                            Action::None
-                        }
-                        _ => {
+                        None => {
                             s.oauth_flow = OAuthFlowState::CodexPaste {
                                 input: String::new(),
                                 provider: OAuthProvider::Codex,

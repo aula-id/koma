@@ -78,6 +78,47 @@ pub struct FileSearchItem {
 
 // ─── client -> daemon ────────────────────────────────────────────────────────
 
+/// Per-connection delta opt-ins carried on [`ClientRequest::Attach`].
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ClientSync {
+    /// Same as `SetProgressDeltas { enabled: true }` (advertised as `session_progress`).
+    #[serde(default)]
+    pub progress_deltas: bool,
+    /// Lean sub-agent projection plus [`StateDelta::SessionPatch`],
+    /// [`StateDelta::SubagentToken`] and [`StateDelta::GlobalPatch`] (advertised as
+    /// `session_patch`).
+    #[serde(default)]
+    pub session_patch: bool,
+    /// Full snapshots carry only a tail window of each session's messages (see
+    /// [`SessionSnapshot::messages_base`]); older / newer ranges are fetched with
+    /// [`ClientRequest::GetHistory`] (advertised as `history_window`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_window: Option<HistoryWindow>,
+}
+
+/// The tail window a `history_window` client receives in every full snapshot: the
+/// newest messages up to `tail_messages` and `tail_bytes` of content (always at least
+/// one message). The daemon clamps both to at least [`HistoryWindow::MIN_MESSAGES`] /
+/// [`HistoryWindow::MIN_BYTES`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryWindow {
+    pub tail_messages: usize,
+    pub tail_bytes: usize,
+}
+
+impl HistoryWindow {
+    pub const MIN_MESSAGES: usize = 1;
+    pub const MIN_BYTES: usize = 64 * 1024;
+
+    /// This window with both limits raised to their minimums.
+    pub fn clamped(self) -> Self {
+        Self {
+            tail_messages: self.tail_messages.max(Self::MIN_MESSAGES),
+            tail_bytes: self.tail_bytes.max(Self::MIN_BYTES),
+        }
+    }
+}
+
 /// A request sent from a TUI client to the daemon over the unix socket.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[allow(dead_code)]
@@ -143,6 +184,11 @@ pub enum ClientRequest {
     Attach {
         foreground_id: Option<String>,
         cwd: Option<String>,
+        /// Delta opt-ins applied BEFORE the first snapshot is built, so that
+        /// snapshot is already shaped for this client. Omitted by older clients
+        /// and ignored by older daemons.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sync: Option<ClientSync>,
     },
     /// Declare whether this client can answer manual tool approvals.
     SetApprovalChannel {
@@ -186,6 +232,21 @@ pub enum ClientRequest {
         effort: Option<String>,
     },
     Resync,
+    /// Read-only page of one session's committed history, for a `history_window`
+    /// client. Exactly one of `before` / `after` is set: `before: Some(i)` asks for the
+    /// range ending at absolute index `i` (exclusive), `after: Some(i)` for the range
+    /// starting at `i`. The daemon clamps `max_messages` to at most 2000 and `max_bytes`
+    /// to at most 4 MiB. Answered with [`DaemonEvent::HistoryPage`] to the requester only.
+    GetHistory {
+        request_id: String,
+        session_id: String,
+        #[serde(default)]
+        before: Option<usize>,
+        #[serde(default)]
+        after: Option<usize>,
+        max_messages: usize,
+        max_bytes: usize,
+    },
     SwitchForeground {
         session_id: String,
     },
@@ -633,6 +694,14 @@ pub enum ClientRequest {
         effort: String,
     },
 
+    /// Delete the ultra room `room` of chat `parent` after its `WipeDone` (design §8.12 steps 4-5),
+    /// and point the chat at `next_preset`. Answered with `Ack` or `Error`.
+    RetireUltra {
+        parent: String,
+        room: String,
+        next_preset: Option<String>,
+        token: String,
+    },
     /// Retired. The security daemon is gone; the daemon replies with an error.
     SetSecurityEnabled {
         enabled: bool,
@@ -1051,6 +1120,18 @@ pub enum DaemonEvent {
     },
     /// A full state projection — sent on attach and on resync. Boxed.
     Snapshot(Box<StateSnapshot>),
+    /// Requester-only reply to [`ClientRequest::GetHistory`]: `messages` are the
+    /// session's committed messages `from_index..from_index + messages.len()` of
+    /// `total`, valid for `history_epoch` (see [`SessionSnapshot::history_epoch`]).
+    /// An unknown session answers with no messages and `total: 0`.
+    HistoryPage {
+        request_id: String,
+        session_id: String,
+        from_index: usize,
+        total: usize,
+        history_epoch: u64,
+        messages: Vec<crate::dto::chat::ChatMessage>,
+    },
     /// An incremental update folded onto the existing shadow.
     Delta(StateDelta),
     /// Acknowledgement of a request that produces no other reply.
@@ -1062,6 +1143,12 @@ pub enum DaemonEvent {
     /// One-shot: `/security` in the OpenTUI client. The client quits this daemon
     /// and attaches the secure room. The legacy screen ignores the frame.
     EnterSecure,
+    /// One-shot: `/ultra` in the OpenTUI client (dev gate). `preset` is the remembered preset, or
+    /// `None` for the picker; `legacy` asks for the migration splash. The legacy screen ignores it.
+    EnterUltra {
+        preset: Option<String>,
+        legacy: bool,
+    },
     /// One-shot: signal the foreground client to open its LOCAL daemon swapper
     /// (the `/resume` picker). Mirrors [`EnterSelect`] — a daemon-side `/resume`
     /// (or `OpenSessionHub`) emits this to the requesting client INSTEAD of building
@@ -1359,7 +1446,8 @@ pub enum DaemonEvent {
     /// `phase` ∈ `"idle"` | `"starting"` | `"waiting_url"` | `"waiting_code"` | `"paste"` |
     /// `"success"` | `"failed"`. `url` is the Codex authorization URL (`waiting_url`);
     /// `user_code` + `verification_url` are the Kilo Code device fields (`waiting_code`);
-    /// `error` is the failure reason (`failed`). `conns` is the CURRENT persisted
+    /// `error` is the failure reason (`failed`); on `success` it may carry a one-line
+    /// informational note (the "ClaudeAI (Plan)" first-use note). `conns` is the CURRENT persisted
     /// connection list (TOKENLESS [`OAuthConnWire`] — never an access/refresh/id token) and
     /// `providers` the available-provider catalogue ([`OAuthProviderWire`]); both are
     /// (re)built from the live config + the registry on every push so the webview store
@@ -1566,6 +1654,19 @@ pub enum StateDelta {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         context_usage: Option<crate::service::context_limits::ContextUsage>,
     },
+    /// The small per-session fields, replaced wholesale. Sent only to
+    /// `session_patch` clients.
+    SessionPatch(Box<SessionPatch>),
+    /// Pure append to one viewed sub-agent's `live_text`. Sent only to
+    /// `session_patch` clients.
+    SubagentToken {
+        session_id: String,
+        id: usize,
+        text: String,
+    },
+    /// The composer-picker and sub-agent panel/viewer globals, replaced wholesale.
+    /// Sent only to `session_patch` clients.
+    GlobalPatch(Box<GlobalPatch>),
     Toast {
         #[serde(default)]
         session: Option<String>,

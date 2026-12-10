@@ -131,6 +131,9 @@ pub fn resolve(
     public: &[CatalogModel],
     native: &[ModelInfo],
 ) -> ContextLimits {
+    if endpoint == crate::service::claude_sub::ENDPOINT {
+        return plan_limits(requested, configured_limit);
+    }
     let query = if alias.trim().is_empty() {
         requested
     } else {
@@ -207,6 +210,30 @@ pub fn resolve(
     }
 }
 
+/// "ClaudeAI (Plan)": the model is a CLI alias (`opus`/`sonnet`/`haiku`), never
+/// matched against the public catalogue. The window is the CLI's last reported
+/// `contextWindow` for that alias, else `claude_sub::DEFAULT_CONTEXT_WINDOW`; a
+/// positive `configured_limit` still caps it.
+fn plan_limits(requested: &str, configured_limit: u64) -> ContextLimits {
+    let reported = crate::service::claude_sub::context_window(requested);
+    let window = if configured_limit > 0 {
+        reported.min(configured_limit)
+    } else {
+        reported.min(OPERATING_CEILING)
+    };
+    ContextLimits {
+        requested_model: requested.into(),
+        matched_model: None,
+        match_method: "claude_sub".into(),
+        catalogue_source: "claude_sub".into(),
+        catalog_window: None,
+        route_window: Some(reported),
+        effective_window: window,
+        auto_output_tokens: u64::from(FALLBACK_OUTPUT_TOKENS),
+        max_completion_tokens: None,
+    }
+}
+
 pub async fn discover(
     requested: &str,
     endpoint: &str,
@@ -214,6 +241,9 @@ pub async fn discover(
     configured_limit: u64,
     native: &[ModelInfo],
 ) -> ContextLimits {
+    if endpoint == crate::service::claude_sub::ENDPOINT {
+        return plan_limits(requested, configured_limit);
+    }
     let models = catalogue::models().await;
     let mut result = resolve(
         requested,

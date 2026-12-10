@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use crate::app::resolve::resolve_role_dispatch;
+use crate::app::resolve::resolve_background_role;
 use crate::dto::chat::{ChatMessage, Role};
 use crate::model::app_config::{AppConfig, ModelRole};
 use crate::model::settings::Settings;
@@ -41,7 +41,9 @@ pub fn parse(reply: &str, candidates: &[(String, String)]) -> Option<Vec<String>
 /// so it works the same from a plain thread (the chat) and from inside an async runtime (the room).
 pub fn ranker(config: AppConfig, settings: Settings) -> SkillRank {
     std::sync::Arc::new(move |request: &str, candidates: &[(String, String)]| {
-        let route = resolve_role_dispatch(&config, &settings, ModelRole::Main)?;
+        // Skipped (not re-routed) on "ClaudeAI (Plan)": a cold claude CLI one-shot per
+        // turn is too slow and spends plan quota (review #14).
+        let route = resolve_background_role(&config, &settings, ModelRole::Main)?;
         let messages = prompt(request, candidates);
         let worker = std::thread::Builder::new().name("skill-rank".into()).spawn(move || {
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;

@@ -1,8 +1,11 @@
 use std::sync::Arc;
 
 use crate::app::state::AppState;
-use crate::ipc::proto::{DaemonEvent, DaemonFrame};
-use crate::ipc::snapshot::{build_snapshot_with_mode, diff_for_client};
+use crate::ipc::proto::{DaemonEvent, DaemonFrame, StateSnapshot};
+use crate::ipc::snapshot::window::{bump_epoch, epoch_of, window_snapshot};
+use crate::ipc::snapshot::{
+    build_snapshot_with_mode, diff_for_client, lean_for_client, trim_for_wire, DiffOpts,
+};
 
 use super::core::DaemonHub;
 
@@ -20,6 +23,34 @@ impl DaemonHub {
         if self.clients[idx].frame_tx.send(frame).is_ok() {
             self.clients[idx].last_seq = seq;
         }
+    }
+
+    /// Shape a freshly built snapshot into client `idx`'s diff baseline: lean for a
+    /// `session_patch` client (see `ipc::snapshot::lean`), untouched for everyone else.
+    /// Used by attach, resync and [`stream_deltas`](Self::stream_deltas) alike.
+    pub(super) fn shape_baseline(&self, idx: usize, snap: &mut StateSnapshot) {
+        if self.clients[idx].session_patch {
+            lean_for_client(snap);
+        }
+    }
+
+    /// Send client `idx` a full `Snapshot` of its baseline `snap`, cut for the wire: each
+    /// session's history to its tail window for a `history_window` client
+    /// (`ipc::snapshot::window`, which clones only the kept tail and leaves `snap` as it
+    /// was), and the sub-agents for a `session_patch` client. The baseline itself is never
+    /// cut, so `SessionProgress` indices stay absolute.
+    pub(super) fn send_snapshot(&mut self, idx: usize, snap: &mut StateSnapshot) {
+        let client = &self.clients[idx];
+        let mut wire = match client.history_window {
+            Some(window) => window_snapshot(snap, window, |id| {
+                epoch_of(client.epoch_seed, &client.history_epochs, id)
+            }),
+            None => snap.clone(),
+        };
+        if self.clients[idx].session_patch {
+            trim_for_wire(&mut wire);
+        }
+        self.send_to(idx, DaemonEvent::Snapshot(Box::new(wire)));
     }
 
     /// Send one event to the CONTROLLER client (the single writer) as a fresh seq-
@@ -114,6 +145,17 @@ impl DaemonHub {
     ) {
         if std::mem::take(&mut state.rest.secure_handoff_pending) {
             self.send_to_controller(DaemonEvent::EnterSecure);
+        }
+    }
+
+    /// `/ultra` set `ultra_handoff_pending`. Tell the OpenTUI client to open the room (or the
+    /// picker). Legacy ignores this frame.
+    pub(in crate::app::runtime::event_loop::daemon) fn drain_ultra_handoff(
+        &mut self,
+        state: &mut AppState,
+    ) {
+        if let Some((preset, legacy)) = state.rest.ultra_handoff_pending.take() {
+            self.send_to_controller(DaemonEvent::EnterUltra { preset, legacy });
         }
     }
 
@@ -265,6 +307,10 @@ impl DaemonHub {
                 }
             }
 
+            // Lean sub-agent projection for a `session_patch` client (after the bash
+            // post-pass, before diffing): this is what its baseline holds.
+            self.shape_baseline(i, &mut next);
+
             // Diff this client's OWN baseline -> next. Scoped so the immutable
             // borrow of `last_snapshot` ends before the `&mut self` sends below.
             // An attached client always has a baseline (seeded at attach/resync).
@@ -282,20 +328,36 @@ impl DaemonHub {
                     );
                     continue;
                 };
-                diff_for_client(prev, &next, stream_subagent, stream_session, self.clients[i].progress_deltas)
+                let opts = DiffOpts {
+                    progress_deltas: self.clients[i].progress_deltas,
+                    session_patch: self.clients[i].session_patch,
+                    history_window: self.clients[i].history_window.is_some(),
+                };
+                diff_for_client(prev, &next, stream_subagent, stream_session, opts)
             };
 
-            if force || result.needs_full {
+            if force || result.needs_full || !result.rewritten.is_empty() {
                 // Structural change (or a forced Interrupt resync): resend this
                 // client a full Snapshot + advance its baseline. `next` is shared
                 // across the loop, so clone per send.
-                self.send_to(i, DaemonEvent::Snapshot(Box::new(next.clone())));
-                self.clients[i].last_snapshot = Some(next.clone());
+                //
+                // A `history_window` client first moves the history epoch of every
+                // session whose history was rewritten (never every session, not even
+                // on a forced resync), so it drops ranges it loaded; any other full
+                // snapshot keeps the epoch and its loaded ranges stay valid.
+                if self.clients[i].history_window.is_some() {
+                    let client = &mut self.clients[i];
+                    for id in &result.rewritten {
+                        bump_epoch(client.epoch_seed, &mut client.history_epochs, id);
+                    }
+                }
+                self.send_snapshot(i, &mut next);
+                self.clients[i].last_snapshot = Some(next);
             } else if !result.deltas.is_empty() {
                 for d in result.deltas {
                     self.send_to(i, DaemonEvent::Delta(d));
                 }
-                self.clients[i].last_snapshot = Some(next.clone());
+                self.clients[i].last_snapshot = Some(next);
             }
             // else: this client's shadow already matches — keep its baseline, emit
             // nothing to it.

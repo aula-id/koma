@@ -137,7 +137,13 @@ pub(super) fn handle_onboard_provider_save_model(
             op.new_conn_uuid.clone(),
             op.provider
                 .map(|p| p.label().to_string())
-                .unwrap_or_default(),
+                .unwrap_or_else(|| {
+                    if op.plan {
+                        crate::service::claude_sub::PROVIDER_NAME.to_string()
+                    } else {
+                        String::new()
+                    }
+                }),
         ),
         _ => (String::new(), String::new()),
     };

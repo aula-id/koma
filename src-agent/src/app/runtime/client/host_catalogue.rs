@@ -189,11 +189,7 @@ pub(super) fn build_host_agents_values() -> (
         })
         .collect();
     for c in &cfg.oauth_conns {
-        let name = if !c.name.trim().is_empty() {
-            c.name.clone()
-        } else {
-            c.provider.label().to_string()
-        };
+        let name = c.display_name();
         catalogue_providers.push(crate::ipc::proto::CatalogueProviderSnapshot {
             uuid: c.uuid.clone(),
             name,
@@ -220,7 +216,7 @@ pub(super) fn build_host_oauth_state() -> (
         .iter()
         .map(|c| crate::ipc::proto::OAuthConnWire {
             uuid: c.uuid.clone(),
-            name: c.name.clone(),
+            name: c.display_name(),
             provider: c.provider.wire_id().to_string(),
             email: c.email.clone(),
             plan: c.plan.clone(),

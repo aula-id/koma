@@ -19,30 +19,38 @@ pub struct ModelBook {
     choices: Vec<(ModelChoice, String)>,
     registry: Arc<RegistryHandle>,
     overlay: PathBuf,
+    /// Set for an ultra room: models are saved to the global store through proposals, and the
+    /// session overlay above is never touched.
+    ultra: Option<ultra_impl::UltraBook>,
+}
+
+fn collect_choices(config: &AppConfig, settings: &Settings) -> Vec<(ModelChoice, String)> {
+    let mut choices: Vec<(ModelChoice, String)> = Vec::new();
+    for entry in settings.session_models.iter().chain(config.models.iter()) {
+        // A session copy of a global entry stands for it once.
+        let id = entry.source_uuid.clone().unwrap_or_else(|| entry.uuid.clone());
+        if choices.iter().any(|(c, _)| c.id == id || c.id == entry.uuid) {
+            continue;
+        }
+        let provider = config
+            .providers
+            .iter()
+            .find(|p| p.uuid == entry.provider_uuid)
+            .map(|p| p.name.clone())
+            .or_else(|| config.oauth_conns.iter().find(|c| c.uuid == entry.provider_uuid).map(|c| c.name.clone()))
+            .unwrap_or_default();
+        let name = if entry.name.trim().is_empty() { entry.model_id.clone() } else { entry.name.clone() };
+        choices.push((
+            ModelChoice { id, name, model_id: entry.model_id.clone(), provider, available: true, reason: None },
+            entry.provider_uuid.clone(),
+        ));
+    }
+    choices
 }
 
 impl ModelBook {
     pub fn new(config: &AppConfig, settings: &Settings, registry: Arc<RegistryHandle>, overlay: PathBuf) -> Self {
-        let mut choices: Vec<(ModelChoice, String)> = Vec::new();
-        for entry in settings.session_models.iter().chain(config.models.iter()) {
-            // A session copy of a global entry stands for it once.
-            let id = entry.source_uuid.clone().unwrap_or_else(|| entry.uuid.clone());
-            if choices.iter().any(|(c, _)| c.id == id || c.id == entry.uuid) {
-                continue;
-            }
-            let provider = config
-                .providers
-                .iter()
-                .find(|p| p.uuid == entry.provider_uuid)
-                .map(|p| p.name.clone())
-                .unwrap_or_default();
-            let name = if entry.name.trim().is_empty() { entry.model_id.clone() } else { entry.name.clone() };
-            choices.push((
-                ModelChoice { id, name, model_id: entry.model_id.clone(), provider },
-                entry.provider_uuid.clone(),
-            ));
-        }
-        Self { choices, registry, overlay }
+        Self { choices: collect_choices(config, settings), registry, overlay, ultra: None }
     }
 
     pub fn choices(&self) -> Vec<ModelChoice> {
@@ -54,27 +62,18 @@ impl ModelBook {
     pub fn lanes(&self) -> Vec<LaneRow> {
         let registry = self.registry.current();
         let mut rows = Vec::new();
-        for avatar in registry.avatars.keys() {
+        // An ultra room lists its lineup in the preset's order, then the user's own lanes.
+        let ids: Vec<&String> = if self.ultra.is_some() && !registry.order.is_empty() {
+            registry.order.iter().filter(|id| registry.avatars.contains_key(*id)).collect()
+        } else {
+            registry.avatars.keys().collect()
+        };
+        for avatar in ids {
             for (kind, name) in [(LaneKind::Chat, "chat"), (LaneKind::Work, "work")] {
                 if !lane_exists(avatar, kind) {
                     continue;
                 }
-                let lane = registry.lane_model(avatar, kind);
-                let label = match lane.model.as_deref().filter(|m| !m.is_empty()) {
-                    None => "session default".to_string(),
-                    Some(model) => {
-                        let shown = self
-                            .choices
-                            .iter()
-                            .find(|(c, _)| c.id == model || c.model_id == model || c.name == model)
-                            .map(|(c, _)| c.name.clone())
-                            .unwrap_or_else(|| model.to_string());
-                        match lane.effort.as_deref().filter(|e| !e.is_empty()) {
-                            Some(effort) => format!("{shown} · {effort}"),
-                            None => shown,
-                        }
-                    }
-                };
+                let label = self.lane_label(&registry, avatar, kind);
                 rows.push(LaneRow {
                     avatar: avatar.clone(),
                     display: registry.display_of(avatar).to_string(),
@@ -84,6 +83,36 @@ impl ModelBook {
             }
         }
         rows
+    }
+
+    /// The registry handle the book reads, for the pieces of a room that share it.
+    pub fn registry_handle(&self) -> Arc<RegistryHandle> {
+        Arc::clone(&self.registry)
+    }
+
+    /// What one lane runs, as the pickers name it.
+    fn lane_label(&self, registry: &crate::room::registry::Registry, avatar: &str, kind: LaneKind) -> String {
+        let lane = registry.lane_model(avatar, kind);
+        match lane.model.as_deref().filter(|m| !m.is_empty()) {
+            None => "session default".to_string(),
+            Some(model) => {
+                let shown = self
+                    .choices
+                    .iter()
+                    .find(|(c, _)| c.id == model || c.model_id == model || c.name == model)
+                    .map(|(c, _)| c.name.clone())
+                    .unwrap_or_else(|| model.to_string());
+                match lane.effort.as_deref().filter(|e| !e.is_empty()) {
+                    Some(effort) => format!("{shown} · {effort}"),
+                    None => shown,
+                }
+            }
+        }
+    }
+
+    /// The registry as it is now: the hello reads the preset's layout and roster from it.
+    pub fn registry_snapshot(&self) -> Arc<crate::room::registry::Registry> {
+        self.registry.current()
     }
 
     /// Re-read the registry files so the next lane turn uses them, and return
@@ -528,3 +557,22 @@ mod tests {
         assert!(book.registry.current().avatar("red-api").is_some());
     }
 }
+
+#[path = "models_ultra.rs"]
+mod ultra_impl;
+pub use ultra_impl::Decided;
+
+#[path = "minions_ultra.rs"]
+mod minions_impl;
+
+#[cfg(test)]
+#[path = "minions_ultra_tests.rs"]
+mod minions_tests;
+
+#[cfg(test)]
+#[path = "models_ultra_tests.rs"]
+mod ultra_tests;
+
+#[cfg(test)]
+#[path = "parity_models_tests.rs"]
+mod parity_models_tests;

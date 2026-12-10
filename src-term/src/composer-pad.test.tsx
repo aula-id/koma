@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, test, beforeEach, afterEach } from "bun:test"
 import { act, useMemo } from "react"
 import { SyntaxStyle } from "@opentui/core"
 import { useRenderer } from "@opentui/react"
@@ -7,6 +7,12 @@ import { Chat, drssHead, modelLabel, promptMark } from "./chat.tsx"
 
 import { fold } from "./protocol.ts"
 import { themeFor } from "./theme.ts"
+import { withTips } from "./tips-test-helper.ts"
+
+// These tests look at the tips line, which is off unless /tips turned it on.
+let restoreTips = () => {}
+beforeEach(() => { restoreTips = withTips(true) })
+afterEach(() => restoreTips())
 
 test("the DRSS comet rests after it leaves the label", () => {
   expect(drssHead(0)).toBe(0)

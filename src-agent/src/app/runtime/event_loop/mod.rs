@@ -4,6 +4,8 @@ pub(super) mod daemon;
 mod drains;
 mod global;
 mod sessions;
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+mod plan_loop_tests;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -99,6 +101,12 @@ pub(super) fn run_loop(
         // `/security` is the main terminal's handoff. This face stays a coding agent.
         if std::mem::take(&mut state.rest.secure_handoff_pending) {
             state.rest.fg_mut().status = "/security is not part of legacy".into();
+            dirty = true;
+        }
+
+        // `/ultra` (dev gate) is the main terminal's handoff too.
+        if state.rest.ultra_handoff_pending.take().is_some() {
+            state.rest.fg_mut().status = "/ultra is not part of legacy".into();
             dirty = true;
         }
 

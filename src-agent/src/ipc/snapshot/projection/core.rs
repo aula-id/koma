@@ -88,6 +88,7 @@ pub fn session_snapshot(
         .unwrap_or_default();
 
     let (awaiting_approval, approval_reason, pending_tool_calls, tool_idx) = rt.approval_view();
+    let (ultra, main_is_plan) = super::ultra::session_fields(rt, config);
 
     SessionSnapshot {
         id: rt.id.clone(),
@@ -100,6 +101,9 @@ pub fn session_snapshot(
             .unwrap_or_default(),
         messages,
         committed_reasoning,
+        messages_base: 0,
+        messages_total: 0,
+        history_epoch: 0,
         streaming: rt.streaming.clone(),
         stream_reasoning: rt.stream_reasoning.clone(),
         tokens_in: rt.tokens_in,
@@ -107,6 +111,9 @@ pub fn session_snapshot(
         cost: rt.cost,
         tokens_cached: rt.tokens_cached,
         context_usage: rt.context_usage,
+        plan_limits: rt.plan_limits.clone(),
+        ultra,
+        main_is_plan,
         waiting: rt.waiting,
         awaiting_approval,
         approval_reason,
@@ -236,6 +243,41 @@ pub fn session_snapshot(
     }
 }
 
+/// Cap on [`latest_line`], in chars.
+const LATEST_LINE_CHARS: usize = 200;
+
+/// Newest non-empty line of a sub-agent's report: its live text, else its last assistant
+/// message (the live text is cleared when the turn commits). Fenced-code and rule lines are
+/// skipped like the terminal panel does. Reads only the tail of a long report.
+fn latest_line(live_text: &str, messages: &[crate::dto::chat::ChatMessage]) -> String {
+    fn last_line(text: &str) -> Option<String> {
+        let mut start = text.len().saturating_sub(4096);
+        while !text.is_char_boundary(start) {
+            start += 1;
+        }
+        text[start..]
+            .lines()
+            .rev()
+            .map(str::trim)
+            .find(|l| {
+                !l.is_empty()
+                    && !l.starts_with("```")
+                    && !(l.len() >= 3 && l.chars().all(|c| matches!(c, '-' | '*' | '_')))
+            })
+            .map(|l| l.chars().take(LATEST_LINE_CHARS).collect())
+    }
+    last_line(live_text)
+        .or_else(|| {
+            messages
+                .iter()
+                .rev()
+                .take(8)
+                .filter(|m| matches!(m.role, crate::dto::chat::Role::Assistant))
+                .find_map(|m| last_line(&m.content))
+        })
+        .unwrap_or_default()
+}
+
 fn subagent_snapshot(sa: &crate::app::subagent::SubAgent) -> SubAgentSnapshot {
     let status = match &sa.status {
         SubAgentStatus::Running => "running".to_string(),
@@ -267,7 +309,9 @@ fn subagent_snapshot(sa: &crate::app::subagent::SubAgent) -> SubAgentSnapshot {
         transcript: sa.transcript.clone(),
         messages: sa.messages.clone(),
         live_text: sa.live_text.clone(),
+        latest: latest_line(&sa.live_text, &sa.messages),
         committed_reasoning,
+        messages_base: 0,
     }
 }
 
@@ -330,6 +374,7 @@ pub fn global_snapshot_with_mode(state: &AppState, mode: ModeSnapshot) -> Global
             .unwrap_or_default(),
         mcp_servers: state.rest.config.mcp_servers.clone(),
         mcp_project: state.rest.mcp_project.as_ref().map(|l| l.snapshot()),
+        ultra_presets: super::ultra::preset_cards(state),
         oauth_conn_uuids: state
             .rest
             .config
@@ -441,4 +486,28 @@ fn file_palette_matches(state: &AppState) -> Option<Vec<String>> {
         .map(|c| c.search(partial, FILE_PAL_MAX))
         .unwrap_or_default();
     Some(matches)
+}
+
+#[cfg(test)]
+mod latest_line_tests {
+    use super::latest_line;
+    use crate::dto::chat::{ChatMessage, Role};
+
+    #[test]
+    fn newest_live_line_wins_and_is_capped() {
+        let live = format!("first\n\nsecond\n```\n{}\n---\n", "z".repeat(500));
+        assert_eq!(latest_line(&live, &[]).chars().count(), 200);
+        assert_eq!(latest_line("first\nsecond\n\n", &[]), "second");
+    }
+
+    #[test]
+    fn falls_back_to_last_assistant_message_after_commit() {
+        let msgs = vec![
+            ChatMessage::new(Role::User, "go"),
+            ChatMessage::new(Role::Assistant, "intro\nfinal line\n"),
+            ChatMessage::new(Role::User, "later"),
+        ];
+        assert_eq!(latest_line("", &msgs), "final line");
+        assert_eq!(latest_line("", &[]), "");
+    }
 }

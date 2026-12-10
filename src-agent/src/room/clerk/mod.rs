@@ -22,11 +22,13 @@ pub mod scope;
 mod tests;
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::room::lane::InboxItem;
+use crate::room::policy::PresetPolicy;
 use crate::room::registry::Registry;
 use crate::room::shelf::Shelf;
 
@@ -61,8 +63,8 @@ pub struct Pass {
 }
 
 /// The clerk's memory between ticks.
-#[derive(Default)]
 pub struct Clerk {
+    policy: Arc<dyn PresetPolicy>,
     reported: BTreeSet<String>,
     last_fingerprint: Option<String>,
     last_pass_ms: Option<u64>,
@@ -94,9 +96,29 @@ fn fingerprint(input: &AuditInput<'_>) -> Result<String, String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
+impl Default for Clerk {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Clerk {
+    /// A clerk under the security policy.
     pub fn new() -> Self {
-        Self::default()
+        Self::with_policy(Arc::new(crate::room::policy::security::SecurityPolicy))
+    }
+
+    /// A clerk whose audit and flag rules come from `policy`.
+    pub fn with_policy(policy: Arc<dyn PresetPolicy>) -> Self {
+        Self {
+            policy,
+            reported: BTreeSet::new(),
+            last_fingerprint: None,
+            last_pass_ms: None,
+            in_flight: false,
+            stopped_with: None,
+            flag_seq: 0,
+        }
     }
 
     /// Decide whether to start a model pass.
@@ -113,7 +135,7 @@ impl Clerk {
         if self.in_flight {
             return Ok(Tick::Busy);
         }
-        let all = audit(input)?;
+        let all = self.policy.audit(input)?;
         let standing: BTreeSet<&str> = all.iter().map(|f| f.key.as_str()).collect();
         self.reported.retain(|key| standing.contains(key.as_str()));
         let new_findings: Vec<Finding> = all.iter().filter(|f| !self.reported.contains(&f.key)).cloned().collect();
@@ -201,7 +223,7 @@ impl Clerk {
             return Err("refs must be at most 16 keys of 1..128 chars".to_string());
         }
         let role = registry.avatar(&input.avatar).map(|a| a.role.as_str());
-        if !role.is_some_and(|r| matches!(r, "red" | "reviewer" | "reporter")) {
+        if !role.is_some_and(|r| self.policy.clerk_flag_roles().contains(&r)) {
             return Err("The Clerk flags specialist lanes only".to_string());
         }
 
@@ -222,3 +244,7 @@ impl Clerk {
         ))
     }
 }
+
+#[cfg(test)]
+#[path = "parity_clerk_tests.rs"]
+mod parity_clerk_tests;

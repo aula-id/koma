@@ -19,6 +19,7 @@ function fixture(scope: string, range: string): UsageResponse {
   const buckets = Array.from({ length: Math.ceil((now - first) / step) }, (_, i) => ({ bucket_epoch: first + i * step, cost: i % 5, tokens: i * 1000 }))
   return { version: 1, request_id: 0, scope, range, session_uuid: "fixture", collected_at: now, window_start: start, window_end: range === "today" && scope === "global" ? midnight + 86400 : now + 1, utc_offset: offset, data: { totals, top_models: models, session_models: models, heatmap_buckets: buckets, session_hourly: buckets, session_calls: totals.calls, role_split: { main_cost: 10000, main_calls: 20, sub_cost: 5000, sub_calls: 10 } }, error: null, missing: false }
 }
+const DETAIL = /^\s*(Day|Hour|Selected) /
 const frames: string[] = []
 const html: string[] = []
 const escape = (value: string) => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
@@ -40,21 +41,21 @@ for (const [width, height] of [[50, 24], [80, 18], [100, 40], [160, 45]] as cons
         captureColors(view, `${scope}/${range} ${width}×${height}`)
         frames.push(`\n${scope}/${range} ${width}x${height}\n${frame}`)
         expect(frame).toContain("Summary")
-        expect(frame).toContain("esc back")
-        expect(frame).toContain("Retry")
+        expect(frame).toContain("Back (esc)")
+        expect(frame).toContain("Refresh (r)")
         expect(frame).toContain("tokens")
         expect(frame).toContain("Global")
         expect(frame).not.toContain("NaN")
-        const before = frame.split("\n").find(l => l.includes(" – "))
+        const before = frame.split("\n").find(l => DETAIL.test(l))
         await act(async () => { view.mockInput.pressArrow("left") })
         await act(async () => { await view.waitForVisualIdle() })
         frame = view.captureCharFrame()
-        expect(frame.split("\n").find(l => l.includes(" – "))).not.toBe(before)
+        expect(frame.split("\n").find(l => DETAIL.test(l))).not.toBe(before)
         expect(sent).toHaveLength(0)
         await act(async () => { for (let i = 0; i < 20; i++) view.mockInput.pressKey("\u001b[6~") })
         await act(async () => { await view.waitForVisualIdle() })
         expect(view.captureCharFrame()).toContain("model-19")
-        expect(view.captureCharFrame()).toContain("esc back")
+        expect(view.captureCharFrame()).toContain("Back (esc)")
       } finally { reader.dispose(); await act(async () => { await view.dispose() }) }
     })
   }
@@ -79,7 +80,7 @@ test("metric, refresh and resize retain the selected timestamp; header controls 
   try {
     await idle(); await idle()
     await act(async () => { view.mockInput.pressArrow("left") }); await idle()
-    const detail = () => view.captureCharFrame().split("\n").find(l => l.includes(" – "))!.trim()
+    const detail = () => view.captureCharFrame().split("\n").find(l => DETAIL.test(l))!.trim()
     const selected = detail()
     await act(async () => { rerender({ view: "global", range: "year", metric: "tokens", data: {} }) }); await idle()
     expect(detail()).toBe(selected)
@@ -95,9 +96,10 @@ test("metric, refresh and resize retain the selected timestamp; header controls 
     await act(async () => { await view.mockMouse.click(10, y) }); await idle()
     expect(detail()).not.toBe(selected)
     await act(async () => { view.mockInput.pressKey("HOME") }); await idle()
-    expect(detail()).toContain("2023-03-02")
+    expect(detail()).toContain("Day Thu Mar 2 2023")
     await act(async () => { view.mockInput.pressKey("END") }); await idle()
-    expect(detail()).toContain("2024-03-01")
+    expect(detail()).toContain("Day Fri Mar 1 ")
+    expect(detail()).not.toContain("2024")
   } finally { reader.dispose(); await act(async () => { await view.dispose() }) }
 })
 
@@ -169,14 +171,14 @@ for (const width of [50, 80, 100, 160]) {
     const view = await testRender(<UsageContext.Provider value={{ reader, session: "fixture" }}><ModeSurface mode={{ Usage: { view: "global", range: "year", metric: "cost", data: {} } }} theme={theme} columns={width} onMove={() => {}} send={() => {}} /></UsageContext.Provider>, { width, height: 40 })
     try {
       await act(async () => { await view.waitForVisualIdle() }); await act(async () => { await view.waitForVisualIdle() })
-      const lines = view.captureCharFrame().split("\n"), row = lines.findIndex(line => line.includes("│Thu"))
+      const lines = view.captureCharFrame().split("\n"), row = lines.findIndex(line => line.includes("│ Thu"))
       expect(row).toBeGreaterThan(0)
       let column = 0, heatEnd = 0
       for (const span of view.captureSpans().lines[row]!.spans) {
         column += span.width
         if (theme.heat.includes(rgbToHex(span.bg))) heatEnd = column
       }
-      expect(heatEnd).toBe(lines[row]!.lastIndexOf("│"))
+      expect(heatEnd).toBe(lines[row]!.lastIndexOf("│") - 1)
     } finally { reader.dispose(); await act(async () => { await view.dispose() }) }
   })
 }

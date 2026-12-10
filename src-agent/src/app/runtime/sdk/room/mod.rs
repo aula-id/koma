@@ -19,6 +19,7 @@ pub mod scrub;
 pub mod send;
 pub mod spend;
 pub mod team;
+pub mod ultra;
 
 use self::connection::{Hello, OpenError, RoomSocket, MAX_FEATURES};
 use self::reader::{Core, Pending, RoomStatus, Shared, StatusCounts, Want};
@@ -60,6 +61,7 @@ type SockPathFn = dyn Fn(&str) -> anyhow::Result<PathBuf> + Send + Sync;
 type SessionsFn = dyn Fn() -> anyhow::Result<Vec<RegRowFullCreated>> + Send + Sync;
 type SessionDirFn = dyn Fn(&str, &str) -> anyhow::Result<PathBuf> + Send + Sync;
 type EnsureFn = dyn Fn(&str, &str, &Path, Duration) -> Result<bool, RoomStartError> + Send + Sync;
+type EnsureUltraFn = dyn Fn(&str, &str, &Path, &str, Duration) -> Result<bool, RoomStartError> + Send + Sync;
 type StopFn = dyn Fn(&str) -> bool + Send + Sync;
 type TemplateFn = dyn Fn() -> Option<PathBuf> + Send + Sync;
 type UsageFn = dyn Fn(
@@ -78,6 +80,8 @@ pub struct RoomEnv {
     pub sessions: Arc<SessionsFn>,
     pub session_dir: Arc<SessionDirFn>,
     pub ensure_running: Arc<EnsureFn>,
+    /// Starts an ultra room (`--kind ultra --preset <p>`); reached only under the dev gate.
+    pub ensure_ultra: Arc<EnsureUltraFn>,
     pub start_log: Arc<SockPathFn>,
     pub stop: Arc<StopFn>,
     pub template_dir: Arc<TemplateFn>,
@@ -93,6 +97,7 @@ impl RoomEnv {
             sessions: Arc::new(crate::model::session_registry::list_all_full),
             session_dir: Arc::new(crate::model::store::session_dir),
             ensure_running: Arc::new(manage::ensure_room_daemon_running),
+            ensure_ultra: Arc::new(manage::ensure_ultra_room_daemon_running),
             start_log: Arc::new(manage::room_start_log_path),
             stop: Arc::new(manage::kill_session_daemon),
             template_dir: Arc::new(crate::room::registry::template_dir),
@@ -118,6 +123,9 @@ pub struct RoomInfo {
     pub bound: bool,
     pub created_at: Option<i64>,
     pub updated_at: Option<i64>,
+    /// The preset of an ultra room. Emitted only under the `/ultra` dev gate.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -513,6 +521,16 @@ fn bool_param(map: &Map<String, Value>, key: &str) -> Result<Option<bool>, RpcEr
     }
 }
 
+/// `room.open{preset}`: a preset id, accepted only under the dev gate.
+fn preset_param(map: &Map<String, Value>) -> Result<Option<String>, RpcError> {
+    match map.get("preset") {
+        None | Some(Value::Null) => Ok(None),
+        Some(_) if !crate::room::ultra::entry::dev_gate() => Err(out_of_range("unknown parameter preset")),
+        Some(Value::String(p)) if crate::room::ultra::entry::is_preset(p) => Ok(Some(p.clone())),
+        Some(_) => Err(out_of_range("preset must be casual, ultracode or security")),
+    }
+}
+
 fn wait_param(
     map: &Map<String, Value>,
     max: Duration,
@@ -540,6 +558,7 @@ fn room_rows(
     only: Option<&str>,
 ) -> Result<Vec<RoomInfo>, RpcError> {
     let rows = (env.sessions)().map_err(io_error)?;
+    let gate = crate::room::ultra::entry::dev_gate();
     let mut parents = std::collections::HashMap::new();
     let mut rooms = Vec::new();
     for row in &rows {
@@ -550,12 +569,22 @@ fn room_rows(
             }
         } else {
             parents.insert(crate::room::room_session_id(&row.uuid), row);
+            if gate {
+                for preset in crate::room::ultra::entry::PRESET_IDS {
+                    parents.insert(crate::room::ultra_room_id(&row.uuid, preset), row);
+                }
+            }
         }
     }
     Ok(rooms
         .into_iter()
         .map(|(row, dir)| {
             let parent = parents.get(&row.uuid);
+            let preset = if gate {
+                dir.as_deref().and_then(|d| crate::room::ultra::entry::read_room_meta(&crate::room::room_db_path(d))).map(|(p, _)| p)
+            } else {
+                None
+            };
             RoomInfo {
                 session_id: row.uuid.clone(),
                 parent_session_id: parent.map(|p| p.uuid.clone()),
@@ -569,6 +598,7 @@ fn room_rows(
                 bound: bound == Some(row.uuid.as_str()),
                 created_at: Some(row.created_at),
                 updated_at: Some(row.updated_at),
+                preset,
             }
         })
         .collect())
@@ -649,6 +679,8 @@ pub fn handle_attach(r: Request, adapter: &mut Adapter) -> HandlerFuture<'_> {
 
 /// The room id of `parent`, after the checks that make opening it safe.
 struct Openable {
+    /// The ultra preset being opened (dev gate), or `None` for the secure room.
+    preset: Option<String>,
     room_id: String,
     workdir: PathBuf,
     live: bool,
@@ -658,6 +690,7 @@ fn check_openable(
     env: &RoomEnv,
     store: &super::host::config::ConfigStore,
     parent: &str,
+    asked: Option<&str>,
 ) -> Result<Openable, RpcError> {
     let rows = (env.sessions)().map_err(io_error)?;
     let row = rows
@@ -670,7 +703,28 @@ fn check_openable(
             RpcError::reason(Reason::ParentIsRoom, "the parent session is itself a room"),
         );
     }
-    let room_id = crate::room::room_session_id(parent);
+    // Under the dev gate every room is an ultra room: the asked preset, else the remembered one,
+    // else casual. One room per chat: a remembered room of another preset must be retired first.
+    let preset = if crate::room::ultra::entry::dev_gate() {
+        let mark = crate::room::ultra::entry::read_mark(&parent_dir);
+        let chosen = asked
+            .map(str::to_string)
+            .or_else(|| mark.as_ref().map(|m| m.preset.clone()))
+            .unwrap_or_else(|| crate::room::ultra::entry::DEFAULT_PRESET.to_string());
+        if let Some(mark) = mark.filter(|m| m.preset != chosen) {
+            return Err(RpcError::reason(
+                Reason::Exists,
+                format!("this chat already has a {} room; room.retire it before opening {chosen}", mark.preset),
+            ));
+        }
+        Some(chosen)
+    } else {
+        None
+    };
+    let room_id = match preset.as_deref() {
+        Some(p) => crate::room::ultra_room_id(parent, p),
+        None => crate::room::room_session_id(parent),
+    };
     if let Some(room) = rows.iter().find(|row| row.uuid == room_id) {
         let dir = (env.session_dir)(&room.pwd_hash, &room.uuid).map_err(io_error)?;
         if !is_room_dir(&dir) && dir.join("messages.json").is_file() {
@@ -697,6 +751,7 @@ fn check_openable(
         room_id,
         workdir: PathBuf::from(&row.workdir),
         live,
+        preset,
     })
 }
 
@@ -720,11 +775,13 @@ async fn open(params: Value, adapter: &mut Adapter) -> Result<Value, RpcError> {
     let wait = wait_param(&map, ROOM_START_MAX, ROOM_START_DEFAULT)?;
     let env = adapter.room_env.clone();
     let store = adapter.config.clone();
+    // Without the dev gate `preset` is not a parameter and `room.open` opens the secure room.
+    let asked = preset_param(&map)?;
     let checked = {
         let parent = parent.clone();
         let env = env.clone();
         adapter
-            .blocking(move || check_openable(&env, &store, &parent))
+            .blocking(move || check_openable(&env, &store, &parent, asked.as_deref()))
             .await?
     };
     let mut started = false;
@@ -732,10 +789,15 @@ async fn open(params: Value, adapter: &mut Adapter) -> Result<Value, RpcError> {
         let room_id = checked.room_id.clone();
         let env = env.clone();
         let workdir = checked.workdir.clone();
+        let preset = checked.preset.clone();
         let spawned = adapter
             .blocking(move || {
+                let started = match preset.as_deref() {
+                    Some(p) => (env.ensure_ultra)(&room_id, &parent, &workdir, p, wait),
+                    None => (env.ensure_running)(&room_id, &parent, &workdir, wait),
+                };
                 Ok(
-                    (env.ensure_running)(&room_id, &parent, &workdir, wait).map_err(|e| {
+                    started.map_err(|e| {
                         let tail = (env.start_log)(&room_id)
                             .map(|path| log_tail(&path))
                             .unwrap_or_default();

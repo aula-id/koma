@@ -1,7 +1,10 @@
 use std::time::{Duration, Instant};
 
 use crate::app::state::{AppState, SessionRuntime};
-use crate::ipc::proto::{ClientRequest, DaemonEvent, DaemonFrame, StateDelta, StateSnapshot};
+use crate::ipc::proto::{
+    ClientRequest, DaemonEvent, DaemonFrame, SessionSnapshot, StateDelta,
+    StateSnapshot,
+};
 
 use crate::app::runtime::client_shadow::*;
 
@@ -122,6 +125,8 @@ pub(super) fn apply_frame(
         // The main terminal hands the session to the secure room. This client
         // stays in the coding chat; the status line already says so.
         DaemonEvent::EnterSecure => FrameEffect::none(),
+        // Same for `/ultra`: the main terminal opens the picker or the room.
+        DaemonEvent::EnterUltra { .. } => FrameEffect::none(),
         // The build-skew handshake frame (task #142) is consumed BEFORE the render
         // loop, in the pre-render handshake (see `client_run`). If one still reaches
         // here (a re-attach mid-session re-emits it), it is non-visual: the version was
@@ -207,6 +212,7 @@ pub(super) fn apply_frame(
         | DaemonEvent::AttachSession { .. }
         | DaemonEvent::RunUpdate
         | DaemonEvent::FileSearchResults { .. }
+        | DaemonEvent::HistoryPage { .. }
         | DaemonEvent::PasteBody { .. }
         | DaemonEvent::AttachmentLocated { .. }
         | DaemonEvent::ModelList { .. }
@@ -587,6 +593,8 @@ pub(super) fn apply_delta(shadow: &mut AppState, delta: StateDelta) -> FrameEffe
             }
             FrameEffect::none()
         }
+        // `session_patch` deltas: this shadow never opts in, so they are never sent.
+        StateDelta::SessionPatch(_) | StateDelta::SubagentToken { .. } | StateDelta::GlobalPatch(_) => FrameEffect::none(),
         StateDelta::Toast {
             session,
             id,

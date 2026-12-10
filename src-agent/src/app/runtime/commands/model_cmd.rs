@@ -320,9 +320,9 @@ fn entry_label(
         .find(|p| p.uuid == entry.provider_uuid)
         .and_then(|p| {
             if !p.name.trim().is_empty() {
-                Some(p.name.as_str())
+                Some(p.name.clone())
             } else if !p.endpoint.trim().is_empty() {
-                Some(p.endpoint.as_str())
+                Some(p.endpoint.clone())
             } else {
                 None
             }
@@ -333,14 +333,15 @@ fn entry_label(
                 .iter()
                 .find(|c| c.uuid == entry.provider_uuid)
                 .and_then(|c| {
+                    // `display_name` relabels a legacy claude.ai conn as Credit.
                     if !c.name.trim().is_empty() {
-                        Some(c.name.as_str())
+                        Some(c.display_name())
                     } else {
                         None
                     }
                 })
         })
-        .unwrap_or("?");
+        .unwrap_or_else(|| "?".to_string());
     format!("{} — {} @ {}", entry.name, entry.model_id, provider_name)
 }
 

@@ -31,9 +31,9 @@ try {
     } }])
   }
   globalThis.fetch = (() => { throw new Error("self-test forbids network") }) as unknown as typeof fetch
-  await syntaxClient.initialize()
+  await syntaxClient().initialize()
   for (const [language, source] of Object.entries(samples)) {
-    const result = await syntaxClient.highlightOnce(source, language)
+    const result = await syntaxClient().highlightOnce(source, language)
     assert(!result.error, `${language}: ${result.error}`)
     assert(result.highlights?.length, `${language}: no native parser highlights`)
   }
@@ -47,6 +47,6 @@ try {
   } finally { await act(async () => { await view.dispose() }) }
   console.log("Terminal payload verified: Bun, native rendering, worker, all shipped grammars and queries")
 } finally {
-  await syntaxClient.destroy()
+  await syntaxClient().destroy()
   clearTimeout(timeout)
 }

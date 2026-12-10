@@ -29,6 +29,7 @@ pub fn api_type(api_type: ApiType) -> &'static str {
         ApiType::Codex => "codex",
         ApiType::KomaFree => "koma_free",
         ApiType::CommandCode => "command_code",
+        ApiType::ClaudeSub => "claude_sub",
     }
 }
 

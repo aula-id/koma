@@ -27,8 +27,6 @@
 use anyhow::Result;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::mpsc;
 
 use super::{winpath, Tool, ToolCtx};
 
@@ -263,62 +261,12 @@ impl Tool for GitWorktree {
     }
 }
 
-/// Exec `git` directly (no shell wrapper) in `cwd` with the given `args`.
-/// Uses the thread + recv_timeout pattern from shell.rs to enforce `timeout_ms`.
-/// Returns the combined stdout+stderr, ANSI-stripped, capped, with a trailing
-/// `exit code: N` line via [`super::shell::format_captured_output`].
+/// Exec `git` in `cwd` through the shared runner, [`crate::gitx::run`].
 ///
-/// NOTE: worktree ops are LOCAL — we do NOT inject `GIT_SSH_COMMAND`. That env
-/// var is only needed for SSH remote operations and is handled by `git_operator`.
+/// NOTE: worktree ops are LOCAL, so no `GIT_SSH_COMMAND` is injected; that is
+/// only needed for SSH remote operations and is handled by `git_operator`.
 fn run_git(args: &[&str], cwd: &Path, timeout_ms: u64) -> String {
-    // Guard: a dead cwd (e.g. a removed worktree the session's live cwd sat in)
-    // would make git fail obscurely — bail with a clear message instead.
-    if !cwd.is_dir() {
-        return format!(
-            "error: git working directory '{}' does not exist",
-            cwd.display()
-        );
-    }
-    let mut cmd = Command::new("git");
-    cmd.args(args)
-        .current_dir(cwd)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .env("GIT_TERMINAL_PROMPT", "0");
-    // No console flash on Windows — see `tool::shell::no_console_window`'s docs
-    // for the `FreeConsole()` causal chain this guards against.
-    super::shell::no_console_window(&mut cmd);
-    let child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) => return format!("error: failed to spawn git: {e}"),
-    };
-
-    let (tx, rx) = mpsc::channel::<std::io::Result<std::process::Output>>();
-    std::thread::spawn(move || {
-        let _ = tx.send(child.wait_with_output());
-    });
-
-    let timeout = std::time::Duration::from_millis(timeout_ms);
-    let output = match rx.recv_timeout(timeout) {
-        Ok(Ok(o)) => o,
-        Ok(Err(e)) => return format!("error: git failed: {e}"),
-        Err(_) => return format!("git timed out after {timeout_ms}ms"),
-    };
-
-    let mut combined = String::new();
-    combined.push_str(&String::from_utf8_lossy(&output.stdout));
-    combined.push_str(&String::from_utf8_lossy(&output.stderr));
-
-    // Strip ANSI color codes.
-    let combined = crate::dto::chat::strip_ansi(&combined);
-
-    let exit_code = output
-        .status
-        .code()
-        .map(|c| c.to_string())
-        .unwrap_or_else(|| "?".to_string());
-
-    super::shell::format_captured_output(combined, &exit_code)
+    crate::gitx::run(args, cwd, timeout_ms)
 }
 
 /// Resolve `<base>/<name>` for a worktree. `name` must be one safe path

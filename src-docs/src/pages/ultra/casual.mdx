@@ -1,0 +1,30 @@
+---
+title: Casual
+description: A small team working in your own folder.
+---
+
+# Casual
+
+:::warning[Not released yet]
+`/ultra` is hidden until it ships.
+:::
+
+Casual is the team for everyday work: a chief, a clerk and a coder. They work in your own folder, beside your chat.
+
+## Your branch
+
+Casual has no target branch and no checklist. The coders edit the branch you have checked out in your own folder, the same way the normal agent does. If you switch branches while the room is open, the next change simply lands on the new branch.
+
+## How it works
+
+You ask. The chief decides what the coder should do. Several coders can work side by side if you allow it with `/budget`. Each one owns separate files, and a change outside those files is refused.
+
+There is no review step and no merge queue. When the work is done, the chief tells you what changed. Commit it from your chat when you are happy.
+
+## Commands
+
+`/model`, `/minion`, `/clear`, `/status`, `/budget`, `/shelf`, `/leave`.
+
+## The shared shelf
+
+The coders and the chief share a shelf of short notes for this room: a pattern (a way of doing something here), a contract (an interface others rely on), a decision, or a gotcha. A note has a title, a short body, the files it is about, and who wrote it. Before a coder writes a helper or an endpoint it searches the shelf for one that exists, and after it settles a method it posts a note. You can ask the chief to have a coder shelve something. Nothing from the shelf is put into a prompt by itself: lanes look notes up when they need them. `/shelf` opens the notes: type to search, Tab picks a kind, Enter opens one, Ctrl+X deletes one after a yes or no that starts at No. The shelf belongs to this room only, and `/clear` empties it.

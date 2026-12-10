@@ -907,7 +907,9 @@ export interface MenuData {
   Notifications: NotificationsState
 }
 
-export const OAUTH_OPTIONS = ["Codex", "Kilo Code", "koma.run", "xAI", "Claude", "Command Code", "Codex (paste token)", "Command Code (paste key)"] as const
+// Fixture mirror of the daemon's OAUTH_PICKS table (app/mode/settings/oauth_types.rs).
+// The live picker renders `oauth_flow.options` from the snapshot; this list is only for tests.
+export const OAUTH_OPTIONS = ["Codex", "Kilo Code", "koma.run", "xAI", "ClaudeAI (Plan) · experimental", "ClaudeAI (Credit)", "Command Code", "Codex (paste token)", "Command Code (paste key)"] as const
 
 export interface DaemonMenuEvents {
   MenuResult: MenuResultEvent

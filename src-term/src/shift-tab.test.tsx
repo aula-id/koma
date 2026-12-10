@@ -33,9 +33,10 @@ test("shift+tab cycles the mode from the composer", async () => {
 test("ctrl+b from the composer asks the daemon to background work", async () => {
   const requests: unknown[] = []
   const theme = themeFor("dark")
+  // Ctrl+B is forwarded only while work runs; idle it is the textarea's caret-left.
   const snapshot = fold(null, { Snapshot: {
     foreground_id: "s",
-    sessions: [{ id: "s", name: "S", messages: [] }],
+    sessions: [{ id: "s", name: "S", messages: [], working: true }],
     global: { mode: "Chat", palette: "dark", input: "" },
   } })!
   function Harness() {

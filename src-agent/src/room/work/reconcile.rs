@@ -18,8 +18,8 @@ use super::effects::Effect;
 use super::model::Work;
 use super::store::{self, WorkStore, R};
 use crate::room::transition::{
-    checkin_nonce, classify_batch, derive_assignment_status, wake_nonce, work_status_after_sync,
-    BatchState, Observation,
+    checkin_nonce, classify_with_tasks, derive_assignment_status, wake_nonce_with, work_status_after_sync,
+    BatchState, Observation, TaskSignals,
 };
 use crate::room::types::AssignmentStatus;
 
@@ -86,7 +86,21 @@ impl Reconciler {
         now_ms: u64,
         dispatch: impl Fn(&Connection, &Work) -> R<Vec<Effect>>,
     ) -> R<ReconcileOutcome> {
-        store.with_tx(|conn| self.run(conn, &observe, now_ms, &dispatch))
+        self.tick_with_signals(store, observe, now_ms, dispatch, |_, _| Ok(TaskSignals::default()))
+    }
+
+    /// Like [`Reconciler::tick_with`], with a hook that reads what the preset's tasks add to the wake
+    /// decision (a blocked task, a task still testing). It runs after `dispatch`, in the same transaction,
+    /// so it sees the tasks as the stepper just left them.
+    pub fn tick_with_signals(
+        &mut self,
+        store: &WorkStore,
+        observe: impl Fn(&str) -> Observation,
+        now_ms: u64,
+        dispatch: impl Fn(&Connection, &Work) -> R<Vec<Effect>>,
+        signals: impl Fn(&Connection, &Work) -> R<TaskSignals>,
+    ) -> R<ReconcileOutcome> {
+        store.with_tx(|conn| self.run(conn, &observe, now_ms, &dispatch, &signals))
     }
 
     fn run(
@@ -95,6 +109,7 @@ impl Reconciler {
         observe: &impl Fn(&str) -> Observation,
         now_ms: u64,
         dispatch: &impl Fn(&Connection, &Work) -> R<Vec<Effect>>,
+        signals: &impl Fn(&Connection, &Work) -> R<TaskSignals>,
     ) -> R<ReconcileOutcome> {
         let mut out = ReconcileOutcome::default();
         for work_id in store::all_active_work_ids(conn)? {
@@ -119,12 +134,14 @@ impl Reconciler {
                 continue;
             }
             // Start reviews and hand-overs now, so the batch is classified with them.
+            let mut task_signals = TaskSignals::default();
             if let Some(fresh) = store::work_by_id(conn, &work_id)? {
                 out.effects.extend(dispatch(conn, &fresh)?);
+                task_signals = signals(conn, &fresh)?;
             }
             let assignments = store::assignments_of(conn, &work_id)?;
             let statuses: Vec<AssignmentStatus> = assignments.iter().map(|a| a.status).collect();
-            match classify_batch(&statuses) {
+            match classify_with_tasks(&statuses, &task_signals) {
                 BatchState::Empty => {}
                 BatchState::Healthy => {
                     let nonce = checkin_nonce(&work_id, now_ms, self.window_ms);
@@ -135,7 +152,7 @@ impl Reconciler {
                 BatchState::NeedsChief => {
                     let pairs: Vec<(&str, AssignmentStatus)> =
                         assignments.iter().map(|a| (a.id.as_str(), a.status)).collect();
-                    if store::insert_fired_nonce(conn, &work_id, &wake_nonce(&work_id, &pairs))? {
+                    if store::insert_fired_nonce(conn, &work_id, &wake_nonce_with(&work_id, &pairs, &task_signals.waiting))? {
                         out.wakes.push(work_id.clone());
                     }
                 }

@@ -1,4 +1,6 @@
 /** Length-prefixed JSON frames and the snapshot fold. Wire shapes match `ipc/proto`. */
+import { TOOL_PREVIEW_CHARS, TOOL_PREVIEW_LINES } from "./history.ts"
+
 export const MAX_FRAME_BYTES = 64 * 1024 * 1024
 
 export interface ToolCall {
@@ -55,11 +57,40 @@ export interface SessionSnap {
   tokens_cached: number
   cost: number
   context_usage: ContextUsage | null
+  /** ClaudeAI (Plan) limit windows. Absent or null on every other provider. */
+  plan_limits?: PlanLimits | null
   sdlc_phase: string | null
   sdlc_branch: string | null
   /** Client-only. Changes when history is replaced rather than appended (rewind, compaction, clear). */
   history_rev: number
+  /**
+   * Absolute history index of `messages[0]`. `messages` is the contiguous range
+   * [base, base + messages.length) of the daemon's `total` messages. The view is at the
+   * tail when base + messages.length === total, otherwise it is detached.
+   */
+  base: number
+  /** Length of the daemon's history for this session. */
+  total: number
+  /**
+   * `history_epoch` of a `history_window` daemon: loaded ranges stay valid while it is
+   * unchanged. 0 for a daemon without windowing (full histories), -1 once a new
+   * connection made the held ranges untrusted (`invalidateRanges`).
+   */
+  epoch: number
 }
+
+/** One `HistoryPage` reply. */
+export interface HistoryPage {
+  request_id: string
+  session_id: string
+  from_index: number
+  total: number
+  history_epoch: number
+  messages: ChatMessage[]
+}
+
+/** How a page joins the loaded range: below it, above it, or as the new tail replacing it. */
+export type PageKind = "older" | "newer" | "tail"
 
 export interface ContextUsage {
   prompt_tokens: number
@@ -69,7 +100,36 @@ export interface ContextUsage {
   drss_active: boolean
 }
 
+/** One plan limit window: `five_hour`, `seven_day`, or another CLI key. */
+export interface PlanWindow {
+  kind: string
+  pct: number
+  /** Unix seconds; 0 when unknown. */
+  resets_at: number
+  status: string
+}
+
+/** The ClaudeAI (Plan) readout. Only the windows the claude CLI reported are present. */
+export interface PlanLimits {
+  windows: PlanWindow[]
+  overage: boolean
+}
+
+/** One row of the /ultra picker (`global.ultra_presets`). Present only when the daemon has the dev gate. */
+export interface UltraCard {
+  id: string
+  display: string
+  summary: string
+  lineup_short: string
+  user_added: number
+  requires_git: boolean
+  default: boolean
+  available: boolean
+  blocked_reason?: string
+}
+
 export interface GlobalSnap {
+  ultra_presets?: UltraCard[]
   input: string
   cursor: number
   status: string
@@ -119,6 +179,7 @@ export type Control =
   | { kind: "remote"; remote: RemoteHandoff }
   | { kind: "update" }
   | { kind: "secure" }
+  | { kind: "ultra"; preset: string | null; legacy: boolean }
   | { kind: "error"; text: string }
 
 export function modeName(mode: unknown): string {
@@ -147,6 +208,10 @@ export function controlOf(event: unknown): Control {
   if (event === "RunUpdate") return { kind: "update" }
   if (!event || typeof event !== "object" || Array.isArray(event)) return { kind: "frame" }
   const record = event as Record<string, unknown>
+  if ("EnterUltra" in record) {
+    const body = (record.EnterUltra && typeof record.EnterUltra === "object" ? record.EnterUltra : {}) as { preset?: unknown; legacy?: unknown }
+    return { kind: "ultra", preset: typeof body.preset === "string" ? body.preset : null, legacy: body.legacy === true }
+  }
   if ("Error" in record) return { kind: "error", text: String(record.Error ?? "") }
   if ("NewSession" in record) {
     const body = record.NewSession
@@ -257,23 +322,187 @@ export function needsResync(snap: Snapshot | null, event: unknown): boolean {
   if (!("SessionProgress" in delta)) return false
   const body = asRecord(delta.SessionProgress)
   const session = snap?.sessions.find((row) => row.id === String(body.session_id ?? ""))
-  return !session || body.from_index !== session.messages.length
+  return !session || body.from_index !== session.total
+}
+
+/** The loaded range ends at the daemon's newest message. */
+export function atTail(session: Pick<SessionSnap, "base" | "total" | "messages">): boolean {
+  return session.base + session.messages.length >= session.total
+}
+
+/** The loaded range holds the whole history: nothing to page, nothing missing. */
+export function fullyLoaded(session: Pick<SessionSnap, "base" | "total" | "messages">): boolean {
+  return session.base === 0 && atTail(session)
 }
 
 /**
- * Keep the previous message objects for the shared prefix so rendered turns stay mounted.
- * A shorter or diverged history is a replacement and bumps `history_rev`.
+ * Fold a full snapshot's session onto the one it replaces.
+ *
+ * A daemon without windowing (`epoch` 0) sends whole histories: the previous message
+ * objects are kept for the shared prefix so rendered turns stay mounted, and a shorter or
+ * diverged history is a replacement that bumps `history_rev`.
+ *
+ * A windowed daemon sends the tail. A new epoch (or a held range from an earlier
+ * connection, `epoch` -1) is a replacement: the tail is adopted and `history_rev` bumps.
+ * With the same epoch the loaded range stays valid: a range at the tail, or one that
+ * overlaps or touches the incoming tail, merges with it by absolute index (old objects
+ * kept for the overlap); a detached range that does not touch it stays as it is and only
+ * `total` moves.
  */
 export function reconcileMessages(old: SessionSnap, next: SessionSnap): void {
-  const prev = old.messages
-  const incoming = next.messages
-  const limit = Math.min(prev.length, incoming.length)
-  let shared = 0
-  while (shared < limit && sameMessage(prev[shared]!, incoming[shared]!)) shared++
-  const appended = shared === prev.length
-  next.history_rev = appended ? old.history_rev : old.history_rev + 1
-  if (appended && incoming.length === prev.length) next.messages = prev
-  else if (shared > 0) next.messages = prev.slice(0, shared).concat(incoming.slice(shared))
+  if (next.epoch === 0) {
+    if (old.epoch !== 0 || old.base !== 0) {
+      next.history_rev = old.history_rev + 1
+      return
+    }
+    const prev = old.messages
+    const incoming = next.messages
+    const limit = Math.min(prev.length, incoming.length)
+    let shared = 0
+    while (shared < limit && sameMessage(prev[shared]!, incoming[shared]!)) shared++
+    const appended = shared === prev.length
+    next.history_rev = appended ? old.history_rev : old.history_rev + 1
+    if (appended && incoming.length === prev.length) next.messages = prev
+    else if (shared > 0) next.messages = prev.slice(0, shared).concat(incoming.slice(shared))
+    return
+  }
+  if (old.epoch !== next.epoch) {
+    next.history_rev = old.history_rev + 1
+    return
+  }
+  next.history_rev = old.history_rev
+  if (old.messages.length === 0) return
+  const oldEnd = old.base + old.messages.length
+  const inEnd = next.base + next.messages.length
+  const touches = old.base <= inEnd && next.base <= oldEnd
+  if (!touches) {
+    if (oldEnd < old.total) {
+      // Detached far back: keep reading where the reader is.
+      next.messages = old.messages
+      next.base = old.base
+    }
+    return
+  }
+  const from = Math.min(old.base, next.base)
+  const merged: ChatMessage[] = []
+  let fresh = false
+  for (let at = from; at < next.base; at++) merged.push(old.messages[at - old.base]!)
+  for (let i = 0; i < next.messages.length; i++) {
+    const incoming = next.messages[i]!
+    const prev = next.base + i >= old.base ? old.messages[next.base + i - old.base] : undefined
+    if (prev && sameMessage(prev, incoming)) merged.push(prev)
+    else {
+      merged.push(incoming)
+      fresh = true
+    }
+  }
+  next.base = from
+  next.messages = !fresh && from === old.base && merged.length === old.messages.length ? old.messages : merged
+}
+
+/** Every held range came from an earlier connection: the next snapshot replaces it whatever its epoch. */
+export function invalidateRanges(snap: Snapshot | null): Snapshot | null {
+  if (!snap || !snap.sessions.some((session) => session.epoch !== 0 || session.base !== 0)) return snap
+  return {
+    ...snap,
+    sessions: snap.sessions.map((session) => session.epoch !== 0 || session.base !== 0 ? { ...session, epoch: -1 } : session),
+  }
+}
+
+/**
+ * Join one `GetHistory` page to its session's loaded range: `older` must end where the
+ * range begins, `newer` must reach past where it ends without starting after it (the part
+ * already loaded is skipped), `tail` must end at or past `total` and
+ * replaces the range. A page for another epoch, a page that does not touch the range,
+ * or an empty page returns null. Messages past the session's `total` are not stored:
+ * the deltas that announce them have not arrived yet.
+ */
+export function applyHistoryPage(snap: Snapshot | null, page: HistoryPage, kind: PageKind): Snapshot | null {
+  if (!snap || page.messages.length === 0) return null
+  const session = snap.sessions.find((row) => row.id === page.session_id)
+  if (!session || session.epoch <= 0 || page.history_epoch !== session.epoch) return null
+  const end = session.base + session.messages.length
+  let next: SessionSnap
+  if (kind === "older") {
+    if (page.from_index + page.messages.length !== session.base) return null
+    next = { ...session, base: page.from_index, messages: page.messages.concat(session.messages) }
+  } else if (kind === "newer") {
+    // A page never opens on a tool result, so it may start a little before the range ends.
+    const skip = end - page.from_index
+    if (skip < 0 || skip >= page.messages.length || end >= session.total) return null
+    const fresh = page.messages.slice(skip, skip + session.total - end)
+    next = { ...session, messages: session.messages.concat(fresh) }
+  } else {
+    const pageEnd = page.from_index + page.messages.length
+    if (pageEnd < session.total || page.from_index >= session.total) return null
+    const kept = pageEnd > session.total ? page.messages.slice(0, session.total - page.from_index) : page.messages
+    next = { ...session, base: page.from_index, messages: kept }
+  }
+  return { ...snap, sessions: snap.sessions.map((row) => row === session ? next : row) }
+}
+
+/** Read a `HistoryPage` payload; null when it is not one. */
+export function normalizePage(raw: unknown): HistoryPage | null {
+  const body = asRecord(raw)
+  if (typeof body.request_id !== "string") return null
+  return {
+    request_id: body.request_id,
+    session_id: String(body.session_id ?? ""),
+    from_index: numberOr(body.from_index, 0),
+    total: numberOr(body.total, 0),
+    history_epoch: numberOr(body.history_epoch, 0),
+    messages: Array.isArray(body.messages) ? previewTools(body.messages as ChatMessage[]) : [],
+  }
+}
+
+/**
+ * The part of a tool result the client keeps: `content` itself when it has at most
+ * `TOOL_PREVIEW_LINES` lines and `TOOL_PREVIEW_CHARS` UTF-16 units; otherwise its first
+ * `TOOL_PREVIEW_LINES` lines, cut to `TOOL_PREVIEW_CHARS` units without splitting a
+ * surrogate pair, and a last line holding a single ellipsis. A result cut by lines keeps
+ * more than 15 lines, so the card still shows its `....` marker; the first line stays
+ * whole up to the cut, so `showImagePath` still reads it.
+ *
+ * The cut is copied into a new flat string. A JavaScriptCore substring (`slice`) points
+ * into its parent and would keep the whole result (up to 200,000 characters) alive.
+ */
+export function toolPreview(content: string): string {
+  let lineEnd = content.length
+  let at = 0
+  for (let n = 0; n < TOOL_PREVIEW_LINES; n++) {
+    const next = content.indexOf("\n", at)
+    if (next < 0 || next >= TOOL_PREVIEW_CHARS) {
+      at = -1
+      break
+    }
+    at = next + 1
+  }
+  // `at` is past the TOOL_PREVIEW_LINES-th newline: another line follows it.
+  if (at > 0) lineEnd = at - 1
+  if (lineEnd === content.length && content.length <= TOOL_PREVIEW_CHARS) return content
+  let cut = Math.min(lineEnd, TOOL_PREVIEW_CHARS)
+  const unit = content.charCodeAt(cut - 1)
+  if (cut > 0 && unit >= 0xd800 && unit <= 0xdbff) cut--
+  return flatCopy(`${content.slice(0, cut)}\n\u2026`)
+}
+
+/** A copy of `text` that shares no storage with it (UTF-8 round trip). */
+function flatCopy(text: string): string {
+  return Buffer.from(text, "utf8").toString("utf8")
+}
+
+/**
+ * Replace every tool result in a freshly parsed message list with its preview, in place.
+ * Other roles and fields are untouched; returns `list`.
+ */
+export function previewTools(list: ChatMessage[]): ChatMessage[] {
+  for (let i = 0; i < list.length; i++) {
+    const message = list[i]
+    if (!message || message.role !== "tool" || typeof message.content !== "string") continue
+    const content = toolPreview(message.content)
+    if (content !== message.content) list[i] = { ...message, content }
+  }
+  return list
 }
 
 function sameMessage(a: ChatMessage, b: ChatMessage): boolean {
@@ -369,12 +598,29 @@ function applyDelta(snap: Snapshot | null, delta: unknown): Snapshot | null {
     const body = asRecord(record.SessionProgress)
     const id = String(body.session_id ?? "")
     const from = numberOr(body.from_index, -1)
-    const tail = Array.isArray(body.messages) ? (body.messages as ChatMessage[]) : []
+    const tail = Array.isArray(body.messages) ? previewTools(body.messages as ChatMessage[]) : []
     return mapSession(snap, id, (session) => {
-      if (from < 0 || from > session.messages.length) return session
+      if (from < 0 || from > session.total) return session
+      const end = session.base + session.messages.length
+      let range: Pick<SessionSnap, "base" | "messages" | "history_rev">
+      if (from >= session.base && from <= end) {
+        // At the tail, or an in-place replacement inside the loaded range: the range runs to the new end.
+        range = {
+          base: session.base,
+          messages: tail.length === 0 && from === end ? session.messages : session.messages.slice(0, from - session.base).concat(tail),
+          history_rev: session.history_rev,
+        }
+      } else if (from < session.base) {
+        // Everything loaded was replaced.
+        range = { base: from, messages: tail, history_rev: session.history_rev + 1 }
+      } else {
+        // Detached: the new messages are not loaded; only the length moves.
+        range = { base: session.base, messages: session.messages, history_rev: session.history_rev }
+      }
       return {
         ...session,
-        messages: tail.length === 0 && from === session.messages.length ? session.messages : session.messages.slice(0, from).concat(tail),
+        ...range,
+        total: from + tail.length,
         streaming: body.streaming == null ? null : String(body.streaming),
         stream_reasoning: String(body.stream_reasoning ?? ""),
         tokens_in: numberOr(body.tokens_in, session.tokens_in),
@@ -385,12 +631,152 @@ function applyDelta(snap: Snapshot | null, delta: unknown): Snapshot | null {
       }
     })
   }
+  if ("SessionPatch" in record) return applySessionPatch(snap, asRecord(record.SessionPatch))
+  if ("SubagentToken" in record) {
+    const body = asRecord(record.SubagentToken)
+    const agentId = numberOr(body.id, -1)
+    const text = String(body.text ?? "")
+    return mapSession(snap, String(body.session_id ?? ""), (session) => {
+      let changed = false
+      const rows = session.subagents.map((row) => {
+        if (numberOr(row.id, -2) !== agentId) return row
+        changed = true
+        const live = String(row.live_text ?? "") + text
+        return { ...row, live_text: live.length > SUBAGENT_LIVE_CHARS ? live.slice(live.length - SUBAGENT_LIVE_CHARS) : live }
+      })
+      return changed ? { ...session, subagents: rows } : session
+    })
+  }
+  if ("GlobalPatch" in record) {
+    const body = asRecord(record.GlobalPatch)
+    const g = snap.global
+    return {
+      ...snap,
+      global: {
+        ...g,
+        palette_sel: numberOr(body.palette_sel, 0),
+        file_palette: normalizeFilePalette(body.file_palette),
+        command_palette: keepEmpty(g.command_palette, commandRows(body.command_palette)),
+        pending_attachments: keepEmpty(g.pending_attachments, normalizeAttachments(body.pending_attachments)),
+        subagents_open: Boolean(body.subagents_open),
+        subagent_sel: numberOr(body.subagent_sel, 0),
+        agent_viewer: normalizeViewer(body.agent_viewer),
+        pending_steer_sel: numberOr(body.pending_steer_sel, 0),
+        pending_steer_focus: Boolean(body.pending_steer_focus),
+      },
+    }
+  }
   if ("SessionAdded" in record) {
     const session = normalizeSession(record.SessionAdded)
     if (snap.sessions.some((row) => row.id === session.id)) return snap
     return { ...snap, sessions: [...snap.sessions, session] }
   }
   return snap
+}
+
+/** Live text of an agent is bounded on the client the same way the daemon bounds it on the wire. */
+export const SUBAGENT_LIVE_CHARS = 64 * 1024
+
+/** Reuse the previous array when both are empty so unchanged slots keep identity. */
+function keepEmpty<T>(prev: T[], next: T[]): T[] {
+  return prev.length === 0 && next.length === 0 ? prev : next
+}
+
+function normalizeFilePalette(raw: unknown): string[] | null {
+  return Array.isArray(raw) ? raw.map((row) => String(row)) : null
+}
+
+function normalizeAttachments(raw: unknown): Attachment[] {
+  return Array.isArray(raw) ? (raw as Attachment[]) : []
+}
+
+function normalizeViewer(raw: unknown): number | null {
+  return raw == null ? null : numberOr(raw, 0)
+}
+
+function normalizeRows(raw: unknown): Record<string, unknown>[] {
+  return Array.isArray(raw) ? raw.filter((row) => row && typeof row === "object") as Record<string, unknown>[] : []
+}
+
+function normalizeToolCalls(raw: unknown): ToolCall[] {
+  return Array.isArray(raw) ? (raw as ToolCall[]) : []
+}
+
+function normalizeSteer(raw: unknown): string[] {
+  return Array.isArray(raw) ? raw.map((row) => String(row)) : []
+}
+
+function normalizeSteerAttachments(raw: unknown): Attachment[][] {
+  return Array.isArray(raw) ? raw.map((items) => Array.isArray(items) ? items as Attachment[] : []) : []
+}
+
+function normalizePlan(raw: unknown): PlanTodo[] {
+  return Array.isArray(raw) ? (raw as PlanTodo[]) : []
+}
+
+function withBody(row: Record<string, unknown>, body: Record<string, unknown>): Record<string, unknown> {
+  return {
+    ...row,
+    messages: Array.isArray(body.messages) ? body.messages : [],
+    messages_base: numberOr(body.messages_base, 0),
+    committed_reasoning: Array.isArray(body.committed_reasoning) ? body.committed_reasoning : [],
+  }
+}
+
+/**
+ * SessionPatch replaces the small per-session fields wholesale (the daemon omits empty or
+ * null ones), so an absent optional field means "cleared". Identity is kept when an empty
+ * list stays empty. `messages`, streaming, `working` and counters are never touched.
+ */
+function applySessionPatch(snap: Snapshot, body: Record<string, unknown>): Snapshot {
+  const id = String(body.session_id ?? "")
+  const foreground = snap.foreground_id === id
+  const viewer = snap.global.agent_viewer
+  return mapSession(snap, id, (s) => {
+    const next: SessionSnap = { ...s }
+    if ("name" in body) next.name = String(body.name ?? "")
+    if ("cwd" in body) next.cwd = String(body.cwd ?? "")
+    if ("waiting" in body) next.waiting = Boolean(body.waiting)
+    if ("resolved_model_id" in body) next.resolved_model_id = String(body.resolved_model_id ?? "")
+    next.awaiting_approval = Boolean(body.awaiting_approval)
+    next.approval_reason = stringOrNull(body.approval_reason)
+    next.pending_tool_calls = keepEmpty(s.pending_tool_calls, normalizeToolCalls(body.pending_tool_calls))
+    next.tool_idx = numberOr(body.tool_idx, 0)
+    next.effort = String(body.effort ?? "")
+    next.pending_steer = keepEmpty(s.pending_steer, normalizeSteer(body.pending_steer))
+    next.pending_steer_attachments = keepEmpty(s.pending_steer_attachments, normalizeSteerAttachments(body.pending_steer_attachments))
+    next.pending_subagents = keepEmpty(s.pending_subagents, normalizeRows(body.pending_subagents))
+    next.plan_todos = keepEmpty(s.plan_todos, normalizePlan(body.plan_todos))
+    next.sdlc_phase = stringOrNull(body.sdlc_phase)
+    next.sdlc_branch = stringOrNull(body.sdlc_branch)
+    const limits = normalizePlanLimits(body.plan_limits)
+    next.plan_limits = samePlanLimits(s.plan_limits ?? null, limits) ? s.plan_limits ?? null : limits
+    const bodies = new Map<number, Record<string, unknown>>()
+    for (const row of Array.isArray(body.subagent_bodies) ? body.subagent_bodies : []) {
+      const rec = asRecord(row)
+      bodies.set(numberOr(rec.id, -1), rec)
+    }
+    if (Array.isArray(body.subagents)) {
+      const old = new Map<number, Record<string, unknown>>()
+      for (const row of s.subagents) old.set(numberOr(row.id, -1), row)
+      next.subagents = normalizeRows(body.subagents).map((row, index) => {
+        const rowId = numberOr(row.id, -1)
+        const supplied = bodies.get(rowId)
+        if (supplied) return withBody(row, supplied)
+        const prev = old.get(rowId)
+        if (prev && foreground && viewer === index) {
+          return { ...row, messages: prev.messages ?? [], messages_base: prev.messages_base ?? 0, committed_reasoning: prev.committed_reasoning ?? [] }
+        }
+        return row
+      })
+    } else if (bodies.size > 0) {
+      next.subagents = s.subagents.map((row) => {
+        const supplied = bodies.get(numberOr(row.id, -1))
+        return supplied ? withBody(row, supplied) : row
+      })
+    }
+    return next
+  })
 }
 
 function mapSession(snap: Snapshot, id: string, edit: (session: SessionSnap) => SessionSnap): Snapshot {
@@ -436,13 +822,11 @@ function normalizeSnapshot(raw: unknown): Snapshot {
       mode: global.mode ?? "Chat",
       toast,
       toast_event_id: global.toast_event_id == null ? null : String(global.toast_event_id),
-      file_palette: Array.isArray(global.file_palette) ? global.file_palette.map((row) => String(row)) : null,
+      file_palette: normalizeFilePalette(global.file_palette),
       command_palette: commandRows(global.command_palette),
       palette_sel: numberOr(global.palette_sel, 0),
       agent_mode: String(global.agent_mode ?? ""),
-      pending_attachments: Array.isArray(global.pending_attachments)
-        ? (global.pending_attachments as Attachment[])
-        : [],
+      pending_attachments: normalizeAttachments(global.pending_attachments),
       work_elapsed_ms: global.work_elapsed_ms == null ? null : numberOr(global.work_elapsed_ms, 0),
       follow: global.follow !== false,
       current_version: typeof global.current_version === "string" ? global.current_version : process.env.KOMA_VERSION ?? "",
@@ -451,9 +835,21 @@ function normalizeSnapshot(raw: unknown): Snapshot {
       pending_steer_focus: Boolean(global.pending_steer_focus),
       subagents_open: Boolean(global.subagents_open),
       subagent_sel: numberOr(global.subagent_sel, 0),
-      agent_viewer: global.agent_viewer == null ? null : numberOr(global.agent_viewer, 0),
+      agent_viewer: normalizeViewer(global.agent_viewer),
+      ...(Array.isArray(global.ultra_presets) && global.ultra_presets.length ? { ultra_presets: normalizeCards(global.ultra_presets) } : {}),
     },
   }
+}
+
+function normalizeCards(rows: unknown[]): UltraCard[] {
+  return rows.map((row) => {
+    const c = asRecord(row)
+    return {
+      id: String(c.id ?? ""), display: String(c.display ?? ""), summary: String(c.summary ?? ""), lineup_short: String(c.lineup_short ?? ""),
+      user_added: numberOr(c.user_added, 0), requires_git: Boolean(c.requires_git), default: Boolean(c.default), available: c.available !== false,
+      ...(typeof c.blocked_reason === "string" ? { blocked_reason: c.blocked_reason } : {}),
+    }
+  }).filter((c) => c.id)
 }
 
 function normalizeSession(raw: unknown): SessionSnap {
@@ -462,33 +858,42 @@ function normalizeSession(raw: unknown): SessionSnap {
     id: String(body.id ?? ""),
     name: String(body.name ?? ""),
     cwd: String(body.cwd ?? ""),
-    messages: Array.isArray(body.messages) ? (body.messages as ChatMessage[]) : [],
+    messages: Array.isArray(body.messages) ? previewTools(body.messages as ChatMessage[]) : [],
     streaming: body.streaming == null ? null : String(body.streaming),
     stream_reasoning: String(body.stream_reasoning ?? ""),
     working: Boolean(body.working),
     waiting: Boolean(body.waiting),
     awaiting_approval: Boolean(body.awaiting_approval),
-    approval_reason: body.approval_reason == null ? null : String(body.approval_reason),
-    pending_tool_calls: Array.isArray(body.pending_tool_calls) ? (body.pending_tool_calls as ToolCall[]) : [],
+    approval_reason: stringOrNull(body.approval_reason),
+    pending_tool_calls: normalizeToolCalls(body.pending_tool_calls),
     tool_idx: numberOr(body.tool_idx, 0),
     resolved_model_id: String(body.resolved_model_id ?? ""),
     effort: String(body.effort ?? ""),
-    pending_steer_attachments: Array.isArray(body.pending_steer_attachments) ? body.pending_steer_attachments.map((items) => Array.isArray(items) ? items as Attachment[] : []) : [],
-    pending_steer: Array.isArray(body.pending_steer) ? body.pending_steer.map((row) => String(row)) : [],
-    subagents: Array.isArray(body.subagents) ? body.subagents.filter((row) => row && typeof row === "object") as Record<string, unknown>[] : [],
-    pending_subagents: Array.isArray(body.pending_subagents)
-      ? body.pending_subagents.filter((row) => row && typeof row === "object") as Record<string, unknown>[]
-      : [],
-    plan_todos: Array.isArray(body.plan_todos) ? (body.plan_todos as PlanTodo[]) : [],
+    pending_steer_attachments: normalizeSteerAttachments(body.pending_steer_attachments),
+    pending_steer: normalizeSteer(body.pending_steer),
+    subagents: normalizeRows(body.subagents),
+    pending_subagents: normalizeRows(body.pending_subagents),
+    plan_todos: normalizePlan(body.plan_todos),
     tokens_in: numberOr(body.tokens_in, 0),
     tokens_out: numberOr(body.tokens_out, 0),
     tokens_cached: numberOr(body.tokens_cached, 0),
     cost: numberOr(body.cost, 0),
     context_usage: normalizeUsage(body.context_usage),
-    sdlc_phase: body.sdlc_phase == null ? null : String(body.sdlc_phase),
-    sdlc_branch: body.sdlc_branch == null ? null : String(body.sdlc_branch),
+    plan_limits: normalizePlanLimits(body.plan_limits),
+    sdlc_phase: stringOrNull(body.sdlc_phase),
+    sdlc_branch: stringOrNull(body.sdlc_branch),
     history_rev: 0,
+    ...rangeOf(body),
   }
+}
+
+/** The loaded range a session carries. A daemon without windowing sends the whole history. */
+function rangeOf(body: Record<string, unknown>): Pick<SessionSnap, "base" | "total" | "epoch"> {
+  const length = Array.isArray(body.messages) ? body.messages.length : 0
+  const epoch = numberOr(body.history_epoch, 0)
+  if (epoch === 0) return { base: 0, total: length, epoch: 0 }
+  const base = Math.max(0, numberOr(body.messages_base, 0))
+  return { base, total: Math.max(base + length, numberOr(body.messages_total, 0)), epoch }
 }
 
 function normalizeUsage(raw: unknown): ContextUsage | null {
@@ -503,6 +908,45 @@ function normalizeUsage(raw: unknown): ContextUsage | null {
   }
 }
 
+function normalizePlanLimits(raw: unknown): PlanLimits | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+  const body = raw as Record<string, unknown>
+  const windows: PlanWindow[] = []
+  for (const row of Array.isArray(body.windows) ? body.windows : []) {
+    const rec = asRecord(row)
+    const kind = String(rec.kind ?? "")
+    if (!kind) continue
+    windows.push({
+      kind,
+      pct: Math.max(0, Math.min(100, Math.round(numberOr(rec.pct, 0)))),
+      resets_at: numberOr(rec.resets_at, 0),
+      status: String(rec.status ?? ""),
+    })
+  }
+  return { windows, overage: Boolean(body.overage) }
+}
+
+function samePlanLimits(a: PlanLimits | null, b: PlanLimits | null): boolean {
+  if (a === b) return true
+  if (!a || !b || a.overage !== b.overage || a.windows.length !== b.windows.length) return false
+  return a.windows.every((w, i) => {
+    const o = b.windows[i]
+    return !!o && w.kind === o.kind && w.pct === o.pct && w.resets_at === o.resets_at && w.status === o.status
+  })
+}
+
+const PLAN_ORDER: Record<string, number> = { five_hour: 0, seven_day: 1 }
+
+/** `5h 12% · week 62%`: present windows only, 5h first, expired ones (past `resets_at`) dropped. */
+export function planReadout(limits: PlanLimits | null | undefined, nowSec: number = Date.now() / 1000): string {
+  if (!limits) return ""
+  return limits.windows
+    .filter((w) => w.resets_at === 0 || w.resets_at > nowSec)
+    .sort((a, b) => (PLAN_ORDER[a.kind] ?? 2) - (PLAN_ORDER[b.kind] ?? 2))
+    .map((w) => `${w.kind === "five_hour" ? "5h" : w.kind === "seven_day" ? "week" : w.kind} ${w.pct}%`)
+    .join(" · ")
+}
+
 /** Restart when Hello names a different build. A missing Hello is not a mismatch. */
 export function needsRestart(hello: string | null, mine: string | undefined, alreadyRestarted: boolean): boolean {
   return Boolean(mine && hello && hello !== mine && !alreadyRestarted)
@@ -511,6 +955,11 @@ export function needsRestart(hello: string | null, mine: string | undefined, alr
 function asRecord(value: unknown): Record<string, unknown> {
   if (value && typeof value === "object" && !Array.isArray(value)) return value as Record<string, unknown>
   return {}
+}
+
+/** Optional text fields (`approval_reason`, `sdlc_phase`, `sdlc_branch`): absent or null is `null`. */
+function stringOrNull(value: unknown): string | null {
+  return value == null ? null : String(value)
 }
 
 function numberOr(value: unknown, fallback: number): number {

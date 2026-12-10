@@ -94,8 +94,15 @@ impl Resolved {
     /// `!r.api_key.is_empty()` gate: identical for every other wire type, it only
     /// flips koma-free from "no route" to "usable" so a keyless free-tier user
     /// reaches Chat instead of being re-onboarded.
+    ///
+    /// A [`ApiType::ClaudeSub`] ("ClaudeAI (Plan)") route is keyless too: the user's
+    /// own claude CLI owns its login, so it is usable with an empty key (on macOS and
+    /// Linux only: elsewhere a Plan conn from a synced config is never usable). Without this,
+    /// `main_fallback_reason` would silently downgrade a Plan Main to koma-free.
     pub fn is_usable(&self) -> bool {
-        !self.api_key.trim().is_empty() || matches!(self.api_type, ApiType::KomaFree)
+        !self.api_key.trim().is_empty()
+            || self.api_type == ApiType::KomaFree
+            || (self.api_type == ApiType::ClaudeSub && crate::service::claude_sub::SUPPORTED)
     }
 }
 
@@ -497,26 +504,21 @@ fn assigned_model<'a>(
 }
 
 /// A room lane that names its own provider. `provider` is a catalogue provider
-/// name or uuid. `model`, when set, selects that provider's entry by model id,
-/// display name, or uuid. The route carries that provider's endpoint and key.
-/// `None` when the name is not a configured provider, or the model is not one
-/// of its entries — the caller then keeps the session's base route.
+/// or OAuth connection, by name or uuid. `model`, when set, selects that
+/// connection's entry by model id, display name, or uuid. The route carries that
+/// connection's endpoint and key, resolved through [`from_entry`] like a chat's.
+/// `None` when the name is not a configured connection, or the model is not one
+/// of its entries; [`is_lane_connection`] tells those two apart.
 pub fn resolve_lane_route(
     config: &AppConfig,
     settings: &Settings,
     provider: &str,
     model: Option<&str>,
 ) -> Option<Resolved> {
-    let needle = provider.trim();
-    if needle.is_empty() {
-        return None;
-    }
-    let conn = config.providers.iter().find(|provider| {
-        provider.uuid == needle || provider.name.eq_ignore_ascii_case(needle)
-    })?;
+    let uuid = lane_connection_uuid(config, provider)?;
     let want = model.map(str::trim).filter(|model| !model.is_empty());
     let matches = |entry: &ModelEntry| {
-        entry.provider_uuid == conn.uuid
+        entry.provider_uuid == uuid
             && match want {
                 Some(want) => {
                     entry.model_id.eq_ignore_ascii_case(want)
@@ -533,6 +535,34 @@ pub fn resolve_lane_route(
         .or_else(|| config.models.iter().find(|entry| matches(entry)))?;
     // Awareness keeps effort empty here. The lane applies its own effort after.
     from_entry(config, settings, entry, ModelRole::Awareness)
+}
+
+/// Whether `provider` names a configured connection (a provider or an OAuth login), by name or
+/// uuid. A lane naming one must resolve to it; any other name is only a routing slug.
+pub fn is_lane_connection(config: &AppConfig, provider: &str) -> bool {
+    lane_connection_uuid(config, provider).is_some()
+}
+
+/// Whether the connection a lane names is ClaudeAI (Plan) or koma's own ClaudeAI login, neither of
+/// which an `/ultra` lane may use.
+pub fn is_lane_plan_connection(config: &AppConfig, provider: &str) -> bool {
+    let Some(uuid) = lane_connection_uuid(config, provider) else { return false };
+    config.providers.iter().any(|p| p.uuid == uuid && p.api_type == ApiType::ClaudeSub)
+        || config.oauth_conns.iter().any(|c| c.uuid == uuid && c.provider == OAuthProvider::ClaudeAI)
+}
+
+fn lane_connection_uuid(config: &AppConfig, provider: &str) -> Option<String> {
+    let needle = provider.trim();
+    if needle.is_empty() {
+        return None;
+    }
+    let named = |uuid: &str, name: &str| uuid == needle || name.eq_ignore_ascii_case(needle);
+    config
+        .providers
+        .iter()
+        .find(|p| named(&p.uuid, &p.name))
+        .map(|p| p.uuid.clone())
+        .or_else(|| config.oauth_conns.iter().find(|c| named(&c.uuid, &c.name)).map(|c| c.uuid.clone()))
 }
 
 /// Resolve configured ownership for onboarding. Broken explicit owners never inherit.
@@ -715,6 +745,21 @@ fn koma_free_dispatch_route(config: &AppConfig, settings: &Settings, role: Model
         oauth_uuid: String::new(),
         install_id,
     }
+}
+
+/// [`resolve_role_dispatch`] for a BACKGROUND role (awareness summaries, the SDLC
+/// historian, skill re-rank, prompt classifiers): routable routes only, and never
+/// "ClaudeAI (Plan)". Each background call on Plan would cold-spawn the claude CLI
+/// and spend the user's plan quota, so those roles are skipped, not re-routed
+/// (review #14). Only the Safeguard/TAC classifier may use a Plan one-shot, and it
+/// resolves its route itself (`harness.rs`). New background callers use this.
+pub fn resolve_background_role(
+    config: &AppConfig,
+    settings: &Settings,
+    role: ModelRole,
+) -> Option<Resolved> {
+    resolve_role_dispatch(config, settings, role)
+        .filter(|r| r.is_routable() && !crate::service::claude_sub::is_plan(r.api_type))
 }
 
 /// Dispatch default is Apple only for unowned roles. Explicit broken routes fail.

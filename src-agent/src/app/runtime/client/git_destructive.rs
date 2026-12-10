@@ -16,7 +16,7 @@
 //! resolve that in-progress state; `git_reset --hard`'s destructiveness is gated by a
 //! React confirm BEFORE this is ever called — the host just runs it, no double-check.
 
-use super::git::{git_cmd_env, git_failure, repo_root_for, with_git_transaction, GitOpResult};
+use super::git::{git_cmd_env, git_failure, repo_root_for, with_git_transaction_for, GitOpResult};
 use super::git_graph::valid_commit_ref;
 
 fn op_ok(op: &str) -> GitOpResult {
@@ -170,7 +170,7 @@ pub(crate) fn git_rebase(
     let Some(root) = repo_root_for(session) else {
         return op_err(OP, "not a git repository");
     };
-    with_git_transaction(|git| {
+    with_git_transaction_for(Some(&root), |git| {
         let rebase_already_active = ["rebase-merge", "rebase-apply"].iter().any(|name| {
             git(&root, &["rev-parse", "--git-path", name], None)
                 .filter(|o| o.status.success())
@@ -271,7 +271,7 @@ pub(crate) fn git_op_abort(kind: &str, session: Option<&str>) -> GitOpResult {
     let Some(root) = repo_root_for(session) else {
         return op_err(OP, "not a git repository");
     };
-    with_git_transaction(|git| match git(&root, &[kind, "--abort"], None) {
+    with_git_transaction_for(Some(&root), |git| match git(&root, &[kind, "--abort"], None) {
         Some(out) if out.status.success() => {
             if kind == "rebase" {
                 super::git_remote::clear_pending_rebase(&root);
@@ -329,7 +329,7 @@ pub(crate) fn git_op_continue(kind: &str, session: Option<&str>) -> GitOpResult 
     let Some(root) = repo_root_for(session) else {
         return op_err(OP, "not a git repository");
     };
-    with_git_transaction(|git| {
+    with_git_transaction_for(Some(&root), |git| {
         let branch_before = if kind == "rebase" {
             let orig_head = git(&root, &["rev-parse", "--verify", "ORIG_HEAD"], None)
                 .filter(|o| o.status.success())

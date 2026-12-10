@@ -203,6 +203,9 @@ pub struct AppStateRest {
     /// Set by `/security` in the daemon. The next hub tick tells the OpenTUI
     /// client to hand the session to the secure daemon. Cleared when signalled.
     pub secure_handoff_pending: bool,
+    /// Set by `/ultra` (dev gate): the next hub tick sends `EnterUltra{preset, legacy}` to the
+    /// OpenTUI client. `Some(None)` opens the picker.
+    pub ultra_handoff_pending: Option<(Option<String>, bool)>,
     /// Set by the extension grant broker's `sessions.switch` (W7) when the target session
     /// uuid is NOT a live session in THIS daemon: a transient "tell the client to attach
     /// that session's OTHER daemon" request, drained next tick by the hub into a one-shot
@@ -237,6 +240,11 @@ pub struct AppStateRest {
     /// `models_cache` + `models_cache_endpoint`). Drained in `run_loop` independently
     /// of streaming, mirroring `endpoints_rx`. `None` when nothing is in flight.
     pub warm_rx: Option<tokio::sync::mpsc::UnboundedReceiver<WarmEvent>>,
+    /// "ClaudeAI (Plan)" usage readout watch, subscribed once the Plan registry
+    /// exists. Folds limits that arrive between rounds (a `rate_limit_event`
+    /// after a tool round detached) into every Plan session's `plan_limits`.
+    pub plan_limits_rx:
+        Option<tokio::sync::watch::Receiver<Option<crate::service::claude_sub::PlanLimits>>>,
     /// Lifetime OA-detail lane: never replaced by catalogue/awareness warming.
     pub oa_detail_tx: tokio::sync::mpsc::UnboundedSender<WarmEvent>,
     pub oa_detail_rx: Option<tokio::sync::mpsc::UnboundedReceiver<WarmEvent>>,
@@ -587,11 +595,13 @@ impl AppStateRest {
             new_pending: None,
             update_pending: false,
             secure_handoff_pending: false,
+            ultra_handoff_pending: None,
             ext_switch_pending: None,
             transcript_cache: RefCell::new(TranscriptCache::default()),
             launch_dir: std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")),
             endpoints_rx: None,
             warm_rx: None,
+            plan_limits_rx: None,
             oa_detail_tx,
             oa_detail_rx: Some(oa_detail_rx),
             oa_detail_pending: Vec::new(),

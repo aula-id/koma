@@ -27,7 +27,7 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 
 const PLANTED_KEY: &str = "sk-team-planted-0123456789";
 const PARENT_ID: &str = "parent-0001";
-const BASE_RED: &str = include_str!("../../../../../src-misc/room/roles/red/role.toml");
+const BASE_RED: &str = include_str!("../../../../../src-misc/ultra/presets/security/roles/red/role.toml");
 
 fn room_id() -> String {
     crate::room::room_session_id(PARENT_ID)
@@ -381,6 +381,7 @@ fn rig() -> Rig {
         sessions: Arc::new(|| Ok(vec![row(&room_id()), row(PARENT_ID)])),
         session_dir: Arc::new(move |hash, id| Ok(root.join(hash).join(id))),
         ensure_running: Arc::new(|_, _, _, _| Ok(false)),
+        ensure_ultra: Arc::new(|_, _, _, _, _| Ok(false)),
         start_log: Arc::new(|_| anyhow::bail!("no start log")),
         stop: Arc::new(|_| true),
         template_dir: Arc::new(move || Some(template.clone())),

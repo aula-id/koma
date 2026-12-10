@@ -11,7 +11,7 @@ from ._transport import Transport
 from .errors import (DeliveryUnknown, IncompatibleAdapter, ProtocolError, RemoteError,
                      RequestTimeout, TransportError)
 from .room import (_OMIT, HostCalls, Room, _display_name, _id_param, attach_params, avatars_remove_params,
-                   avatars_upsert_params, inline_zip, models_set_params)
+                   avatars_upsert_params, inline_zip, models_set_params, preset_param)
 from .room_types import (AttachResult, AvatarRemoveResult, CloseReason, CloseResult, HistoryPage, RoomClosedEvent, RoomPage,
                          RoomSpend, RoomStatus, SendResult, SentResult, ReportPage, ShelfItem, ShelfPage, Team,
                          TeamWriteResult, Trajectory, decode_room_event)
@@ -483,12 +483,17 @@ class Client:
         return Host(self, recycle_after=recycle_after)
 
     async def room_open(self, parent_session_id: str, *, tail: int | None = None,
-                        wait_ms: int | None = None) -> Room:
+                        wait_ms: int | None = None, preset: str | None = None) -> Room:
         """Start (when needed) and attach the room of a coding session. `wait_ms` is 0 to 30000 (default 12000).
+
+        `preset` (`casual`, `ultracode` or `security`) is unreleased: an adapter without the `presets` feature
+        refuses it. Without it, the chat's remembered preset opens (`casual` for a new chat).
 
         Takes the room's live view over from any other client. The returned `Room` owns its adapter.
         """
         params = attach_params("parent_session_id", parent_session_id, tail, wait_ms, 30000)
+        if preset is not None:
+            params["preset"] = preset_param(preset)
         return await self._bind_room("room.open", params, wait_ms or 12000)
 
     async def room_attach(self, session_id: str, *, tail: int | None = None, wait_ms: int | None = None) -> Room:

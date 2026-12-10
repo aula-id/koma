@@ -654,8 +654,8 @@ fn replace(state: &mut AppState, field: &str, value: String) -> Result<()> {
             } else {
                 match field {
                     "Session name" | "name" => s.name = value,
-                    "Max turns" => s.subagent_max_turns = value,
-                    "Max out tokens" => s.max_output_tokens = value,
+                    "Max turns" => s.subagent_max_turns = digits_only(&value),
+                    "Max out tokens" => s.max_output_tokens = digits_only(&value),
                     _ => bail!("Unknown general field"),
                 }
             }
@@ -748,6 +748,11 @@ fn replace(state: &mut AppState, field: &str, value: String) -> Result<()> {
     Ok(())
 }
 
+/// Keep only ASCII digits (numeric settings fields).
+fn digits_only(value: &str) -> String {
+    value.chars().filter(|c| c.is_ascii_digit()).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -769,6 +774,11 @@ mod tests {
         state.rest.config = config;
         state.rest.fg_mut().session = Some(session);
         state
+    }
+    #[test]
+    fn digits_only_strips_non_digits() {
+        assert_eq!(digits_only("1a2 b3-"), "123");
+        assert_eq!(digits_only("abc"), "");
     }
     fn key(code: KeyCodeWire) -> MenuAction {
         MenuAction::Key(KeyWire { code, mods: 0 })

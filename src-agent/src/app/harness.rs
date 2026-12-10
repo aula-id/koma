@@ -177,8 +177,15 @@ async fn classify_bounded(
     timeout: std::time::Duration,
 ) -> Verdict {
     use crate::app::resolve::{role_resolution, same_route};
-    let primary = resolve_role_dispatch(config, settings, ModelRole::Safeguard);
+    // "ClaudeAI (Plan)" one-shots are reserved for the gating TAC classifier
+    // (`unavailable_allow == false`). The advisory prompt classifier skips a Plan
+    // route instead of cold-spawning the claude CLI every turn (review #14).
+    let plan_ok = |r: &crate::app::resolve::Resolved| {
+        !unavailable_allow || !crate::service::claude_sub::is_plan(r.api_type)
+    };
+    let primary = resolve_role_dispatch(config, settings, ModelRole::Safeguard).filter(plan_ok);
     let fallback = resolve_role_dispatch(config, settings, ModelRole::Main)
+        .filter(plan_ok)
         .filter(|main| primary.as_ref().is_none_or(|p| !same_route(p, main)));
     let deadline = tokio::time::Instant::now() + timeout;
     let mut failures = Vec::new();

@@ -123,17 +123,30 @@ impl HelpState {
     /// [`crate::app::mode::PickerState::refilter`]).
     pub fn refilter(&mut self) {
         let q = self.query.to_lowercase();
-        self.filtered_idx = self
+        // Rank: 0 = key prefix, 1 = key contains, 2 = desc contains (stable).
+        let mut ranked: Vec<(u8, usize)> = self
             .all
             .iter()
             .enumerate()
-            .filter(|(_, e)| {
-                q.is_empty()
-                    || e.key.to_lowercase().contains(&q)
-                    || e.desc.to_lowercase().contains(&q)
+            .filter_map(|(i, e)| {
+                if q.is_empty() {
+                    return Some((0, i));
+                }
+                let key = e.key.to_lowercase();
+                let bare = key.trim_start_matches('/');
+                if key.starts_with(&q) || bare.starts_with(q.trim_start_matches('/')) {
+                    Some((0, i))
+                } else if key.contains(&q) {
+                    Some((1, i))
+                } else if e.desc.to_lowercase().contains(&q) {
+                    Some((2, i))
+                } else {
+                    None
+                }
             })
-            .map(|(i, _)| i)
             .collect();
+        ranked.sort_by_key(|(r, _)| *r);
+        self.filtered_idx = ranked.into_iter().map(|(_, i)| i).collect();
 
         // Clamp `selected` so it remains valid after the list shrinks.
         if self.selected >= self.filtered_idx.len() {
@@ -165,5 +178,27 @@ impl HelpState {
 impl Default for HelpState {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_ranks_key_prefix_before_desc_matches() {
+        let mut s = HelpState::new();
+        s.query = "mod".to_string();
+        s.refilter();
+        let keys: Vec<&str> = s.filtered_idx.iter().map(|&i| s.all[i].key.as_str()).collect();
+        let m = keys.iter().position(|k| *k == "/model").unwrap();
+        let e = keys.iter().position(|k| *k == "/effort").unwrap();
+        assert!(m < e, "{keys:?}");
+        let rank = |k: &str| {
+            let k = k.to_lowercase();
+            if k.starts_with("/mod") || k.starts_with("mod") { 0 } else if k.contains("mod") { 1 } else { 2 }
+        };
+        let ranks: Vec<u8> = keys.iter().map(|k| rank(k)).collect();
+        assert!(ranks.windows(2).all(|w| w[0] <= w[1]), "{keys:?}");
     }
 }

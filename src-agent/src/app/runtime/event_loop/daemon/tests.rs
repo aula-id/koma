@@ -48,6 +48,7 @@ fn attach_then_change_emits_snapshot_then_seqd_delta() {
             req: ClientRequest::Attach {
                 foreground_id: None,
                 cwd: None,
+                sync: None,
             },
         },
         &mut state,
@@ -114,6 +115,7 @@ fn structural_change_emits_full_snapshot() {
             req: ClientRequest::Attach {
                 foreground_id: None,
                 cwd: None,
+                sync: None,
             },
         },
         &mut state,
@@ -159,6 +161,7 @@ fn attach_emits_hello_then_snapshot() {
             req: ClientRequest::Attach {
                 foreground_id: None,
                 cwd: None,
+                sync: None,
             },
         },
         &mut state,
@@ -171,7 +174,7 @@ fn attach_emits_hello_then_snapshot() {
     match f0.event {
         DaemonEvent::Hello { version, protocol, capabilities } => {
             assert_eq!(protocol, crate::ipc::proto::IPC_PROTOCOL_VERSION);
-            assert_eq!(capabilities, vec!["submit_turn", "interrupt_turn", "session_policy", "session_policy_readback", "enqueue_follow_up", "interrupt_and_submit", "turn_attachments", "session_progress"]);
+            assert_eq!(capabilities, vec!["submit_turn", "interrupt_turn", "session_policy", "session_policy_readback", "enqueue_follow_up", "interrupt_and_submit", "turn_attachments", "session_progress", "session_patch", "history_window"]);
             assert_eq!(
                 version,
                 crate::model::store::build_fingerprint(),
@@ -891,6 +894,7 @@ fn setup_menu_exit_is_correlated_and_navigation_does_not_quit() {
                 req: ClientRequest::Attach {
                     foreground_id: None,
                     cwd: None,
+                    sync: None,
                 },
             },
             &mut state,
@@ -949,6 +953,7 @@ fn setup_enter_and_nested_escape_keep_the_wizard_usable() {
             req: ClientRequest::Attach {
                 foreground_id: None,
                 cwd: None,
+                sync: None,
             },
         },
         &mut state,
@@ -1013,7 +1018,7 @@ impl TurnFixture {
             fixture.hub.handle_inbound(HubInbound::Register { client_id, frame_tx },
                 &mut fixture.state, &mut fixture.client, fixture.runtime.handle());
             fixture.replies.push(frame_rx);
-            fixture.request(client_id, ClientRequest::Attach { foreground_id: None, cwd: None });
+            fixture.request(client_id, ClientRequest::Attach { foreground_id: None, cwd: None, sync: None });
             fixture.replies[(client_id - 1) as usize].try_iter().for_each(drop);
         }
         fixture
@@ -1474,4 +1479,471 @@ fn detached_park_timeout_denies_a_sub_agent_call_and_keeps_the_agent_running() {
     assert!(!s.approval_parked());
     assert!(s.park_started_at.is_none());
     assert!(matches!(s.subagents[0].status, SubAgentStatus::Running));
+}
+
+// ─── session_patch opt-in: lean first snapshot, silent token churn ──
+
+#[test]
+fn session_patch_client_gets_lean_snapshots_and_no_frames_for_hidden_token_churn() {
+    use crate::app::subagent::{SubAgent, SubAgentStatus};
+    use crate::dto::chat::{ChatMessage, Role};
+    use crate::ipc::proto::ClientSync;
+    let mut state = AppState::new(Mode::Chat);
+    let (mut client, rt) = ctx();
+    let h = rt.handle().clone();
+    let abort = rt.spawn(std::future::pending::<()>()).abort_handle();
+    let (_events, rx) = tokio::sync::mpsc::unbounded_channel();
+    let (inject_tx, _inject_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (approval_tx, _decisions) = tokio::sync::mpsc::unbounded_channel();
+    state.rest.sessions[0].subagents.push(SubAgent {
+        id: 0,
+        agent_name: "general".into(),
+        label: "task".into(),
+        model_id: String::new(),
+        status: SubAgentStatus::Running,
+        abort,
+        rx,
+        inject_tx,
+        approval_tx,
+        pending_approval: None,
+        transcript: vec!["step one".into(), "step two".into()],
+        messages: vec![
+            ChatMessage::new(Role::User, "go"),
+            ChatMessage::new(Role::Assistant, "working"),
+        ],
+        live_text: "x".repeat(300),
+        tool_call_id: None,
+        detached: false,
+        nudged: false,
+        ext_owned: false,
+        usage_tokens_in: 0,
+        usage_tokens_out: 0,
+        usage_cost: 0.0,
+        sdlc_active_node_id: None,
+    });
+    let (mut hub, _runner_tx) = DaemonHub::new();
+    let (lean_tx, lean_rx) = std::sync::mpsc::channel::<DaemonFrame>();
+    let (plain_tx, plain_rx) = std::sync::mpsc::channel::<DaemonFrame>();
+    for (client_id, frame_tx, sync) in [
+        (1, lean_tx, Some(ClientSync { session_patch: true, progress_deltas: true, history_window: None })),
+        (2, plain_tx, None),
+    ] {
+        hub.handle_inbound(HubInbound::Register { client_id, frame_tx }, &mut state, &mut client, &h);
+        hub.handle_inbound(
+            HubInbound::Request {
+                client_id,
+                req: ClientRequest::Attach { foreground_id: None, cwd: None, sync },
+            },
+            &mut state,
+            &mut client,
+            &h,
+        );
+    }
+    let first_snapshot = |rx: &std::sync::mpsc::Receiver<DaemonFrame>| {
+        match rx.try_recv().expect("hello").event {
+            DaemonEvent::Hello { capabilities, .. } => {
+                assert!(capabilities.iter().any(|c| c == "session_patch"));
+            }
+            other => panic!("expected Hello, got {other:?}"),
+        }
+        match rx.try_recv().expect("snapshot").event {
+            DaemonEvent::Snapshot(snap) => snap,
+            other => panic!("expected Snapshot, got {other:?}"),
+        }
+    };
+    let lean = first_snapshot(&lean_rx);
+    let agent = &lean.sessions[0].subagents[0];
+    assert!(agent.messages.is_empty() && agent.transcript.is_empty());
+    assert!(agent.live_text.chars().count() <= 256);
+    assert_eq!(agent.steps, 0, "hidden agent steps are zeroed while the panel is closed");
+    let plain = first_snapshot(&plain_rx);
+    let agent = &plain.sessions[0].subagents[0];
+    assert_eq!(agent.messages.len(), 2);
+    assert_eq!(agent.transcript.len(), 2);
+    assert_eq!(agent.live_text.len(), 300);
+
+    for _ in 0..3 {
+        state.rest.sessions[0].subagents[0].live_text.push_str(&"y".repeat(100));
+        hub.stream_deltas(&mut state);
+        assert!(lean_rx.try_recv().is_err(), "past the head the patch client hears nothing");
+        assert!(
+            matches!(plain_rx.try_recv().map(|f| f.event), Ok(DaemonEvent::Snapshot(_))),
+            "a plain client still resyncs on every token"
+        );
+    }
+
+    // A tool step on the main session: a small patch, not a snapshot.
+    state.rest.sessions[0].tool_idx += 1;
+    hub.stream_deltas(&mut state);
+    assert!(matches!(
+        lean_rx.try_recv().map(|f| f.event),
+        Ok(DaemonEvent::Delta(StateDelta::SessionPatch(p))) if p.tool_idx == 1
+    ));
+    assert!(matches!(plain_rx.try_recv().map(|f| f.event), Ok(DaemonEvent::Snapshot(_))));
+}
+
+// ─── history_window opt-in: windowed snapshots, absolute progress, epochs, paging ──
+
+#[test]
+fn history_window_client_gets_tail_window_epochs_and_history_pages() {
+    use crate::dto::chat::{ChatMessage, Role};
+    use crate::ipc::proto::{ClientSync, HistoryWindow, StateSnapshot};
+    use std::sync::mpsc::Receiver;
+
+    // 500 messages: system, then user / assistant / tool / assistant repeating.
+    let history: Vec<ChatMessage> = (0..500)
+        .map(|i| {
+            let role = match i % 4 {
+                _ if i == 0 => Role::System,
+                1 => Role::User,
+                3 => Role::Tool,
+                _ => Role::Assistant,
+            };
+            ChatMessage::new(role, format!("message {i} {}", "x".repeat(100)))
+        })
+        .collect();
+    let path = std::env::temp_dir().join(format!("koma-ipc-window-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&path).unwrap();
+    let session = crate::model::session::Session::new(
+        uuid::Uuid::new_v4().to_string(),
+        path.clone(),
+        "window-test".into(),
+        crate::model::settings::Settings::default(),
+        crate::model::conversation::Conversation::from_messages(history.clone()),
+    );
+    let mut state = AppState::new(Mode::Chat);
+    state.rest.fg_mut().session = Some(session);
+    let session_id = state.rest.fg().id.clone();
+    let (mut client, rt) = ctx();
+    let h = rt.handle().clone();
+    let (mut hub, _runner_tx) = DaemonHub::new();
+
+    // 101 messages walk back to index 399, a tool result, so the window opens at 400.
+    let windowed = || {
+        Some(ClientSync {
+            progress_deltas: true,
+            session_patch: true,
+            history_window: Some(HistoryWindow { tail_messages: 101, tail_bytes: 1 << 20 }),
+        })
+    };
+    let connect = |hub: &mut DaemonHub,
+                   state: &mut AppState,
+                   client: &mut Option<Arc<OpenRouterClient>>,
+                   client_id: u64,
+                   sync: Option<ClientSync>| {
+        let (frame_tx, frame_rx) = std::sync::mpsc::channel::<DaemonFrame>();
+        hub.handle_inbound(HubInbound::Register { client_id, frame_tx }, state, client, &h);
+        hub.handle_inbound(
+            HubInbound::Request {
+                client_id,
+                req: ClientRequest::Attach { foreground_id: None, cwd: None, sync },
+            },
+            state,
+            client,
+            &h,
+        );
+        match frame_rx.try_recv().expect("hello").event {
+            DaemonEvent::Hello { capabilities, .. } => {
+                assert!(capabilities.iter().any(|c| c == "history_window"));
+            }
+            other => panic!("expected Hello, got {other:?}"),
+        }
+        frame_rx
+    };
+    let snapshot = |rx: &Receiver<DaemonFrame>| -> Box<StateSnapshot> {
+        match rx.try_recv().map(|f| f.event) {
+            Ok(DaemonEvent::Snapshot(snap)) => snap,
+            other => panic!("expected Snapshot, got {other:?}"),
+        }
+    };
+
+    let win_rx = connect(&mut hub, &mut state, &mut client, 1, windowed());
+    let plain_rx = connect(&mut hub, &mut state, &mut client, 2, None);
+
+    // Windowed first snapshot.
+    let snap = snapshot(&win_rx);
+    let s = &snap.sessions[0];
+    assert_eq!(s.id, session_id);
+    assert_eq!(s.messages_base, 400);
+    assert!(s.messages_base > 0);
+    assert_eq!(s.messages_base + s.messages.len(), s.messages_total);
+    assert_eq!(s.messages_total, 500);
+    assert_ne!(s.messages[0].role, Role::Tool, "no orphaned tool result first");
+    assert_eq!(s.messages[..], history[400..]);
+    let epoch0 = s.history_epoch;
+    assert_ne!(epoch0, 0);
+
+    // The plain client sees every message and none of the new fields.
+    let plain = snapshot(&plain_rx);
+    assert_eq!(plain.sessions[0].messages.len(), 500);
+    let json = serde_json::to_value(&plain.sessions[0]).unwrap();
+    for key in ["messages_base", "messages_total", "history_epoch"] {
+        assert!(json.get(key).is_none(), "plain client wire carries no {key}");
+    }
+
+    // An append: absolute SessionProgress for the windowed client.
+    fn conv(state: &mut AppState) -> &mut crate::model::conversation::Conversation {
+        &mut state.rest.fg_mut().session.as_mut().unwrap().conversation
+    }
+    conv(&mut state).push_user("next");
+    hub.stream_deltas(&mut state);
+    match win_rx.try_recv().map(|f| f.event) {
+        Ok(DaemonEvent::Delta(StateDelta::SessionProgress { from_index, messages, .. })) => {
+            assert_eq!(from_index, 500);
+            assert_eq!(messages.len(), 1);
+        }
+        other => panic!("expected SessionProgress, got {other:?}"),
+    }
+    assert!(win_rx.try_recv().is_err());
+    plain_rx.try_iter().for_each(drop);
+
+    // A non-history full snapshot (theme change): windowed, epoch kept.
+    state.rest.config.theme = crate::model::app_config::ThemeMode::Light;
+    hub.stream_deltas(&mut state);
+    let snap = snapshot(&win_rx);
+    let s = &snap.sessions[0];
+    assert_eq!((s.messages_base, s.messages_total), (400, 501));
+    assert_eq!(s.messages_base + s.messages.len(), 501);
+    assert_eq!(s.history_epoch, epoch0, "a non-rewrite full snapshot keeps the epoch");
+    assert_eq!(plain_rx.try_iter().count(), 1);
+
+    // A plain client's SetStreamView forces a resync for everyone; the windowed
+    // client's history was not rewritten, so its epoch must hold.
+    hub.handle_inbound(
+        HubInbound::Request {
+            client_id: 2,
+            req: ClientRequest::SetStreamView { subagent: Some(0), bash: None, session: None },
+        },
+        &mut state,
+        &mut client,
+        &h,
+    );
+    hub.stream_deltas(&mut state);
+    let snap = snapshot(&win_rx);
+    assert_eq!(snap.sessions[0].history_epoch, epoch0, "a forced resync is not a rewrite");
+    plain_rx.try_iter().for_each(drop);
+
+    // GetHistory before the window: the adjacent older page, and nothing else.
+    hub.handle_inbound(
+        HubInbound::Request {
+            client_id: 1,
+            req: ClientRequest::GetHistory {
+                request_id: "older".into(),
+                session_id: session_id.clone(),
+                before: Some(400),
+                after: None,
+                max_messages: 50,
+                max_bytes: 1 << 20,
+            },
+        },
+        &mut state,
+        &mut client,
+        &h,
+    );
+    match win_rx.try_recv().map(|f| f.event) {
+        Ok(DaemonEvent::HistoryPage { request_id, session_id: sid, from_index, total, history_epoch, messages }) => {
+            assert_eq!(request_id, "older");
+            assert_eq!(sid, session_id);
+            assert_eq!(from_index, 350);
+            assert_eq!(from_index + messages.len(), 400);
+            assert_eq!(messages[..], history[350..400]);
+            assert_eq!(total, 501);
+            assert_eq!(history_epoch, epoch0);
+        }
+        other => panic!("expected HistoryPage, got {other:?}"),
+    }
+    assert!(win_rx.try_recv().is_err());
+    assert!(plain_rx.try_recv().is_err(), "the page goes to the requester only");
+    // GetHistory leaves the stream untouched: nothing changed, nothing sent.
+    hub.stream_deltas(&mut state);
+    assert!(win_rx.try_recv().is_err());
+    // An unknown session answers with an empty page.
+    hub.handle_inbound(
+        HubInbound::Request {
+            client_id: 1,
+            req: ClientRequest::GetHistory {
+                request_id: "nope".into(),
+                session_id: "missing".into(),
+                before: None,
+                after: Some(0),
+                max_messages: 50,
+                max_bytes: 1 << 20,
+            },
+        },
+        &mut state,
+        &mut client,
+        &h,
+    );
+    assert!(matches!(
+        win_rx.try_recv().map(|f| f.event),
+        Ok(DaemonEvent::HistoryPage { total: 0, ref messages, .. }) if messages.is_empty()
+    ));
+
+    // GetHistory serves the client's baseline, not live state that has moved on.
+    conv(&mut state).push_user("live only");
+    hub.handle_inbound(
+        HubInbound::Request {
+            client_id: 1,
+            req: ClientRequest::GetHistory {
+                request_id: "baseline".into(),
+                session_id: session_id.clone(),
+                before: Some(400),
+                after: None,
+                max_messages: 50,
+                max_bytes: 1 << 20,
+            },
+        },
+        &mut state,
+        &mut client,
+        &h,
+    );
+    match win_rx.try_recv().map(|f| f.event) {
+        Ok(DaemonEvent::HistoryPage { total, .. }) => assert_eq!(total, 501),
+        other => panic!("expected HistoryPage, got {other:?}"),
+    }
+    hub.stream_deltas(&mut state);
+    win_rx.try_iter().for_each(drop);
+    plain_rx.try_iter().for_each(drop);
+    conv(&mut state).truncate_to_before_index(501);
+    hub.stream_deltas(&mut state);
+    let snap = snapshot(&win_rx);
+    assert_eq!(snap.sessions[0].messages_total, 501);
+    assert_eq!(snap.sessions[0].history_epoch, epoch0 + 1);
+    plain_rx.try_iter().for_each(drop);
+    let epoch0 = epoch0 + 1;
+
+    // A rewind bumps the epoch.
+    conv(&mut state).truncate_to_before_index(450);
+    hub.stream_deltas(&mut state);
+    let snap = snapshot(&win_rx);
+    let s = &snap.sessions[0];
+    assert_eq!(s.messages_total, 450);
+    assert_eq!(s.messages_base + s.messages.len(), 450);
+    assert_eq!(s.history_epoch, epoch0 + 1);
+    plain_rx.try_iter().for_each(drop);
+
+    // ListSessions replaces the baseline like Resync, so it bumps too.
+    hub.handle_inbound(HubInbound::Request { client_id: 1, req: ClientRequest::ListSessions }, &mut state, &mut client, &h);
+    let snap = snapshot(&win_rx);
+    assert_eq!(snap.sessions[0].history_epoch, epoch0 + 2);
+    win_rx.try_iter().for_each(drop);
+
+    // Resync bumps it again.
+    hub.handle_inbound(HubInbound::Request { client_id: 1, req: ClientRequest::Resync }, &mut state, &mut client, &h);
+    let snap = snapshot(&win_rx);
+    assert_eq!(snap.sessions[0].history_epoch, epoch0 + 3);
+    assert_eq!(snap.sessions[0].messages_total, 450);
+
+    // A second windowed connection gets its own epoch.
+    let other_rx = connect(&mut hub, &mut state, &mut client, 3, windowed());
+    let other = snapshot(&other_rx);
+    let other_epoch = other.sessions[0].history_epoch;
+    assert_ne!(other_epoch, 0);
+    for seen in [epoch0, epoch0 + 1, epoch0 + 2, epoch0 + 3] {
+        assert_ne!(other_epoch, seen);
+    }
+    // The plain client still gets the whole history.
+    hub.handle_inbound(HubInbound::Request { client_id: 2, req: ClientRequest::Resync }, &mut state, &mut client, &h);
+    let plain = snapshot(&plain_rx);
+    assert_eq!(plain.sessions[0].messages.len(), 450);
+    assert_eq!(
+        (plain.sessions[0].messages_base, plain.sessions[0].messages_total, plain.sessions[0].history_epoch),
+        (0, 0, 0)
+    );
+    let _ = std::fs::remove_dir_all(&path);
+}
+
+/// A cursor-only `ReplaceInput` (the client moving the caret inside a recalled
+/// prompt) keeps history recall, so the next Up reaches the older entry. A real
+/// text change still leaves recall.
+#[test]
+fn cursor_only_replace_input_keeps_history_recall() {
+    use crate::app::state::HistoryRecallEntry;
+    let mut state = AppState::new(Mode::Chat);
+    let (mut client, rt) = ctx();
+    let h = rt.handle().clone();
+    let (mut hub, _runner_tx) = DaemonHub::new();
+    let (tx, _rx) = std::sync::mpsc::channel::<DaemonFrame>();
+    hub.handle_inbound(
+        HubInbound::Register {
+            client_id: 1,
+            frame_tx: tx,
+        },
+        &mut state,
+        &mut client,
+        &h,
+    );
+    let users: Vec<HistoryRecallEntry> = ["older", "newest\nsecond line"]
+        .iter()
+        .map(|text| HistoryRecallEntry {
+            content: (*text).to_string(),
+            attachments: Vec::new(),
+        })
+        .collect();
+    state.rest.fg_mut().history_prev(&users);
+    assert_eq!(state.rest.fg().input, "newest\nsecond line");
+    let replace = |hub: &mut DaemonHub, state: &mut AppState, client: &mut _, text: &str, cursor| {
+        hub.handle_inbound(
+            HubInbound::Request {
+                client_id: 1,
+                req: ClientRequest::ReplaceInput {
+                    text: text.to_string(),
+                    cursor,
+                },
+            },
+            state,
+            client,
+            &h,
+        );
+    };
+    replace(&mut hub, &mut state, &mut client, "newest\nsecond line", 2);
+    assert_eq!(state.rest.fg().hist_idx, Some(1), "cursor-only flush keeps recall");
+    assert_eq!(state.rest.fg().cursor, 2);
+    state.rest.fg_mut().history_prev(&users);
+    assert_eq!(state.rest.fg().input, "older", "the next Up reaches the older entry");
+    replace(&mut hub, &mut state, &mut client, "older!", 6);
+    assert_eq!(state.rest.fg().hist_idx, None, "a text change leaves recall");
+}
+
+/// A cursor-only `ReplaceInput` disarms a pending double-Esc, as any non-Esc key
+/// does. Esc, Left, Esc must not clear the draft: the client flushes the caret
+/// move before the second Esc and counts that Esc as a first press.
+#[test]
+fn cursor_only_replace_input_disarms_double_esc() {
+    let mut state = AppState::new(Mode::Chat);
+    let (mut client, rt) = ctx();
+    let h = rt.handle().clone();
+    let (mut hub, _runner_tx) = DaemonHub::new();
+    let (tx, _rx) = std::sync::mpsc::channel::<DaemonFrame>();
+    hub.handle_inbound(
+        HubInbound::Register {
+            client_id: 1,
+            frame_tx: tx,
+        },
+        &mut state,
+        &mut client,
+        &h,
+    );
+    let replace = |hub: &mut DaemonHub, state: &mut AppState, client: &mut _, text: &str, cursor| {
+        hub.handle_inbound(
+            HubInbound::Request {
+                client_id: 1,
+                req: ClientRequest::ReplaceInput {
+                    text: text.to_string(),
+                    cursor,
+                },
+            },
+            state,
+            client,
+            &h,
+        );
+    };
+    replace(&mut hub, &mut state, &mut client, "abc", 3);
+    state.rest.last_esc = Some(std::time::Instant::now());
+    replace(&mut hub, &mut state, &mut client, "abc", 3);
+    assert!(state.rest.last_esc.is_some(), "an unchanged flush keeps the Esc armed");
+    replace(&mut hub, &mut state, &mut client, "abc", 2);
+    assert!(state.rest.last_esc.is_none(), "a caret move disarms the double Esc");
+    assert_eq!(state.rest.fg().input, "abc");
+    assert_eq!(state.rest.fg().cursor, 2);
 }

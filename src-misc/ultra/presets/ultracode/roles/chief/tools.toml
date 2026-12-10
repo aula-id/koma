@@ -1,0 +1,292 @@
+[[tool]]
+name = "group_delegate"
+handler = "group_delegate"
+description = "Send coders on read-only scouting by avatar id: look around, map, explain, scan, scout before planning. It needs no goal, so use it any time you want to explore. One assignment per coder per batch; reuse goal_key for later rounds. Code changes for the team are not delegated here: write them into the plan with put_plan once a goal is confirmed. With no goal, make small changes yourself."
+[tool.schema]
+type = "object"
+required = ["goal_key", "goal", "dispatch_key", "assignments"]
+additionalProperties = false
+[tool.schema.properties]
+goal_key = { type = "string", minLength = 1, maxLength = 128 }
+goal = { type = "string", minLength = 1, maxLength = 20000 }
+dispatch_key = { type = "string", minLength = 1, maxLength = 128 }
+assignments = { type = "array", minItems = 1, maxItems = 32, items = { type = "object", required = ["avatar", "kind", "prompt"], properties = { avatar = { type = "string" }, kind = { type = "string", enum = ["investigation"] }, prompt = { type = "string", minLength = 1, maxLength = 20000 }, retry_of = { type = "string" } } } }
+
+[[tool]]
+name = "group_status"
+handler = "group_status"
+description = "Current work and the state of every task: its phase (queued, coding, review, rework, review_passed, testing, merge_ready, merging, conflict, blocked, integrated, dropped), review round, test failures, owner, why it is stuck (the block reason or the last test failure, shortened), what it depends on and what waits on it. Assignments show their first line only. Read the task phases first: a blocked task needs you. Pass task=<id> for one task's whole history (reviews, test runs with their failing output, conflicts, retries)."
+[tool.schema]
+type = "object"
+additionalProperties = false
+[tool.schema.properties]
+task = { type = "string", description = "A task id: return that task's full history instead of the overview" }
+
+[[tool]]
+name = "task_retry"
+handler = "task_retry"
+description = "Send a blocked task on again. mode=retest keeps the task's branch and sends it back to the test gate: use it when the cause was the test setup (a broken test command, a missing tool), after you have fixed that. mode=redo throws the branch away and queues the task again as new, on another coder if there is one: use it when the work itself was wrong, and say what to do differently in note. At most 2 retries per task; after that tell the user with message_user. A task the user holds is not touched."
+[tool.schema]
+type = "object"
+required = ["id", "mode"]
+additionalProperties = false
+[tool.schema.properties]
+id = { type = "string", minLength = 1, description = "The task id from group_status" }
+mode = { type = "string", enum = ["retest", "redo"] }
+note = { type = "string", maxLength = 2000, description = "For redo: what the coder should do differently" }
+
+[[tool]]
+name = "group_nudge"
+handler = "group_nudge"
+description = "Send a steering note to a running specialist, for example to make it publish unpublished findings."
+[tool.schema]
+type = "object"
+required = ["avatar"]
+additionalProperties = false
+[tool.schema.properties]
+avatar = { type = "string" }
+note = { type = "string", maxLength = 2000 }
+
+[[tool]]
+name = "group_finish"
+handler = "group_finish"
+description = "Close the goal with the final report. Refused until every task is integrated or dropped with a reason. If the clerk has open flags, read them and pass ack_clerk_flags=true to acknowledge them."
+[tool.schema]
+type = "object"
+required = ["report"]
+additionalProperties = false
+[tool.schema.properties]
+report = { type = "string", minLength = 1, maxLength = 20000 }
+ack_clerk_flags = { type = "boolean" }
+
+[[tool]]
+name = "room_stop"
+handler = "room_stop"
+description = "Stop a specialist now. Its chat and work lanes are cut off at once, and its assignment is left unproven. Use it when the user asks to stop someone, or when a lane is off track and a nudge will not fix it. Not for ending a goal that is going well."
+[tool.schema]
+type = "object"
+required = ["avatar"]
+additionalProperties = false
+[tool.schema.properties]
+avatar = { type = "string", description = "The coder to stop, such as coder" }
+
+[[tool]]
+name = "propose_goal"
+handler = "propose_goal"
+description = "Propose a goal from what the user told you: which repos and ONE branch name used in every repo (an existing branch, or a new one from each repo's current branch). It writes nothing: the user sees the goal on screen and answers y or n, and you see their answer as your next input. If an older goal exists, their y also cleans it up (worktrees, ultra branches, tasks, shelf). Until they say yes, put_plan is not available and the coders cannot change code. Never propose a goal just to explore: scouting needs no goal."
+[tool.schema]
+type = "object"
+required = ["repos", "branch", "reason"]
+additionalProperties = false
+[tool.schema.properties]
+repos = { type = "array", minItems = 1, items = { type = "string" }, description = "Repo names from the list in your prompt, or \"*\" for all of them" }
+branch = { type = "string", minLength = 1, maxLength = 200, description = "The one branch name for every repo, such as feat/login" }
+reason = { type = "string", minLength = 1, maxLength = 500 }
+
+[[tool]]
+name = "clear_goal"
+handler = "clear_goal"
+description = "Empty the goal. Allowed any time no work is in flight (refused while coders have started). Nothing is cleaned up: the old goal's worktrees and tasks stay until a new goal is confirmed."
+[tool.schema]
+type = "object"
+required = ["reason"]
+additionalProperties = false
+[tool.schema.properties]
+reason = { type = "string", minLength = 1, maxLength = 500 }
+
+[[tool]]
+name = "propose_land"
+handler = "propose_land"
+description = "Offer the user to land the finished goal. Works only when every task is integrated or dropped (at least one integrated) and nothing is in flight; otherwise it says what is still open. It lands nothing: the user sees the per-repo check and your summary, the answer starts as No, and only their yes lands. If they say no you get a short note; do not offer again unless they ask or the work changed."
+[tool.schema]
+type = "object"
+additionalProperties = false
+[tool.schema.properties]
+summary = { type = "string", maxLength = 400, description = "What the goal delivered, a few words to two lines" }
+
+[[tool]]
+name = "propose_git_init"
+handler = "propose_git_init"
+description = "Suggest running git init in a folder that is not a repository yet. It writes nothing and runs nothing: the user sees it on screen, and only their yes runs it. A new repo has no commits, so make a first commit before it can be in a goal."
+[tool.schema]
+type = "object"
+required = ["dir", "reason"]
+additionalProperties = false
+[tool.schema.properties]
+dir = { type = "string", minLength = 1, description = "The folder, relative to the workspace folder. \".\" is the workspace folder itself" }
+reason = { type = "string", minLength = 1, maxLength = 500 }
+
+[[tool]]
+name = "message_user"
+handler = "message_user"
+description = "Send the user a short message now, without ending the turn."
+[tool.schema]
+type = "object"
+required = ["text"]
+additionalProperties = false
+[tool.schema.properties]
+text = { type = "string", minLength = 1, maxLength = 4000 }
+
+# With no goal the Chief is a normal coding agent in the folder: it reads, edits, runs commands and
+# (while no goal is in flight) uses git, like in a coding chat. With a goal it coordinates the coders and
+# leaves code changes to them. Schemas advertised to the model come from the compiled tools.
+[[tool]]
+name = "read"
+handler = "read"
+description = "Read a file on this host."
+[tool.schema]
+type = "object"
+
+[[tool]]
+name = "dir_list"
+handler = "dir_list"
+description = "List a directory on this host."
+[tool.schema]
+type = "object"
+
+[[tool]]
+name = "grep"
+handler = "grep"
+description = "Search file contents on this host."
+[tool.schema]
+type = "object"
+
+[[tool]]
+name = "glob"
+handler = "glob"
+description = "Find files by name on this host."
+[tool.schema]
+type = "object"
+
+[[tool]]
+name = "remember"
+handler = "remember"
+description = "Save a memory."
+[tool.schema]
+type = "object"
+
+[[tool]]
+name = "recall"
+handler = "recall"
+description = "Read a saved memory."
+[tool.schema]
+type = "object"
+
+[[tool]]
+name = "forget"
+handler = "forget"
+description = "Delete a saved memory."
+[tool.schema]
+type = "object"
+
+[[tool]]
+name = "message_find"
+handler = "message_find"
+description = "Search this lane's own earlier messages, or read one by reference."
+[tool.schema]
+type = "object"
+
+[[tool]]
+name = "message_load"
+handler = "message_load"
+description = "Read an exact earlier message from this lane's history."
+[tool.schema]
+type = "object"
+
+[[tool]]
+name = "skill_find"
+handler = "skill_find"
+description = "Find a skill by what you need it for."
+[tool.schema]
+type = "object"
+
+[[tool]]
+name = "skill_load"
+handler = "skill_load"
+description = "Load a skill by name."
+[tool.schema]
+type = "object"
+
+[[tool]]
+name = "skill_unload"
+handler = "skill_unload"
+description = "Unload a skill that is done."
+[tool.schema]
+type = "object"
+
+[[tool]]
+name = "web_search"
+handler = "web_search"
+description = "Search the web."
+[tool.schema]
+type = "object"
+
+[[tool]]
+name = "web_fetch"
+handler = "web_fetch"
+description = "Fetch one URL."
+[tool.schema]
+type = "object"
+
+[[tool]]
+name = "checklist"
+handler = "checklist"
+description = "Keep a task checklist for this lane."
+[tool.schema]
+type = "object"
+
+[[tool]]
+name = "load_image"
+handler = "load_image"
+description = "Look at an image file."
+[tool.schema]
+type = "object"
+
+[[tool]]
+name = "write"
+handler = "write"
+description = "Create or overwrite a file on this host."
+[tool.schema]
+type = "object"
+
+[[tool]]
+name = "edit"
+handler = "edit"
+description = "Edit a file on this host."
+[tool.schema]
+type = "object"
+
+[[tool]]
+name = "delete"
+handler = "delete"
+description = "Delete a file on this host."
+[tool.schema]
+type = "object"
+
+[[tool]]
+name = "bash"
+handler = "bash"
+description = "Run a foreground shell command on this host."
+[tool.schema]
+type = "object"
+
+[[tool]]
+name = "bash_output"
+handler = "bash_output"
+description = "Poll a background bash job."
+[tool.schema]
+type = "object"
+
+[[tool]]
+name = "bash_kill"
+handler = "bash_kill"
+description = "Stop a background bash job."
+[tool.schema]
+type = "object"
+
+[[tool]]
+name = "cd"
+handler = "cd"
+description = "Change this lane's working directory."
+[tool.schema]
+type = "object"

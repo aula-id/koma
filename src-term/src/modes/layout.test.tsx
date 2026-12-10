@@ -62,6 +62,7 @@ const fullScreens: [string, Record<string, unknown>][] = [
   ["Onboard", { cursor: 1 }],
   ["OnboardProvider", { step: "login", oauth_flow: { kind: "pick", cursor: 7, options: OAUTH_OPTIONS } }],
   ["OnboardProvider", { step: "model_select", provider: "codex", results: ["model-1", "model-2"], result_sel: 1 }],
+  ["OnboardProvider", { step: "model_select", provider: "claudesub", results: ["sonnet", "opus"], result_sel: 0 }],
   ["KeyInput", { step: 0, field: 1, endpoint: "https://example.test/v1", api_key: "sample" }],
   ["KeyInput", { step: 1, results: ["model-1"], query: "model", result_sel: 0 }],
   ["SessionPicker", { all: [{ name: "Test session", id: "test" }], selected: 0 }],
@@ -89,17 +90,19 @@ for (const [width, height] of [[50, 24], [80, 18], [100, 40]]) {
         if (body.editing) {
           expect(frame).toContain("Max turns")
           expect(frame).toContain("321")
-          expect(frame).toContain("done (enter)")
-          expect(frame).toContain("cancel (esc)")
+          expect(frame).toContain("Done (enter)")
+          expect(frame).toContain("Cancel (esc)")
         }
         if (body.quick_focus === "appearance") expect(frame).toContain("github dark")
         if (body.search_editor) {
           expect(frame).toContain("Tavily API key")
-          expect(frame).toContain("Save search provider")
+          expect(frame).toContain("Choose provider (enter)")
           expect(frame).not.toContain("type the key")
         }
         if (body.picker) expect(frame).toContain("Item 30")
         if (name === "OnboardProvider" && body.step === "login") expect(frame).toContain("Command Code (paste key)")
+        if (name === "OnboardProvider" && body.provider === "claudesub" && width >= 80) expect(frame).toContain("runs your own claude CLI")
+        if (name === "OnboardProvider" && body.provider === "codex") expect(frame).not.toContain("runs your own claude CLI")
         if (name === "Usage") expect(frame).toContain("42 tokens")
         if (name === "SessionHub") {
           expect(frame).toContain(body.focus_cooking ? "Test session" : "Saved session")
@@ -121,10 +124,10 @@ test("active API-key input accepts paste and visible save submits", async () => 
     await act(async () => { await view.mockInput.pasteBracketedText("pasted-test-key") })
     expect(requests).toContainEqual({ MenuReplace: { field: "search_key", value: "pasted-test-key" } })
     const lines = view.captureCharFrame().split("\n")
-    const y = lines.findIndex((line) => line.includes("Save search provider"))
-    const x = lines[y]!.indexOf("Save search provider") + 3
+    const y = lines.findIndex((line) => line.includes("Save (enter)"))
+    const x = lines[y]!.indexOf("Save (enter)") + 3
     await act(async () => { await view.mockMouse.click(x, y) })
-    expect(requests).toContainEqual({ MenuAction: "Save" })
+    expect(requests).toContainEqual({ SendKey: { code: "Enter", mods: 0 } })
   } finally { await act(async () => { await view.dispose() }) }
 })
 
@@ -169,8 +172,9 @@ test("chat keeps its composer, command palette and compact model overlay", async
       expect(frame).toContain(overlay ? "Second model" : "Manage settings")
       const lines = frame.split("\n")
       const top = lines.findIndex((line) => line.includes(overlay ? "choose" : "commands"))
-      expect(lines[top + 9]).toContain("╰")
-      if (overlay) expect(frame).toContain("● Second model")
+      // The overlay keeps its fixed budget; the slash popup is sized to its one match.
+      expect(lines[top + (overlay ? 9 : 2)]).toContain("╰")
+      if (overlay) expect(frame).toContain("› Second model")
     } finally { await act(async () => { await view.dispose() }) }
   }
 })
@@ -207,9 +211,11 @@ test("slash suggestions hide /select while clicks, arrows and direct execution s
         expect(requests).toEqual(Array.from({ length: 2 }, () => ({ SendKey: { code: "Down", mods: 0 } })))
         requests.length = 0
         const lines = view.captureCharFrame().split("\n")
-        const y = lines.findIndex((line) => line.includes("Run /help"))
-        await act(async () => { await view.mockMouse.click(lines[y]!.indexOf("/help") + 2, y) })
-        expect(requests).toEqual(Array.from({ length: 2 }, () => ({ SendKey: { code: "Down", mods: 0 } })))
+        // Steps count from the selection the daemon will have after the Downs already
+        // sent (/help), so a click on /settings goes back two rows over the hidden /select.
+        const y = lines.findIndex((line) => line.includes("Run /settings"))
+        await act(async () => { await view.mockMouse.click(lines[y]!.indexOf("/settings") + 2, y) })
+        expect(requests).toEqual(Array.from({ length: 2 }, () => ({ SendKey: { code: "Up", mods: 0 } })))
       }
     } finally { await act(async () => { await view.dispose() }) }
   }

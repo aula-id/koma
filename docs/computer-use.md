@@ -330,19 +330,15 @@ does not capture screenshots or traverse each application's Accessibility tree.
 After an update, fully quit and relaunch the rebuilt GUI executable; the picker
 and native adapter run in the GUI process. Open the picker again to refresh sources.
 
-Darwin builds support `aarch64-apple-darwin` (Apple Silicon, primary) and
-`x86_64-apple-darwin` (Intel). From the repository root:
+Darwin builds support `aarch64-apple-darwin` (Apple Silicon) only; Intel Macs
+are not supported. From the repository root:
 
 ```sh
-# Apple Silicon; also the native default on an ARM Mac.
 cargo build --release -p agent --bin koma --target aarch64-apple-darwin
-# Intel, including cross-compilation from an ARM Mac with Xcode installed.
-rustup target add x86_64-apple-darwin
-cargo build --release -p agent --bin koma --target x86_64-apple-darwin
 ```
 
 The workspace `.cargo/config.toml` defaults `MACOSX_DEPLOYMENT_TARGET` to `11.0`
-for both architectures and every C/C++ dependency as well as Rust. An existing
+for every C/C++ dependency as well as Rust. An existing
 environment setting overrides the default; use the same value for the whole
 build. This is the build baseline, not a change to computer observation's macOS
 14 minimum. When invoking Cargo from outside this checkout, set the variable

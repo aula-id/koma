@@ -7,7 +7,26 @@
 //! [`StateSnapshot`] instead. Correctness-first (daemon stage 4): when in doubt,
 //! ask for a full snapshot; a full snapshot is ALWAYS a valid update.
 
-use crate::ipc::proto::{StateDelta, StateSnapshot, SubAgentSnapshot};
+use crate::ipc::proto::{
+    GlobalPatch, SessionPatch, SessionSnapshot, StateDelta, StateSnapshot, SubAgentSnapshot,
+};
+
+use crate::dto::chat::Role;
+use super::lean::{body_for_wire, row_for_wire, viewed_agent};
+
+/// One client's delta opt-ins (`HubClient::{progress_deltas, session_patch}`).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct DiffOpts {
+    /// Append-only history steps become [`StateDelta::SessionProgress`].
+    pub progress_deltas: bool,
+    /// The client's baselines are lean (`lean_for_client`); small per-session and
+    /// global changes become [`StateDelta::SessionPatch`] / [`StateDelta::SubagentToken`]
+    /// / [`StateDelta::GlobalPatch`] instead of a full snapshot.
+    pub session_patch: bool,
+    /// The client negotiated `history_window`: only then is [`DiffResult::rewritten`]
+    /// computed (it drives the client's history-epoch bumps); otherwise it stays empty.
+    pub history_window: bool,
+}
 
 /// The outcome of diffing the current snapshot against the previously-sent one.
 ///
@@ -25,6 +44,11 @@ pub struct DiffResult {
     /// Fine-grained updates to fan out, in emission order. Empty + `!needs_full`
     /// means nothing changed this tick (no frame is emitted).
     pub deltas: Vec<StateDelta>,
+    /// Ids of the sessions whose committed history changed in a way that is NOT a pure
+    /// append (rewind, compaction, an in-place edit of a message or its reasoning).
+    /// Only ever non-empty alongside `needs_full`; a `history_window` client bumps its
+    /// history epoch for each before sending the full snapshot.
+    pub rewritten: Vec<String>,
 }
 
 impl DiffResult {
@@ -33,6 +57,7 @@ impl DiffResult {
         Self {
             needs_full: true,
             deltas: Vec::new(),
+            rewritten: Vec::new(),
         }
     }
 }
@@ -69,20 +94,45 @@ pub fn diff(
     stream_subagent: Option<usize>,
     stream_session: Option<&str>,
 ) -> DiffResult {
-    diff_for_client(prev, next, stream_subagent, stream_session, false)
+    diff_for_client(prev, next, stream_subagent, stream_session, DiffOpts::default())
 }
 
 /// [`diff`] for one client. With `progress_deltas`, an agent step whose committed history
 /// only grew (new messages, counters, a stream starting or ending) becomes one
 /// [`StateDelta::SessionProgress`] instead of a full snapshot. Rewind, compaction, and any
 /// other non-append history change still resync wholesale.
+///
+/// With `session_patch` (both snapshots already passed through `lean_for_client`), the
+/// composer-picker / sub-agent viewer globals become one [`StateDelta::GlobalPatch`], and
+/// a session's small fields (approval, pending tool calls, name, cwd, sub-agents, bash
+/// jobs, model, steer queue, plan, file changes, SDLC) become one
+/// [`StateDelta::SessionPatch`] — or a [`StateDelta::SubagentToken`] when the only change
+/// is text appended to the viewed agent's `live_text`. Everything else is unchanged.
 pub fn diff_for_client(
     prev: &StateSnapshot,
     next: &StateSnapshot,
     stream_subagent: Option<usize>,
     stream_session: Option<&str>,
-    progress_deltas: bool,
+    opts: DiffOpts,
 ) -> DiffResult {
+    let mut result = diff_changes(prev, next, stream_subagent, stream_session, opts);
+    // A rewrite always forces a full snapshot (it is a `progressed` change with no
+    // `SessionProgress` form), so only a full result needs the history scan.
+    if result.needs_full && opts.history_window {
+        result.rewritten = rewritten_sessions(prev, next);
+    }
+    result
+}
+
+/// The body of [`diff_for_client`], without [`DiffResult::rewritten`].
+fn diff_changes(
+    prev: &StateSnapshot,
+    next: &StateSnapshot,
+    stream_subagent: Option<usize>,
+    stream_session: Option<&str>,
+    opts: DiffOpts,
+) -> DiffResult {
+    let progress_deltas = opts.progress_deltas;
     // --- structural: the mode VARIANT or its payload changed ---
     // `ModeSnapshot` is now a pure-data projection (not a bare tag), so this `!=`
     // fires on BOTH a variant switch (Chat -> QuitConfirm) AND a payload change
@@ -127,6 +177,10 @@ pub fn diff_for_client(
     // The `@` file-picker + `/` command-picker selection index (`palette_sel`) is in
     // the same boat: it renders from Chat mode, rides no incremental delta, and changes
     // only on discrete Up/Down, so a full snapshot on change is cheap-correct.
+    //
+    // A `session_patch` client gets this group (and the attachment / palette group
+    // below) as one `GlobalPatch` instead, emitted first once nothing else forces a full.
+    let mut global_patch = false;
     if prev.global.agent_viewer != next.global.agent_viewer
         || prev.global.agent_viewer_scroll != next.global.agent_viewer_scroll
         || prev.global.agent_viewer_follow != next.global.agent_viewer_follow
@@ -136,7 +190,10 @@ pub fn diff_for_client(
         || prev.global.pending_steer_sel != next.global.pending_steer_sel
         || prev.global.pending_steer_focus != next.global.pending_steer_focus
     {
-        return DiffResult::full();
+        if !opts.session_patch {
+            return DiffResult::full();
+        }
+        global_patch = true;
     }
 
     // --- structural: staged composer attachments / `@`-file palette changed ---
@@ -152,7 +209,10 @@ pub fn diff_for_client(
         || prev.global.file_palette != next.global.file_palette
         || prev.global.command_palette != next.global.command_palette
     {
-        return DiffResult::full();
+        if !opts.session_patch {
+            return DiffResult::full();
+        }
+        global_patch = true;
     }
 
     // --- structural: the on-demand model catalogue changed ---
@@ -181,6 +241,7 @@ pub fn diff_for_client(
         || prev.global.main_configured != next.global.main_configured
         || prev.global.mcp_servers != next.global.mcp_servers
         || prev.global.mcp_project != next.global.mcp_project
+        || prev.global.ultra_presets != next.global.ultra_presets
     {
         return DiffResult::full();
     }
@@ -201,6 +262,16 @@ pub fn diff_for_client(
     }
 
     let mut deltas: Vec<StateDelta> = Vec::new();
+    if global_patch {
+        deltas.push(StateDelta::GlobalPatch(Box::new(GlobalPatch::of(&next.global))));
+    }
+    if opts.session_patch {
+        for (p, n) in prev.sessions.iter().zip(next.sessions.iter()) {
+            if let Some(d) = session_patch(p, n, viewed_agent(next, &n.id)) {
+                deltas.push(d);
+            }
+        }
+    }
 
     // A sub-agent viewer being open means the client is actively rendering agent
     // content, so EVERY field of a detached agent must stream (live updates). This
@@ -222,7 +293,9 @@ pub fn diff_for_client(
         };
         // Any of these moving is either hard to fold incrementally or rare enough
         // that a full resync is the honest, cheap-correct answer.
-        let structural = p.awaiting_approval != n.awaiting_approval
+        // A `session_patch` client got these as a SessionPatch above instead.
+        let structural = !opts.session_patch
+            && (p.awaiting_approval != n.awaiting_approval
             || p.approval_reason != n.approval_reason
             // The pending tool-call set / cursor moving changes what the approval
             // overlay draws; no incremental delta carries it, so resync wholesale.
@@ -255,8 +328,15 @@ pub fn diff_for_client(
             // Loaded names are session-scoped structural context.
             || p.loaded_skill_names != n.loaded_skill_names
             || p.model_routes != n.model_routes
+            // Plan limit windows change once per CLI process or on a rate-limit
+            // event: rare, so a full resync is the cheap-correct answer.
+            || p.plan_limits != n.plan_limits
+            // The remembered ultra room and the Plan flag change on a discrete user action
+            // (dev gate only), so a full snapshot is the cheap-correct answer.
+            || p.ultra != n.ultra
+            || p.main_is_plan != n.main_is_plan
             || p.pending_steer != n.pending_steer
-            || p.pending_steer_attachments != n.pending_steer_attachments;
+            || p.pending_steer_attachments != n.pending_steer_attachments);
         if structural {
             return DiffResult::full();
         }
@@ -404,7 +484,153 @@ pub fn diff_for_client(
     DiffResult {
         needs_full: false,
         deltas,
+        rewritten: Vec::new(),
     }
+}
+
+/// Ids of the sessions present in both snapshots whose history was rewritten rather
+/// than appended to (see [`DiffResult::rewritten`]). These are exactly the sessions
+/// whose progress the differ cannot express as a `SessionProgress`.
+fn rewritten_sessions(prev: &StateSnapshot, next: &StateSnapshot) -> Vec<String> {
+    next.sessions
+        .iter()
+        .filter_map(|n| {
+            let p = prev.sessions.iter().find(|p| p.id == n.id)?;
+            // A leading system prompt is rebuilt in place (model switch, plan mode,
+            // memory edits, settings reload) without touching the rest of the history:
+            // the full snapshot still carries it, but it is not a rewrite.
+            let skip = usize::from(
+                matches!(p.messages.first(), Some(m) if m.role == Role::System)
+                    && matches!(n.messages.first(), Some(m) if m.role == Role::System),
+            );
+            let rewritten = append_tail(&p.messages[skip..], &n.messages[skip..]).is_none()
+                || (p.messages.len() == n.messages.len()
+                    && p.committed_reasoning != n.committed_reasoning);
+            rewritten.then(|| n.id.clone())
+        })
+        .collect()
+}
+
+/// The `SessionPatch` / `SubagentToken` for one session of a `session_patch` client, or
+/// `None` when none of the patch fields moved. `prev` / `next` are lean projections;
+/// `viewed` is the index of the agent this client views in this session.
+fn session_patch(
+    p: &SessionSnapshot,
+    n: &SessionSnapshot,
+    viewed: Option<usize>,
+) -> Option<StateDelta> {
+    let fields_differ = p.name != n.name
+        || p.cwd != n.cwd
+        || p.waiting != n.waiting
+        || p.awaiting_approval != n.awaiting_approval
+        || p.approval_reason != n.approval_reason
+        || p.pending_tool_calls != n.pending_tool_calls
+        || p.tool_idx != n.tool_idx
+        || p.pending_subagents != n.pending_subagents
+        || p.bash_jobs != n.bash_jobs
+        || p.resolved_model_id != n.resolved_model_id
+        || p.effort != n.effort
+        || p.loaded_skill_names != n.loaded_skill_names
+        || p.model_routes != n.model_routes
+        || p.plan_limits != n.plan_limits
+        || p.pending_steer != n.pending_steer
+        || p.pending_steer_attachments != n.pending_steer_attachments
+        || p.plan_todos != n.plan_todos
+        || p.file_changes != n.file_changes
+        || p.sdlc_phase != n.sdlc_phase
+        || p.sdlc_goal != n.sdlc_goal
+        || p.sdlc_branch != n.sdlc_branch
+        || p.sdlc_open != n.sdlc_open
+        || p.sdlc_sealed != n.sdlc_sealed;
+    let same_len = p.subagents.len() == n.subagents.len();
+    let rows_differ = !same_len
+        || p
+            .subagents
+            .iter()
+            .zip(&n.subagents)
+            .any(|(a, b)| !same_row(a, b) || a.live_text != b.live_text);
+    // A body rides only for an agent whose lean body moved: in practice the viewed one
+    // (or one that just stopped being viewed, whose body is now empty).
+    let bodies: Vec<_> = n
+        .subagents
+        .iter()
+        .filter(|b| match p.subagents.iter().find(|a| a.id == b.id) {
+            Some(a) => {
+                a.messages_base != b.messages_base
+                    || a.messages != b.messages
+                    || a.committed_reasoning != b.committed_reasoning
+            }
+            None => !b.messages.is_empty() || !b.committed_reasoning.is_empty(),
+        })
+        .map(body_for_wire)
+        .collect();
+    if !fields_differ && !rows_differ && bodies.is_empty() {
+        return None;
+    }
+    // Text appended to the viewed agent's live report, and nothing else: a token.
+    if !fields_differ && bodies.is_empty() && same_len {
+        let mut changed = p
+            .subagents
+            .iter()
+            .zip(&n.subagents)
+            .enumerate()
+            .filter(|(_, (a, b))| a.live_text != b.live_text || !same_row(a, b));
+        if let (Some((i, (a, b))), None) = (changed.next(), changed.next()) {
+            if viewed == Some(i) && same_row(a, b) {
+                if let AppendDiff::Appended(text) =
+                    append_suffix(Some(a.live_text.as_str()), Some(b.live_text.as_str()))
+                {
+                    return Some(StateDelta::SubagentToken {
+                        session_id: n.id.clone(),
+                        id: b.id,
+                        text,
+                    });
+                }
+            }
+        }
+    }
+    Some(StateDelta::SessionPatch(Box::new(SessionPatch {
+        session_id: n.id.clone(),
+        name: n.name.clone(),
+        cwd: n.cwd.clone(),
+        waiting: n.waiting,
+        awaiting_approval: n.awaiting_approval,
+        approval_reason: n.approval_reason.clone(),
+        pending_tool_calls: n.pending_tool_calls.clone(),
+        tool_idx: n.tool_idx,
+        subagents: rows_differ.then(|| n.subagents.iter().map(row_for_wire).collect()),
+        subagent_bodies: bodies,
+        pending_subagents: n.pending_subagents.clone(),
+        bash_jobs: n.bash_jobs.clone(),
+        resolved_model_id: n.resolved_model_id.clone(),
+        effort: n.effort.clone(),
+        loaded_skill_names: n.loaded_skill_names.clone(),
+        model_routes: n.model_routes.clone(),
+        plan_limits: n.plan_limits.clone(),
+        pending_steer: n.pending_steer.clone(),
+        pending_steer_attachments: n.pending_steer_attachments.clone(),
+        plan_todos: n.plan_todos.clone(),
+        file_changes: n.file_changes.clone(),
+        sdlc_phase: n.sdlc_phase.clone(),
+        sdlc_goal: n.sdlc_goal.clone(),
+        sdlc_branch: n.sdlc_branch.clone(),
+        sdlc_open: n.sdlc_open,
+        sdlc_sealed: n.sdlc_sealed,
+    })))
+}
+
+/// Two sub-agent rows match on everything except the body (`messages`,
+/// `committed_reasoning`, `messages_base`) and `live_text`.
+fn same_row(a: &SubAgentSnapshot, b: &SubAgentSnapshot) -> bool {
+    a.id == b.id
+        && a.name == b.name
+        && a.label == b.label
+        && a.status == b.status
+        && a.detached == b.detached
+        && a.blocking == b.blocking
+        && a.latest == b.latest
+        && a.steps == b.steps
+        && a.transcript == b.transcript
 }
 
 /// Decide whether a session's sub-agent set changed in a way the CLIENT must be

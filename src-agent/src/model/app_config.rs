@@ -92,6 +92,11 @@ pub enum ApiType {
     /// `/provider/v1`. Set only via OAuth resolution, never user-selectable
     /// (serde `"command_code"`).
     CommandCode,
+    /// "ClaudeAI (Plan)": the user's own `claude` CLI driven as a child process,
+    /// billed to their claude.ai plan (see `service::claude_sub`). Stored on a
+    /// KEYLESS `ProviderConn` (endpoint `claude_sub::ENDPOINT`); dispatched ONLY via
+    /// `OpenRouterClient::stream_complete_plan` (serde `"claude_sub"`).
+    ClaudeSub,
 }
 
 impl ApiType {
@@ -104,6 +109,7 @@ impl ApiType {
                 | ApiType::Codex
                 | ApiType::KomaFree
                 | ApiType::CommandCode
+                | ApiType::ClaudeSub
         )
     }
 }
@@ -156,7 +162,10 @@ impl OAuthProvider {
             OAuthProvider::Codex => "Codex",
             OAuthProvider::Kilocode => "Kilo Code",
             OAuthProvider::Xai => "xAI",
-            OAuthProvider::ClaudeAI => "Claude",
+            // Relabelled to tell it apart from "ClaudeAI (Plan)" (the claude CLI
+            // transport, a keyless ProviderConn — not an OAuthProvider). Wire id
+            // `claudeai` is unchanged.
+            OAuthProvider::ClaudeAI => "ClaudeAI (Credit)",
             OAuthProvider::KomaRun => "Koma",
             OAuthProvider::CommandCode => "Command Code",
             // W11: generic marker label; a real ext-backed conn's picker row uses the
@@ -315,6 +324,35 @@ pub struct OAuthConn {
 }
 
 impl OAuthConn {
+    /// The connection's display name. Stored names are never migrated: a claude.ai
+    /// OAuth conn saved as `"claude (<ident>)"` (or with no name) renders as
+    /// `"ClaudeAI (Credit) · <ident>"`; a custom name is kept. Every other conn
+    /// shows its stored name, else its provider label.
+    pub fn display_name(&self) -> String {
+        let name = self.name.trim();
+        if self.provider == OAuthProvider::ClaudeAI {
+            let legacy = name.is_empty() || name == "claude" || name.starts_with("claude (");
+            if legacy {
+                let ident = name
+                    .strip_prefix("claude (")
+                    .and_then(|s| s.strip_suffix(')'))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| (!self.email.is_empty()).then(|| self.email.clone()));
+                return match ident {
+                    Some(ident) => format!("{} · {ident}", self.provider.label()),
+                    None => self.provider.label().to_string(),
+                };
+            }
+        }
+        if name.is_empty() {
+            self.provider.label().to_string()
+        } else {
+            self.name.clone()
+        }
+    }
+
     /// W12: this ext-backed conn's chat route parts IFF it is a usable MODEL provider — a
     /// non-empty stored `chat_endpoint` AND a recognised `api_type`
     /// (`"openai"` → [`ApiType::OpenAiCompatible`], `"anthropic"` →

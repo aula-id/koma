@@ -5,9 +5,8 @@ export type MenuResult = DaemonMenuEvents["MenuResult"]
 export interface EventMap extends DaemonMenuEvents { Snapshot: Snapshot }
 
 /** Routes replies independently of Snapshot/Delta folding, including future
- * additive domain replies. Unknown messages remain observable for diagnostics. */
+ * additive domain replies. Payloads are not retained after listeners run. */
 export class EventDispatcher {
-  readonly latest = new Map<string, unknown>()
   readonly catalogues = new Map<string, EventMap["ModelList"]>()
   readonly routes = new Map<string, EventMap["ModelRoutes"]>()
   readonly notifications = new Map<string, EventMap["Notifications"]["reply"]>()
@@ -33,7 +32,6 @@ export class EventDispatcher {
   dispatch(event: unknown): void {
     if (!event || typeof event !== "object" || Array.isArray(event)) return
     for (const [name, payload] of Object.entries(event)) {
-      this.latest.set(name, payload)
       for (const handler of this.listeners.get(name) ?? []) handler(payload)
     }
   }

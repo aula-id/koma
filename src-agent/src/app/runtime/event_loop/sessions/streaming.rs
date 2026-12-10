@@ -213,6 +213,11 @@ pub(super) fn drain_stream(
                 StreamEvent::HarnessVerdict { .. }
                 | StreamEvent::EndpointsLoaded { .. }
                 | StreamEvent::EndpointsError { .. } => {}
+                // "ClaudeAI (Plan)" usage windows: the session's readout
+                // ("5h N% · week M%"). Telemetry only; never affects the turn.
+                StreamEvent::PlanLimits(limits) => {
+                    state.rest.sessions[idx].plan_limits = Some(limits);
+                }
             }
         }
         if still_streaming {

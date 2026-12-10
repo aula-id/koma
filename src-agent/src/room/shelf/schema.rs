@@ -7,7 +7,7 @@
 
 use serde_json::{json, Map, Value};
 
-use super::record::{typed_prefix, SEVERITIES, VERDICTS};
+use super::record::{typed_prefix, REVIEW_VERDICTS, SEVERITIES, TEST_VERDICTS, VERDICTS};
 
 fn text(description: &str) -> Value {
     json!({ "type": "string", "description": description })
@@ -177,6 +177,48 @@ pub fn typed_tool(kind: &str) -> Option<(String, Value)> {
             f.add("title", text("What this result is"), true);
             f.add("body", text("The result"), true);
             "Publish a result."
+        }
+        "plan" => {
+            f.add("goal", text("What the plan achieves, in a sentence or two"), false);
+            f.add("test_command", text("The command that proves a change works, such as `cargo test`. With one repo only"), false);
+            f.add(
+                "test_commands",
+                json!({ "type": "object", "description": "With several repos: the test command of each repo, by repo name", "additionalProperties": { "type": "string" } }),
+                false,
+            );
+            f.add(
+                "tasks",
+                json!({ "type": "array", "minItems": 1, "description": "The tasks of the plan", "items": { "type": "object",
+                    "required": ["id", "title", "spec", "owned_paths"], "properties": {
+                    "id": { "type": "string", "description": "Short unique id: lowercase letters, digits, '.', '_' or '-'" },
+                    "title": { "type": "string" },
+                    "spec": { "type": "string", "description": "What to build and how to know it is done" },
+                    "owned_paths": { "type": "array", "items": { "type": "string" }, "description": "Files or folders only this task may change, relative to the workspace folder (start with the repo folder when there are several repos)" },
+                    "repo": { "type": "string", "description": "The repo this task lives in. Needed only when owned_paths do not say" },
+                    "depends_on": { "type": "array", "items": { "type": "string" }, "description": "Ids of tasks that must land first" } } } }),
+                true,
+            );
+            f.add(
+                "drop",
+                json!({ "type": "array", "description": "Tasks to drop once work has started", "items": { "type": "object", "required": ["id", "reason"],
+                    "properties": { "id": { "type": "string" }, "reason": { "type": "string", "description": "At least 20 characters" } } } }),
+                false,
+            );
+            "Record the plan: the tasks, the paths each owns, and what each waits for. Needs a goal the user has confirmed."
+        }
+        "review" => {
+            f.add("verdict", choice(REVIEW_VERDICTS, "approve to let it merge, reject to send it back"), true);
+            f.add("must_fix", list("What the author must fix. Required for a reject"), false);
+            f.add("notes", text("What you checked and what you found"), false);
+            "Record your review of a coder's task. Key: reviews/<task>@<head>, as the assignment says."
+        }
+        "test_report" => {
+            f.add("verdict", choice(TEST_VERDICTS, "pass when the task is covered and its tests pass, fail to send it back"), true);
+            f.add("must_fix", list("What the author must fix. Required for a fail"), false);
+            f.add("ran", text("The commands you ran and what they printed, briefly"), false);
+            f.add("added", list("The test files you added or changed"), false);
+            f.add("notes", text("How well the tests cover the spec, and what is missing"), false);
+            "Record your test report for a task's candidate. Key: tests/<task>@<head>, as the assignment says."
         }
         _ => return None,
     };

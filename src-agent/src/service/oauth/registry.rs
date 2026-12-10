@@ -157,6 +157,23 @@ pub fn oauth_providers() -> Vec<(&'static str, &'static str, &'static str)> {
     .iter()
     .map(|p| (p.wire_id(), p.label(), p.flow_kind()))
     .collect();
+    // "ClaudeAI (Plan)": not an OAuth provider (a keyless conn backed by the user's
+    // claude CLI), listed right before the Credit row with its own `detect` kind.
+    let credit = providers
+        .iter()
+        .position(|(id, _, _)| *id == OAuthProvider::ClaudeAI.wire_id())
+        .unwrap_or(providers.len());
+    // macOS and Linux only (`claude_sub::SUPPORTED`).
+    if crate::service::claude_sub::SUPPORTED {
+        providers.insert(
+            credit,
+            (
+                crate::service::claude_sub::WIRE_ID,
+                crate::service::claude_sub::PICKER_LABEL,
+                "detect",
+            ),
+        );
+    }
     providers.push(("codex_paste", "Codex paste", "paste"));
     providers.push(("commandcode_paste", "Command Code paste", "paste"));
     providers

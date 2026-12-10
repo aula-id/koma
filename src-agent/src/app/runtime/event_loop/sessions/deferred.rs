@@ -739,12 +739,12 @@ pub(super) fn drain_deferred_and_resume(
             Some(s) => s,
             None => return dirty,
         };
-        let Some(route) = crate::app::resolve::resolve_role_dispatch(
+        // Background role: never on "ClaudeAI (Plan)" (review #14).
+        let Some(route) = crate::app::resolve::resolve_background_role(
             &config,
             &settings,
             crate::model::app_config::ModelRole::Awareness,
-        )
-        .filter(|r| r.is_routable()) else {
+        ) else {
             // No Awareness route — drop the pending batch silently (best-effort).
             state.rest.sessions[idx].pending_sdlc_historian_batch = None;
             return dirty;

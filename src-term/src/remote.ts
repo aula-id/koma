@@ -3,6 +3,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process"
 import { encodeFrame, FrameReader, type RemoteHandoff } from "./protocol.ts"
 import { komaBin } from "./paths.ts"
 import type { DaemonTransport } from "./transport.ts"
+import { childEnv } from "./child-env"
 
 export interface RemoteSession { session_id: string; name: string; pwd: string; working?: boolean; updated_at?: number }
 export type RemoteEvent =
@@ -62,7 +63,7 @@ export class RemoteBridge {
       if (!this.disposed) this.onEvent({ ConnectionLost: { message: `${executable}: ${error instanceof Error ? error.message : String(error)}` } })
     }
     try {
-      this.child = spawn(executable, args, { stdio: "pipe", detached: process.platform !== "win32" })
+      this.child = spawn(executable, args, { stdio: "pipe", detached: process.platform !== "win32", env: childEnv() })
     } catch (error) {
       launchError(error)
       return

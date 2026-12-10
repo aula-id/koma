@@ -10,17 +10,22 @@ use include_dir::{include_dir, Dir, DirEntry};
 /// `relative/path -> file text`, with `/` separators on every platform.
 pub type Tree = BTreeMap<String, String>;
 
-/// `src-misc/room`, embedded at compile time. This is the fallback that is
-/// always valid, so a fresh binary works with no files on disk.
-static ROOM_ASSETS: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/../src-misc/room");
+/// `src-misc/ultra/presets`, embedded at compile time: one subdirectory per
+/// preset. This is the fallback that is always valid, so a fresh binary works
+/// with no files on disk.
+static PRESET_ASSETS: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/../src-misc/ultra/presets");
+
+/// The preset the shipping secure room runs.
+pub const SECURITY_PRESET: &str = "security";
 
 const MAX_FILES: usize = 512;
 const MAX_FILE_BYTES: u64 = 256 * 1024;
 const MAX_DEPTH: usize = 4;
 const EXTENSIONS: &[&str] = &["md", "toml", "json"];
 
-/// The files baked into the binary.
-pub fn embedded_tree() -> Tree {
+/// The files baked into the binary for `preset`, with paths relative to the
+/// preset directory. An unknown preset gives an empty tree.
+pub fn embedded_tree(preset: &str) -> Tree {
     fn walk(dir: &Dir<'_>, out: &mut Tree) {
         for entry in dir.entries() {
             match entry {
@@ -28,15 +33,22 @@ pub fn embedded_tree() -> Tree {
                 DirEntry::File(file) => {
                     if let Some(text) = file.contents_utf8() {
                         let path = file.path().to_string_lossy().replace('\\', "/");
-                        out.insert(path, text.to_string());
+                        // A Windows checkout may carry CRLF; presets are authored with LF.
+                        out.insert(path, text.replace("\r\n", "\n"));
                     }
                 }
             }
         }
     }
     let mut out = Tree::new();
-    walk(&ROOM_ASSETS, &mut out);
-    out
+    if let Some(dir) = PRESET_ASSETS.get_dir(preset) {
+        walk(dir, &mut out);
+    }
+    // `include_dir` paths are relative to the embedded root, so drop `<preset>/`.
+    let prefix = format!("{preset}/");
+    out.into_iter()
+        .map(|(path, text)| (path.strip_prefix(&prefix).map(str::to_string).unwrap_or(path), text))
+        .collect()
 }
 
 /// Read the overlay directory. Never fails: anything unusable is skipped and

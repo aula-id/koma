@@ -6,8 +6,8 @@
 //!
 //! The lane's per-avatar [`LaneModel`] selects the model, provider and effort.
 //! A provider that names a configured connection is resolved with that
-//! connection's endpoint and key. Anything else overrides the session's Main
-//! route in place.
+//! connection's endpoint and key. A lane that names none overrides the session's Main
+//! route in place; a lane that names a connection that is gone never falls back to Main.
 
 use std::sync::Arc;
 
@@ -32,6 +32,8 @@ pub struct ProviderModelClient {
     context_window: Option<u64>,
     /// The coding session this room belongs to, whose usage the lanes' calls are recorded under.
     usage_session: Option<(String, String)>,
+    /// Re-reads the app config from disk when a lane names a connection the snapshot lacks.
+    reload: fn() -> AppConfig,
 }
 
 /// How a lane's spend is filed in the usage ledger: the Chief is the main role, a minion is a `sub:` role.
@@ -60,7 +62,7 @@ impl ProviderModelClient {
         settings_cap: u32,
         context_window: Option<u64>,
     ) -> Self {
-        Self { client, base, config, settings, settings_cap, context_window, usage_session: None }
+        Self { client, base, config, settings, settings_cap, context_window, usage_session: None, reload: AppConfig::load }
     }
 
     /// Record every call into the usage ledger under this coding session.
@@ -70,32 +72,45 @@ impl ProviderModelClient {
     }
 
     /// The lane's own provider connection when it names one, otherwise the
-    /// session Main route with the lane's model, provider slug and effort applied.
-    fn route_for(&self, model: &LaneModel) -> Resolved {
-        if let Some(provider) = model.provider.as_deref().map(str::trim).filter(|name| !name.is_empty()) {
-            if let Some(mut resolved) = crate::app::resolve::resolve_lane_route(
-                &self.config,
-                &self.settings,
-                provider,
-                model.model.as_deref(),
-            ) {
-                if let Some(effort) = model.effort.as_deref().filter(|effort| !effort.is_empty()) {
-                    resolved.effort = effort.to_string();
-                }
-                return resolved;
+    /// session Main route with the lane's model and effort applied. A lane that names a connection
+    /// never runs on the Main route: a connection missing from the snapshot is looked up again on
+    /// disk once, and if it is still missing the call fails. A connection that is ClaudeAI (Plan)
+    /// is refused, and so is a model that only another connection knows.
+    fn route_for(&self, model: &LaneModel) -> Result<Resolved, String> {
+        let Some(provider) = model.provider.as_deref().map(str::trim).filter(|name| !name.is_empty()) else {
+            let mut route = self.base.clone();
+            if let Some(id) = &model.model {
+                route.model_id = id.clone();
             }
+            if let Some(effort) = &model.effort {
+                route.effort = effort.clone();
+            }
+            return Ok(route);
+        };
+        if crate::app::resolve::is_lane_connection(&self.config, provider) {
+            return self.named_route(&self.config, provider, model);
         }
-        let mut route = self.base.clone();
-        if let Some(id) = &model.model {
-            route.model_id = id.clone();
+        let fresh = (self.reload)();
+        if crate::app::resolve::is_lane_connection(&fresh, provider) {
+            return self.named_route(&fresh, provider, model);
         }
-        if let Some(provider) = &model.provider {
-            route.route = Some(provider.clone());
+        Err(format!("the model's connection {provider} is no longer configured"))
+    }
+
+    fn named_route(&self, config: &AppConfig, provider: &str, model: &LaneModel) -> Result<Resolved, String> {
+        if crate::app::resolve::is_lane_plan_connection(config, provider) {
+            return Err(crate::room::ultra::PLAN_REFUSAL.to_string());
         }
-        if let Some(effort) = &model.effort {
-            route.effort = effort.clone();
+        let Some(mut resolved) =
+            crate::app::resolve::resolve_lane_route(config, &self.settings, provider, model.model.as_deref())
+        else {
+            let want = model.model.as_deref().unwrap_or("its default model");
+            return Err(format!("The model {want} isn't one of the models of the connection {provider}."));
+        };
+        if let Some(effort) = model.effort.as_deref().filter(|effort| !effort.is_empty()) {
+            resolved.effort = effort.to_string();
         }
-        route
+        Ok(resolved)
     }
 }
 
@@ -120,7 +135,10 @@ pub(super) fn wire_tools(tools: &[ToolSpec]) -> (Vec<String>, Vec<ToolDef>) {
 
 impl ModelClient for ProviderModelClient {
     fn stream<'a>(&'a self, request: ModelRequest) -> BoxFuture<'a, ModelReply> {
-        let route = self.route_for(&request.model);
+        let route = match self.route_for(&request.model) {
+            Ok(route) => route,
+            Err(error) => return Box::pin(async move { ModelReply { error: Some(error), ..Default::default() } }),
+        };
         let client = Arc::clone(&self.client);
         let (advertise, defs) = wire_tools(&request.tools);
         let history = request.history;
@@ -298,6 +316,79 @@ mod tests {
         // The provider's own figure wins; with none, an unknown model costs nothing rather than guessing.
         assert_eq!(effective_cost("https://example.invalid", "no-such-model", 100, 0, 50, 0.0123), 0.0123);
         assert_eq!(effective_cost("https://example.invalid", "no-such-model", 100, 0, 50, 0.0), 0.0);
+    }
+
+    fn client(config: AppConfig, reload: fn() -> AppConfig) -> ProviderModelClient {
+        let base = Resolved {
+            model_id: "main-model".into(),
+            provider_uuid: "main".into(),
+            endpoint: "https://main.invalid".into(),
+            api_key: "k".into(),
+            api_type: crate::model::app_config::ApiType::OpenAiCompatible,
+            route: None,
+            effort: String::new(),
+            account_id: String::new(),
+            oauth_uuid: String::new(),
+            install_id: String::new(),
+        };
+        let mut c = ProviderModelClient::new(Arc::new(OpenRouterClient::new()), base, config, Settings::default(), 0, None);
+        c.reload = reload;
+        c
+    }
+
+    fn xai_conn() -> crate::model::app_config::OAuthConn {
+        crate::model::app_config::OAuthConn {
+            uuid: "x1".into(),
+            name: "xAI".into(),
+            provider: crate::model::app_config::OAuthProvider::Xai,
+            access_token: "t".into(),
+            ..Default::default()
+        }
+    }
+
+    fn with_xai() -> AppConfig {
+        let mut config = AppConfig::default();
+        config.oauth_conns.push(xai_conn());
+        config.models.push(
+            serde_json::from_value(serde_json::json!({"uuid": "mx", "name": "Grok", "model_id": "grok-4", "provider_uuid": "x1"})).unwrap(),
+        );
+        config
+    }
+
+    fn lane(provider: &str, model: &str) -> LaneModel {
+        LaneModel { provider: Some(provider.into()), model: Some(model.into()), effort: None }
+    }
+
+    #[test]
+    fn a_lane_naming_a_missing_connection_reloads_once_and_never_runs_on_main() {
+        // Added after the room started: the snapshot lacks it, the disk has it.
+        let found = client(AppConfig::default(), with_xai).route_for(&lane("xAI", "grok-4")).expect("found after reload");
+        assert_eq!(found.model_id, "grok-4");
+        // Removed later (or never there): a clear error, not the Main route.
+        let gone = client(with_xai(), AppConfig::default).route_for(&lane("gone", "grok-4"));
+        assert_eq!(gone.unwrap_err(), "the model's connection gone is no longer configured");
+        // A lane naming no connection still overrides Main.
+        let bare = client(AppConfig::default(), AppConfig::default)
+            .route_for(&LaneModel { provider: None, model: Some("m".into()), effort: None })
+            .unwrap();
+        assert_eq!((bare.model_id.as_str(), bare.endpoint.as_str()), ("m", "https://main.invalid"));
+    }
+
+    #[test]
+    fn a_lane_on_the_claudeai_login_or_plan_is_refused_at_routing() {
+        let mut config = with_xai();
+        config.oauth_conns.push(crate::model::app_config::OAuthConn {
+            uuid: "c1".into(),
+            name: "ClaudeAI (Credit)".into(),
+            provider: crate::model::app_config::OAuthProvider::ClaudeAI,
+            ..Default::default()
+        });
+        config.models.push(
+            serde_json::from_value(serde_json::json!({"uuid": "mc", "name": "C", "model_id": "c-1", "provider_uuid": "c1"})).unwrap(),
+        );
+        let c = client(config, AppConfig::default);
+        assert_eq!(c.route_for(&lane("c1", "c-1")).unwrap_err(), crate::room::ultra::PLAN_REFUSAL);
+        assert!(c.route_for(&lane("xAI", "grok-4")).is_ok(), "other OAuth logins stay usable");
     }
 
     #[test]
