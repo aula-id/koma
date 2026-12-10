@@ -560,6 +560,7 @@ mod tests {
 
 #[path = "models_ultra.rs"]
 mod ultra_impl;
+pub use ultra_impl::Decided;
 
 #[path = "minions_ultra.rs"]
 mod minions_impl;

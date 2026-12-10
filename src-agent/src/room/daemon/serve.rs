@@ -342,8 +342,12 @@ async fn handle_conn(
                     RoomClient::GoalBudget { delta } => {
                         if book.is_ultra() {
                             // One proposal is open at a time: a saved-for-everyone card closes for this one.
-                            for id in book.close_proposals() {
+                            let (ids, told) = book.close_proposals_noting();
+                            for id in ids {
                                 write_json(&mut write, &RoomServer::ProposalClosed { id, outcome: "replaced".into() }).await?;
+                            }
+                            for text in told {
+                                let _ = to_actor.send(ActorMsg::TellChief(text));
                             }
                             let _ = to_actor.send(ActorMsg::GoalBudget { delta });
                         } else {
@@ -357,16 +361,21 @@ async fn handle_conn(
                     RoomClient::Decide { id, yes, base_revision } => {
                         // A commit can wait on another process's lock and fsyncs: off the async workers.
                         let blocking = Arc::clone(&book);
-                        let (frames, told) = tokio::task::spawn_blocking(move || blocking.decide_noting(&id, yes, &base_revision))
+                        let decided = tokio::task::spawn_blocking(move || blocking.decide_outcome(&id, yes, &base_revision))
                             .await
-                            .unwrap_or_else(|_| (vec![RoomServer::Notice { text: "Couldn't save. Nothing changed.".into() }], None));
+                            .unwrap_or_else(|_| super::models::Decided { frames: vec![RoomServer::Notice { text: "Couldn't save. Nothing changed.".into() }], ..Default::default() });
+                        let super::models::Decided { frames, told, promoted } = decided;
                         let saved = frames.iter().any(|f| matches!(f, RoomServer::ProposalClosed { outcome, .. } if outcome == "saved"));
                         for frame in frames {
                             write_json(&mut write, &frame).await?;
                         }
                         // A proposal the chief made: the chief learns what the user decided.
-                        if let Some(text) = told {
+                        for text in told {
                             let _ = to_actor.send(ActorMsg::TellChief(text));
+                        }
+                        // The next card comes up through the room, so every terminal gets it and a goal's raise closes.
+                        if let Some(note) = promoted {
+                            let _ = to_actor.send(ActorMsg::Proposal { note, replaced: Vec::new() });
                         }
                         write_json(&mut write, &models_frame(&book)).await?;
                         // A saved budget takes effect at the next admission: this room does not wait for the poll.

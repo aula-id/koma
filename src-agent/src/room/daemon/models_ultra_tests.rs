@@ -507,3 +507,65 @@ fn the_claudeai_login_is_listed_unavailable_and_refused_like_plan() {
     assert!(by_name["Grok"].available);
     assert_eq!(book.propose_model("red", "work", "mc").err().as_deref(), Some(PLAN_REFUSAL));
 }
+
+// ---- the queue: what is dropped is said, the next card comes out of the book un-sent --------
+
+fn draft(id: &str) -> serde_json::Value {
+    serde_json::json!({"id": id, "kind": "red", "brief": "Auth only."})
+}
+
+#[test]
+fn a_stale_budget_card_is_dropped_on_promotion_and_the_next_card_is_handed_back_not_sent() {
+    use crate::room::ultra::proposer::Proposer;
+    let tmp = Tmp::new("queue-budget");
+    let (a, b) = (book(&tmp, "security"), book(&tmp, "casual"));
+    let (first, first_rev, _) = propose(&a, vec![hard_all(40.0)]);
+    let (queued_budget, _, _) = propose(&a, vec![hard_all(41.0)]);
+    let mine = Proposer::propose_model(&*a, "red", "work", "m2").expect("queued");
+    assert!(!mine.shown);
+    // Another window saves the same cell the queued budget card would write.
+    let (other, other_rev, _) = propose(&b, vec![hard_all(41.0)]);
+    assert_eq!(outcome(&b.decide(&other, true, &other_rev)), "saved");
+
+    let decided = a.decide_outcome(&first, false, &first_rev);
+    assert!(decided.frames.iter().any(|f| matches!(f, RoomServer::ProposalClosed { id, outcome } if *id == queued_budget && outcome == "stale")), "{:?}", decided.frames);
+    assert!(decided.frames.iter().all(|f| !matches!(f, RoomServer::Proposal { .. })), "the next card is not written to this connection");
+    assert_eq!(decided.promoted.map(|n| n.id), Some(mine.note.id));
+    assert!(decided.told.is_empty(), "the dropped card was the user's own");
+}
+
+#[test]
+fn a_dropped_chief_card_tells_the_chief_why() {
+    use crate::room::ultra::proposer::Proposer;
+    let tmp = Tmp::new("queue-chief");
+    let a = book(&tmp, "security");
+    let made = Proposer::propose_minion(&*a, &draft("red-q")).expect("proposal");
+    assert_eq!(outcome(&a.decide(&made.note.id, true, &made.note.base_revision)), "saved");
+    let b = book(&tmp, "security");
+    let (first, first_rev, _) = propose(&a, vec![hard_all(40.0)]);
+    let mine = Proposer::propose_remove_minion(&*a, "red-q").expect("queued");
+    assert!(!mine.shown);
+    // The minion is removed elsewhere, so the queued card no longer holds.
+    let theirs = Proposer::propose_remove_minion(&*b, "red-q").expect("proposal");
+    assert_eq!(outcome(&b.decide(&theirs.note.id, true, &theirs.note.base_revision)), "saved");
+
+    let decided = a.decide_outcome(&first, false, &first_rev);
+    assert!(decided.promoted.is_none());
+    assert_eq!(decided.told.len(), 1, "{:?}", decided.told);
+    assert!(decided.told[0].starts_with("your suggestion about ") && decided.told[0].contains("was dropped: "), "{:?}", decided.told);
+    assert!(decided.frames.iter().any(|f| matches!(f, RoomServer::ProposalClosed { id, outcome } if *id == mine.note.id && outcome == "stale")));
+}
+
+#[test]
+fn a_goal_raise_closes_every_card_and_tells_the_chief_about_its_own() {
+    use crate::room::ultra::proposer::Proposer;
+    let tmp = Tmp::new("queue-close");
+    let a = book(&tmp, "security");
+    let (shown, _, _) = propose(&a, vec![hard_all(40.0)]);
+    let mine = Proposer::propose_minion(&*a, &draft("red-q")).expect("queued");
+    let (ids, told) = a.close_proposals_noting();
+    assert_eq!(ids, vec![shown, mine.note.id]);
+    assert_eq!(told.len(), 1);
+    assert!(told[0].starts_with("your suggestion about ") && told[0].contains("was dropped"), "{told:?}");
+    assert!(a.current_proposal().is_none());
+}

@@ -469,6 +469,16 @@ async fn proposals_come_up_one_at_a_time_in_order_and_a_decide_is_single_use() {
     write(&mut w, &RoomClient::Decide { id: first.clone(), yes: true, base_revision: first_rev.clone() }).await;
     assert_eq!(next_matching(&mut r, &mut reader, |f| matches!(f, RoomServer::ProposalClosed { .. })).await, RoomServer::ProposalClosed { id: first.clone(), outcome: "saved".into() });
     assert!(tmp.ultra().join("budget.toml").exists());
+    // The next card is not written by the answering connection: it goes through the room, so every
+    // terminal gets it and a goal's raise closes. The bench plays the actor.
+    let promoted = actor_msgs(&mut bench, 100).await.into_iter().find_map(|m| match m {
+        ActorMsg::Proposal { note, replaced } => {
+            assert!(replaced.is_empty());
+            Some(note)
+        }
+        _ => None,
+    });
+    bench.events.send(RoomEvent::Proposal(promoted.expect("the next card goes to the actor"))).expect("serve alive");
     let RoomServer::Proposal { id: second, base_revision, what, .. } = next_matching(&mut r, &mut reader, |f| matches!(f, RoomServer::Proposal { .. })).await else { unreachable!() };
     assert_eq!(what, "minion");
     // The first card can save nothing twice.

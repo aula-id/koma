@@ -30,6 +30,15 @@ pub(super) struct UltraBook {
     seq: AtomicU64,
 }
 
+/// What an answer settled: the frames for the connection that sent it, a line for the chief per card
+/// of its own that was answered or dropped, and the card that comes on screen next.
+#[derive(Default)]
+pub struct Decided {
+    pub frames: Vec<RoomServer>,
+    pub told: Vec<String>,
+    pub promoted: Option<ProposalNote>,
+}
+
 /// One proposal in the queue, with the card it shows.
 pub(super) struct Queued {
     note: ProposalNote,
@@ -285,8 +294,22 @@ impl ModelBook {
 
     /// Close every open proposal of the store (a goal's raise opened instead). Returns their ids.
     pub fn close_proposals(&self) -> Vec<String> {
-        let Some(ultra) = &self.ultra else { return Vec::new() };
-        ultra.queue().drain(..).map(|q| q.note.id).collect()
+        self.close_proposals_noting().0
+    }
+
+    /// [`ModelBook::close_proposals`], and a line for the chief for each card of its own that was
+    /// dropped, so it does not keep waiting for an answer that will not come.
+    pub fn close_proposals_noting(&self) -> (Vec<String>, Vec<String>) {
+        let Some(ultra) = &self.ultra else { return (Vec::new(), Vec::new()) };
+        let mut ids = Vec::new();
+        let mut told = Vec::new();
+        for q in ultra.queue().drain(..) {
+            if q.pending.by_chief {
+                told.push(format!("your suggestion about {} was dropped: the user opened a budget raise for this goal instead", q.pending.subject));
+            }
+            ids.push(q.note.id);
+        }
+        (ids, told)
     }
 
     /// `budget.toml` as it is now, for the room to take into force.
@@ -302,9 +325,22 @@ impl ModelBook {
         self.decide_noting(id, yes, base_revision).0
     }
 
-    /// [`ModelBook::decide`], and the line to tell the chief when it was the chief's proposal.
+    /// [`ModelBook::decide`], with the next card's frame at the end and the lines to tell the chief
+    /// joined by newlines. The room's connections use [`ModelBook::decide_outcome`] instead, so the
+    /// next card goes through the actor to every terminal.
     pub fn decide_noting(&self, id: &str, yes: bool, base_revision: &str) -> (Vec<RoomServer>, Option<String>) {
-        let Some(ultra) = &self.ultra else { return (vec![notice("this room has no proposals")], None) };
+        let mut decided = self.decide_outcome(id, yes, base_revision);
+        decided.frames.extend(decided.promoted.map(RoomServer::from));
+        let told = (!decided.told.is_empty()).then(|| decided.told.join("\n"));
+        (decided.frames, told)
+    }
+
+    /// The answer's frames for the connection that sent it, one line per card of the chief's that
+    /// the answer settled or dropped, and the card that comes on screen next (not yet sent anywhere).
+    pub fn decide_outcome(&self, id: &str, yes: bool, base_revision: &str) -> Decided {
+        let Some(ultra) = &self.ultra else {
+            return Decided { frames: vec![notice("this room has no proposals")], ..Default::default() };
+        };
         let (taken, was_shown) = {
             let mut queue = ultra.queue();
             // Only the card on screen can be answered; one still waiting has not been shown yet.
@@ -313,44 +349,60 @@ impl ModelBook {
                 false => (None, false),
             }
         };
-        let (mut frames, told) = self.decide_taken(id, taken, yes, base_revision);
+        let (frames, told) = self.decide_taken(id, taken, yes, base_revision);
+        let mut decided = Decided { frames, told: told.into_iter().collect(), promoted: None };
         if was_shown {
-            frames.extend(self.show_next(ultra));
+            self.show_next(ultra, &mut decided);
         }
-        (frames, told)
+        decided
     }
 
     /// The next waiting proposal comes on screen: its check is redone first, so a save just made
-    /// does not leave it stale. One that no longer holds is closed and the one after it is tried.
-    fn show_next(&self, ultra: &UltraBook) -> Vec<RoomServer> {
+    /// does not leave it stale. One that no longer holds is closed, the chief is told if it was
+    /// the chief's, and the one after it is tried.
+    fn show_next(&self, ultra: &UltraBook, decided: &mut Decided) {
         let mut queue = ultra.queue();
-        let mut frames = Vec::new();
         while let Some(head) = queue.front_mut() {
             match self.refresh_head(head) {
                 Ok(()) => {
                     head.pending.made = Instant::now();
-                    frames.push(RoomServer::from(head.note.clone()));
+                    decided.promoted = Some(head.note.clone());
                     break;
                 }
                 Err(why) => {
-                    let gone = queue.pop_front().map(|q| q.note.id).unwrap_or_default();
-                    frames.push(closed(&gone, "stale"));
-                    frames.push(notice(why));
+                    let Some(gone) = queue.pop_front() else { break };
+                    if gone.pending.by_chief {
+                        decided.told.push(format!("your suggestion about {} was dropped: {why}", gone.pending.subject));
+                    }
+                    decided.frames.push(closed(&gone.note.id, "stale"));
+                    decided.frames.push(notice(why));
                 }
             }
         }
-        frames
     }
 
     /// Check a queued save again against the files as they are now, before it is shown.
     fn refresh_head(&self, head: &mut Queued) -> Result<(), String> {
-        let Held::Model(old) = &head.pending.held else { return Ok(()) };
         let user = self.registry.user_source().ok_or("this room has no global store")?;
-        let route = user.route();
-        let fresh = user.store().check(self.registry.base(), &old.change, &|lm| route.check(lm)).map_err(|e| e.to_string())?;
-        head.note.base_revision = fresh.base_revision.clone();
-        head.note.warnings = fresh.warnings.clone();
-        head.pending.held = Held::Model(fresh);
+        match &head.pending.held {
+            Held::Model(old) => {
+                let route = user.route();
+                let fresh = user.store().check(self.registry.base(), &old.change, &|lm| route.check(lm)).map_err(|e| e.to_string())?;
+                head.note.base_revision = fresh.base_revision.clone();
+                head.note.warnings = fresh.warnings.clone();
+                head.pending.held = Held::Model(fresh);
+            }
+            Held::Budget(old) => {
+                let fresh = user.store().check_budget(self.registry.base(), &old.edits).map_err(|e| e.to_string())?;
+                if fresh.diff.is_empty() {
+                    return Err("Nothing to save: no cell changed.".into());
+                }
+                head.note.body = format!("{}\nSaved to ~/.koma/ultra/budget.toml", fresh.diff.join("\n"));
+                head.note.base_revision = fresh.base_revision.clone();
+                head.note.warnings = fresh.warnings.clone();
+                head.pending.held = Held::Budget(fresh);
+            }
+        }
         Ok(())
     }
 
