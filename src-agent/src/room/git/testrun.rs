@@ -56,10 +56,31 @@ pub struct Ran {
     pub timed_out: bool,
     pub output: String,
     pub millis: u128,
+    /// Why the run was killed for using too much memory, when it was.
+    pub killed: Option<String>,
 }
 
 /// Run `command` in `dir`, killing its process tree after `timeout`.
 pub fn run_command(command: &str, dir: &Path, timeout: Duration) -> R<Ran> {
+    run_inner(command, dir, timeout, None)
+}
+
+/// [`run_command`] as a heavy command: it waits for a build slot first, runs niced, and is killed if
+/// its process tree outgrows its memory budget. A line at the top of the output says how long it waited.
+pub fn run_heavy_command(command: &str, dir: &Path, timeout: Duration) -> R<Ran> {
+    #[cfg(test)]
+    if command.starts_with("@fake-sleep:") {
+        return run_inner(command, dir, timeout, None);
+    }
+    let guard = crate::room::heavy::enter();
+    let mut ran = run_inner(command, dir, timeout, Some(&guard))?;
+    if let Some(note) = guard.note() {
+        ran.output = format!("{note}\n{}", ran.output);
+    }
+    Ok(ran)
+}
+
+fn run_inner(command: &str, dir: &Path, timeout: Duration, guard: Option<&crate::room::heavy::Guard>) -> R<Ran> {
     let started = Instant::now();
     #[cfg(test)]
     if let Some(ms) = command.strip_prefix("@fake-sleep:").and_then(|n| n.trim().parse::<u64>().ok()) {
@@ -72,10 +93,15 @@ pub fn run_command(command: &str, dir: &Path, timeout: Duration) -> R<Ran> {
             timed_out,
             output: format!("fake run of {ms} ms\n"),
             millis: started.elapsed().as_millis(),
+            killed: None,
         });
     }
     let mut cmd = crate::tool::shell::os_shell_command(command);
     cmd.current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).env("GIT_TERMINAL_PROMPT", "0");
+    if let Some(guard) = guard {
+        guard.configure(&mut cmd);
+    }
+    let mut watch = guard.map(|g| g.watch());
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -91,6 +117,7 @@ pub fn run_command(command: &str, dir: &Path, timeout: Duration) -> R<Ran> {
         readers.push(std::thread::spawn(move || drain(pipe, &sink)));
     }
     let mut timed_out = false;
+    let mut killed = None;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
@@ -99,7 +126,14 @@ pub fn run_command(command: &str, dir: &Path, timeout: Duration) -> R<Ran> {
                 kill_tree(&mut child);
                 break child.wait().ok();
             }
-            Ok(None) => std::thread::sleep(Duration::from_millis(15)),
+            Ok(None) => {
+                killed = watch.as_mut().and_then(|w| w.over_budget(pid));
+                if killed.is_some() {
+                    kill_tree(&mut child);
+                    break child.wait().ok();
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
             Err(e) => return Err(format!("the test command could not be waited for: {e}")),
         }
     };
@@ -116,7 +150,11 @@ pub fn run_command(command: &str, dir: &Path, timeout: Duration) -> R<Ran> {
     }
     let bytes = sink.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let text = crate::dto::chat::strip_ansi(&String::from_utf8_lossy(&bytes));
-    Ok(Ran { exit_code: status.and_then(|s| s.code()), timed_out, output: tail(&text, OUTPUT_CAP), millis: started.elapsed().as_millis() })
+    let mut output = tail(&text, OUTPUT_CAP);
+    if let Some(why) = &killed {
+        output = format!("{output}\n{why}");
+    }
+    Ok(Ran { exit_code: status.and_then(|s| s.code()), timed_out, output, millis: started.elapsed().as_millis(), killed })
 }
 
 enum Pipe {
@@ -219,7 +257,7 @@ pub fn run_tests(env: &GitEnv, op: &GitOp) -> R<Value> {
         }));
     };
     let timeout = Duration::from_secs(op.args.get("timeout_s").and_then(Value::as_u64).filter(|t| *t > 0).unwrap_or(DEFAULT_TIMEOUT_S));
-    let ran = run_command(&command, &path, timeout)?;
+    let ran = run_heavy_command(&command, &path, timeout)?;
     // Leftovers of the run (a file a test wrote) are not the tester's additions: clean them under the
     // lock, which is held for this short cleanup only, never for the run.
     ops::with_repo_lock(env, || gitx::reset_clean_keep_caches(&path)).map_err(|e| format!("tests ran, but the cleanup failed: {e}"))?;

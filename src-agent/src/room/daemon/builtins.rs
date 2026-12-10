@@ -492,6 +492,11 @@ impl BuiltinHost for CtxBuiltins {
             let timeout_ms = args.get("timeout_ms").and_then(serde_json::Value::as_u64).unwrap_or(120_000);
             return self.chief_git(&ctx, command, timeout_ms);
         }
+        if name == "bash" {
+            if let Some(out) = heavy_bash(&ctx, &args, call) {
+                return out;
+            }
+        }
         execute_tool(&ctx, call)
     }
 
@@ -539,6 +544,39 @@ impl BuiltinHost for CtxBuiltins {
         let denied = crate::tool::policy::current();
         specs.retain(|s| !denied.iter().any(|p| crate::tool::policy::glob_match(p, &s.name)));
         specs
+    }
+}
+
+/// A lane's foreground `bash` that is heavy (a build or a test run) goes through the machine-wide
+/// limiter: it waits for a build slot, runs niced and is killed if it outgrows its memory budget.
+/// `None` when the command is not heavy, or this platform has no limiter, so the plain tool runs it.
+fn heavy_bash(ctx: &ToolCtx, args: &serde_json::Value, call: &ToolCall) -> Option<String> {
+    #[cfg(not(unix))]
+    {
+        let _ = (ctx, args, call);
+        None
+    }
+    #[cfg(unix)]
+    {
+        use crate::tool::shell::{finalize_output, OutputOpts, ShellExit};
+        let command = args.get("command").and_then(serde_json::Value::as_str)?;
+        if ctx.workspaces.is_empty() || ctx.workspace.as_os_str().is_empty() || !crate::room::heavy::is_heavy(command) {
+            return None;
+        }
+        let timeout_ms = args.get("timeout_ms").and_then(serde_json::Value::as_u64).unwrap_or(120_000);
+        let ran = match crate::room::git::testrun::run_heavy_command(command, &ctx.workspace, std::time::Duration::from_millis(timeout_ms)) {
+            Ok(ran) => ran,
+            Err(e) => return Some(format!("error: {e}")),
+        };
+        let raw = match (&ran.killed, ran.timed_out) {
+            (Some(_), _) => ran.output.clone(),
+            (None, true) => format!("command timed out after {timeout_ms}ms\n{}", ran.output),
+            (None, false) => ran.output.clone(),
+        };
+        let exit = if ran.killed.is_some() || ran.timed_out { ShellExit::Early } else { ShellExit::Code(ran.exit_code) };
+        let opts = OutputOpts { saving: ctx.bash_saving, log_dir: ctx.bash_log_dir.clone() };
+        let text = finalize_output(command, raw, exit, &opts);
+        Some(crate::tool::output::finish_tool_output(ctx, &call.function.name, args, text))
     }
 }
 

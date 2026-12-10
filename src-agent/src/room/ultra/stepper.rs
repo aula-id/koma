@@ -348,6 +348,10 @@ fn fan_out(c: &StepCtx<'_>, cfg: &super::Cfg, used: &mut HashSet<String>, holds:
     if free == 0 {
         return Ok(Vec::new());
     }
+    // A short machine starts no new coder: the queued tasks wait for the next pass, nothing fails.
+    if crate::room::heavy::hold_new_coder(tasks.iter().filter(|t| t.owner.is_some() && matches!(t.phase.as_str(), phase::CODING | phase::REWORK)).count()) {
+        return Ok(Vec::new());
+    }
     // Paths are relative to their repo, so two paths clash only in the same repo.
     let running_paths: Vec<(&String, &String)> = tasks.iter().filter(|t| t.holds() || active(t)).flat_map(|t| t.owned_paths.iter().map(move |p| (&t.repo, p))).collect();
     let integrated = |id: &str| tasks.iter().any(|t| t.id == id && t.phase == phase::INTEGRATED);
