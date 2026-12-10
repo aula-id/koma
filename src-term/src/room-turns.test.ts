@@ -135,3 +135,26 @@ test("one message with steps for the team and a reply for the user shows each si
   expect(userCount(lines)).toBe(1)
   expect(userCount([say("you", "hi")])).toBe(0)
 })
+
+test("two lanes streaming at once keep one reasoning item each", () => {
+  const delta = (author: string, kind: "reasoning_delta" | "text_delta", text: string): RoomFrame => ({ type: "part", author, lane: "chat", part: { kind, text } })
+  const lines = run([
+    delta("chief", "reasoning_delta", "a1 "),
+    delta("coder-x", "reasoning_delta", "b1 "),
+    delta("chief", "reasoning_delta", "a2"),
+    delta("coder-x", "reasoning_delta", "b2"),
+    { type: "part", author: "chief", lane: "chat", part: { kind: "reasoning", text: "a1 a2" } },
+    { type: "part", author: "coder-x", lane: "chat", part: { kind: "reasoning", text: "b1 b2" } },
+  ])
+  expect(lines.map((l) => l.author)).toEqual(["chief", "coder-x"])
+  expect(lines[0]!.items).toEqual([{ kind: "reasoning", text: "a1 a2", to: "user" }])
+  expect(lines[1]!.items).toEqual([{ kind: "reasoning", text: "b1 b2", to: "user" }])
+})
+
+test("interleaved deltas join without a settle", () => {
+  const d = (author: string, text: string): RoomFrame => ({ type: "part", author, lane: "chat", part: { kind: "reasoning_delta", text } })
+  const lines = run([d("chief", "a"), d("coder-x", "b"), d("chief", "c"), d("coder-x", "d")])
+  expect(lines).toHaveLength(2)
+  expect(plain(lines[0]!)).toBe("ac")
+  expect(plain(lines[1]!)).toBe("bd")
+})

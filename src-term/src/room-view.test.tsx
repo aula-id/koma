@@ -426,3 +426,21 @@ test("watching only your side shows how much the team has done meanwhile", async
   expect(await frame(110, 28, { lines: both, screen: "team" })).toContain("you +1")
   expect(await frame(110, 28, { lines: both })).not.toContain("team +")
 })
+
+test("a whitespace-only reasoning draws no card and no dangling header", async () => {
+  const empty: Line = { id: "e", author: "coder-x", lane: "chat", items: [{ kind: "reasoning", text: "\n", streaming: true }] }
+  const text = await frame(90, 20, { lines: [say("you", "go"), empty, say("chief", "Done here.", "chat", "user")] })
+  expect(text).toContain("Done here.")
+  expect(text).not.toContain("coder-x")
+  expect(text).not.toContain("reasoning")
+})
+
+test("Esc closes the slash list, and typing / again after clearing opens it again", async () => {
+  const { text } = await live(100, 24, [
+    (view) => view.mockInput.typeText("/"),
+    (view) => view.mockInput.pressEscape(),
+    (view) => view.mockInput.pressBackspace(),
+    (view) => view.mockInput.typeText("/"),
+  ])
+  expect(text).toContain("commands")
+})

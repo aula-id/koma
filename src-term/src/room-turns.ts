@@ -41,41 +41,42 @@ function append(lines: Line[], author: string, lane: string, item: Item): Line[]
   return [...lines, { id: crypto.randomUUID(), author, lane, items: [item] }]
 }
 
-/** The line a lane's next piece belongs to: its last message, when that is the same author and lane. */
-function currentLine(lines: Line[], author: string, lane: string): number {
-  const last = lines[lines.length - 1]
-  return last && last.author === author && last.lane === lane && !isYou(last) ? lines.length - 1 : -1
+/** The lane's most recent line, within the merge window, that has an open live item of this kind: [line, item] or null. */
+function openItem(lines: Line[], author: string, lane: string, kind: "text" | "reasoning"): [number, number] | null {
+  for (let i = lines.length - 1; i >= Math.max(0, lines.length - MERGE_LIMIT); i--) {
+    const line = lines[i]!
+    if (line.author !== author || line.lane !== lane || isYou(line)) continue
+    for (let j = line.items.length - 1; j >= 0; j--) {
+      const item = line.items[j]!
+      if (item.kind === kind && item.streaming) return [i, j]
+    }
+  }
+  return null
 }
 
-/** Add a live piece to the open item of its kind, or start one. */
+function replaceItem(lines: Line[], at: number, index: number, item: Item): Line[] {
+  const line = lines[at]!
+  const items = [...line.items]
+  items[index] = item
+  return [...lines.slice(0, at), { ...line, items }, ...lines.slice(at + 1)]
+}
+
+/** Add a live piece to the lane's open item of its kind, wherever other lanes' lines landed since, or start one. */
 function stream(lines: Line[], author: string, lane: string, kind: "text" | "reasoning", piece: string, to?: Audience): Line[] {
-  const at = currentLine(lines, author, lane)
-  if (at >= 0) {
-    const line = lines[at]!
-    const index = line.items.length - 1
-    const tail = line.items[index]
-    if (tail && tail.kind === kind && tail.streaming) {
-      const items = [...line.items]
-      items[index] = { kind, text: tail.text + piece, streaming: true, to: tail.to ?? to }
-      return [...lines.slice(0, at), { ...line, items }, ...lines.slice(at + 1)]
-    }
+  const open = openItem(lines, author, lane, kind)
+  if (open) {
+    const tail = lines[open[0]]!.items[open[1]] as Extract<Item, { kind: "text" | "reasoning" }>
+    return replaceItem(lines, open[0], open[1], { kind, text: tail.text + piece, streaming: true, to: tail.to ?? to })
   }
   return append(lines, author, lane, { kind, text: piece, streaming: true, to })
 }
 
-/** The whole reply arrived: it replaces the live item of its kind in place, or is added. */
+/** The whole reply arrived: it replaces the lane's live item of its kind in place, or is added. */
 function settle(lines: Line[], author: string, lane: string, kind: "text" | "reasoning", whole: string, to?: Audience): Line[] {
-  const at = currentLine(lines, author, lane)
-  if (at >= 0) {
-    const line = lines[at]!
-    for (let i = line.items.length - 1; i >= 0; i--) {
-      const item = line.items[i]!
-      if (item.kind === kind && item.streaming) {
-        const items = [...line.items]
-        items[i] = { kind, text: whole, to: item.to ?? to }
-        return [...lines.slice(0, at), { ...line, items }, ...lines.slice(at + 1)]
-      }
-    }
+  const open = openItem(lines, author, lane, kind)
+  if (open) {
+    const item = lines[open[0]]!.items[open[1]] as Extract<Item, { kind: "text" | "reasoning" }>
+    return replaceItem(lines, open[0], open[1], { kind, text: whole, to: item.to ?? to })
   }
   return append(lines, author, lane, { kind, text: whole, to })
 }

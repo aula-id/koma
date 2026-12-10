@@ -5,7 +5,7 @@ import { scrollbars, type Theme } from "./theme.ts"
 import { Action, Panel } from "./modes/bits.tsx"
 import { AssistantCard, MarkdownBody, Reasoning, SuggestPopup, ToolCard } from "./chat.tsx"
 import { RoomComposer } from "./room-composer.tsx"
-import { CLOSED, chosen, completion, dismissed, moved, popupView, type PopupState } from "./room-popup.ts"
+import { CLOSED, chosen, completion, dismissed, moved, popupView, settled, type PopupState } from "./room-popup.ts"
 import { syntaxStyles } from "./syntax.ts"
 import { capLines, forSide, mountedFrom, reduceLines, say, teamCount, userCount, type Item, type Line, type Screen } from "./room-turns.ts"
 import { saveScreen, savedScreen, splitLayout } from "./room-screen.ts"
@@ -29,7 +29,7 @@ import { LaneView, LandOverlay, SwarmBody } from "./room-swarm.tsx"
 import { GoalOverlay } from "./room-goal.tsx"
 import { answerGoal, gitInitSpec } from "./room-goal.ts"
 import { activityParts, findLane } from "./room-swarm.ts"
-import { changeRows, laneCard, tooSmall } from "./room-agents.ts"
+import { casualWidths, changeRows, laneCard, swarmWidths, tooSmall } from "./room-agents.ts"
 import { UltraTooSmall } from "./room-agents.tsx"
 import { TasksView, type TasksData, type TasksIo } from "./room-tasks.tsx"
 import { InertContext, useKeyboard as usePageKeys } from "./room-inert.ts"
@@ -548,7 +548,6 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   const pressure = usePressureValve("room", () => {}, (run) => run())
   const working = standing(panes.table ?? []).some((item) => item.spinning)
   // The swarm shows the chief's own conversation; the lanes' work is in the agents box and `/lane`.
-  const chiefLines = useMemo(() => swarmLayout ? forSide(lines, "user") : lines, [lines, swarmLayout])
   // The boxes of the coded layouts read the files the lanes changed from the transcript itself.
   const changes = useMemo(() => coded ? changeRows(lines, swarm) : [], [coded, lines, swarm])
   // The coded layouts have one spinner timer for the whole room, and only while a lane is busy.
@@ -580,6 +579,8 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
     : null
   const [popup, setPopup] = useState<PopupState>(CLOSED)
   const options = popupView(draft, popup, vocab.roster)
+  // A dismissal lasts only until the draft changes, so typing "/" again later opens the list again.
+  useEffect(() => { setPopup((now) => settled(now, draft)) }, [draft])
   const lastKey = useRef({ name: "", at: 0 })
   const lastEsc = useRef(0)
   const cleared = useRef("")
@@ -840,7 +841,7 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
             tick={tick}
             strip={targetStrip(checklist, repos, noRepo)}
             banner={banner}
-            transcript={<Transcript lines={chiefLines} theme={theme} syntaxStyle={ownStyle} reduced={pressure.reduced} empty={vocab.empty} scrollers={scrollers.current} ink={vocab.ink} />}
+            transcript={<RoomBody screen={screen} lines={lines} theme={theme} syntaxStyle={ownStyle} reduced={pressure.reduced} scrollers={scrollers.current} empty={vocab.empty} ink={vocab.ink} columns={(w) => w - swarmWidths(w).agents - swarmWidths(w).goal} />}
           />
         ) : chat ? (
           <ChatBody
@@ -852,7 +853,7 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
             tick={tick}
             strip={targetStrip(checklist, repos, noRepo)}
             banner={banner}
-            transcript={<Transcript lines={lines} theme={theme} syntaxStyle={ownStyle} reduced={pressure.reduced} empty={vocab.empty} scrollers={scrollers.current} ink={vocab.ink} />}
+            transcript={<RoomBody screen={screen} lines={lines} theme={theme} syntaxStyle={ownStyle} reduced={pressure.reduced} scrollers={scrollers.current} empty={vocab.empty} ink={vocab.ink} columns={(w) => casualWidths(w).chat} />}
           />
         ) : (
           <RoomBody screen={screen} lines={lines} theme={theme} syntaxStyle={ownStyle} reduced={pressure.reduced} scrollers={scrollers.current} />
@@ -1149,23 +1150,26 @@ function Transcript({ lines, theme, syntaxStyle, reduced, empty, scrollers, ink 
  * conversation, `team` is the team at work, and `split` shows both: side by side when the
  * terminal is wider than 80 columns, stacked when it is not, and one view when it is too short.
  */
-function RoomBody({ screen, lines, theme, syntaxStyle, reduced, scrollers }: { screen: Screen; lines: Line[]; theme: Theme; syntaxStyle: SyntaxStyle; reduced: boolean; scrollers: Set<ScrollBoxRenderable> }) {
-  const { width, height } = useTerminalDimensions()
+function RoomBody({ screen, lines, theme, syntaxStyle, reduced, scrollers, empty, columns, ink }: { screen: Screen; lines: Line[]; theme: Theme; syntaxStyle: SyntaxStyle; reduced: boolean; scrollers: Set<ScrollBoxRenderable>; empty?: string[]; columns?: (width: number) => number; ink?: Record<string, string> }) {
+  const terminal = useTerminalDimensions()
+  const width = columns ? columns(terminal.width) : terminal.width
+  const height = terminal.height
   const mine = useMemo(() => forSide(lines, "user"), [lines])
   const theirs = useMemo(() => forSide(lines, "team"), [lines])
-  const start = [EMPTY, "@red talks to a specialist directly. /status, /shelf, /trajectory and /model open full screen. /screen picks what this view shows."]
-  if (screen === "user") return <Transcript lines={mine} theme={theme} syntaxStyle={syntaxStyle} reduced={reduced} scrollers={scrollers} empty={lines.length === 0 ? start : ["Nothing from you or the Chief yet."]} />
-  if (screen === "team") return <Transcript lines={theirs} theme={theme} syntaxStyle={syntaxStyle} reduced={reduced} scrollers={scrollers} empty={["The team has not started yet. Their dispatches, steps and results appear here."]} />
+  const start = empty ?? [EMPTY, "@red talks to a specialist directly. /status, /shelf, /trajectory and /model open full screen. /screen picks what this view shows."]
+  const quiet = lines.length === 0 ? start : ["Nothing from you or the Chief yet."]
+  if (screen === "user") return <Transcript lines={mine} theme={theme} syntaxStyle={syntaxStyle} reduced={reduced} scrollers={scrollers} empty={quiet} ink={ink} />
+  if (screen === "team") return <Transcript lines={theirs} theme={theme} syntaxStyle={syntaxStyle} reduced={reduced} scrollers={scrollers} empty={["The team has not started yet. Their dispatches, steps and results appear here."]} ink={ink} />
   const layout = screen === "split" ? splitLayout(width, height) : { kind: "single" as const }
-  if (layout.kind === "single") return <Transcript lines={lines} theme={theme} syntaxStyle={syntaxStyle} reduced={reduced} scrollers={scrollers} empty={start} />
-  const pane = (title: string, own: Line[], empty: string[]) => (
+  if (layout.kind === "single") return <Transcript lines={lines} theme={theme} syntaxStyle={syntaxStyle} reduced={reduced} scrollers={scrollers} empty={start} ink={ink} />
+  const pane = (title: string, own: Line[], text: string[]) => (
     <box flexGrow={1} flexBasis={0} minWidth={0} minHeight={0} border borderStyle="single" borderColor={theme.dim} title={title} titleColor={theme.dim} paddingLeft={1} paddingRight={1}>
-      <Transcript lines={own} theme={theme} syntaxStyle={syntaxStyle} reduced={reduced} scrollers={scrollers} empty={empty} />
+      <Transcript lines={own} theme={theme} syntaxStyle={syntaxStyle} reduced={reduced} scrollers={scrollers} empty={text} ink={ink} />
     </box>
   )
   return (
     <box flexDirection={layout.kind === "side" ? "row" : "column"} flexGrow={1} flexBasis={0} minHeight={0} minWidth={0}>
-      {pane(" you ", mine, lines.length === 0 ? start : ["Nothing from you or the Chief yet."])}
+      {pane(" you ", mine, quiet)}
       {pane(" team ", theirs, ["The team has not started yet."])}
     </box>
   )
@@ -1188,14 +1192,20 @@ const Message = memo(function Message({ line, theme, syntaxStyle, ink }: { line:
     const first = line.items[0]
     return <text fg={theme.dim} wrapMode="word">{first?.kind === "text" ? first.text : ""}</text>
   }
+  if (!line.items.some(drawn)) return null
   const label = line.lane === "work" ? `${line.author} · working` : line.author
   return (
     <AssistantCard theme={theme}>
       <text fg={inkFor(line.author, theme, ink)}>{label}</text>
-      {line.items.map((item, index) => <Piece key={index} item={item} theme={theme} syntaxStyle={syntaxStyle} />)}
+      {line.items.map((item, index) => drawn(item) ? <Piece key={index} item={item} theme={theme} syntaxStyle={syntaxStyle} /> : null)}
     </AssistantCard>
   )
 })
+
+/** A reasoning or text item with nothing but whitespace draws nothing, so no empty card is left open. */
+function drawn(item: Item): boolean {
+  return item.kind === "tool" || item.text.trim() !== ""
+}
 
 function Piece({ item, theme, syntaxStyle }: { item: Item; theme: Theme; syntaxStyle: SyntaxStyle }) {
   const live = useContext(RoomLive)

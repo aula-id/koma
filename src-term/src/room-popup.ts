@@ -22,6 +22,11 @@ export function moved(state: PopupState, draft: string, view: PopupView, directi
   return { draft, at: next, dismissed: false }
 }
 
+/** A dismissal lasts only until the draft changes: any other draft starts over closed. */
+export function settled(state: PopupState, draft: string): PopupState {
+  return state.dismissed && state.draft !== draft ? CLOSED : state
+}
+
 export function dismissed(draft: string, view: PopupView): PopupState {
   return { draft, at: view.selected, dismissed: true }
 }
