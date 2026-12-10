@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import type { LaneInfo, LandDryRun, RepoLandRow, SwarmStatus, SwarmTask } from "./room-link.ts"
-import { activityParts, countRows, findLane, goalRows, landCard, landSpec, phaseRows, taskMark, taskWord } from "./room-swarm.ts"
+import { activityParts, countRows, findLane, goalRows, loadRow, landCard, landSpec, phaseRows, taskMark, taskWord } from "./room-swarm.ts"
 
 const lane = (avatar: string, over: Partial<LaneInfo> = {}): LaneInfo => ({
   avatar, display: avatar, alias: avatar.slice(-2).toUpperCase(), role: "coder", lane: "work", phase: "idle", task: "", started_ms: 0, last_event_ms: 0, steps: 0, last_tool: "", error: "", ...over,
@@ -140,4 +140,21 @@ test("the running line counts what is happening and is empty when nothing is", (
   expect(activityParts(swarm([], { counts: counts({ total: 2, queued: 2 }) }))).toEqual([])
   expect(activityParts(swarm([], { counts: counts({}), scouts: [{ avatar: "a", summary: "x", status: "running" }, { avatar: "b", summary: "y", status: "running" }] }))).toEqual(["2 scouting"])
   expect(activityParts(undefined)).toEqual([])
+})
+
+test("the load line says builds, waiting and free memory, shortens to fit, and turns warn when memory is low", () => {
+  const load = (over: Partial<NonNullable<SwarmStatus["resources"]>> = {}) => swarm([], { resources: { slots: 2, busy: 2, waiting: 1, mem_available_gb: 3.14, low: false, ...over } })
+  expect(loadRow(load(), 60)).toEqual({ text: "load · builds 2/2 · 1 waiting · 3.1 GB free", tone: "dim" })
+  expect(loadRow(load(), 30)?.text).toBe("builds 2/2 · 1 wait · 3.1 GB")
+  expect(loadRow(load(), 14)?.text).toBe("2/2 builds · …")
+  expect(loadRow(load({ waiting: 0, busy: 1, low: true }), 60)).toEqual({ text: "load · builds 1/2 · 3.1 GB free", tone: "warn" })
+  expect(loadRow(load({ mem_available_gb: 0 }), 60)?.text).toBe("load · builds 2/2 · 1 waiting")
+  expect(loadRow(swarm([]), 60)).toBeUndefined()
+  expect(loadRow(undefined, 60)).toBeUndefined()
+})
+
+test("the goal box shows the load line after the counts, before the phases", () => {
+  const s = swarm([task("t1", "coding", "coder-bob")], { counts: counts({ total: 1, coding: 1 }), resources: { slots: 2, busy: 1, waiting: 0, mem_available_gb: 5, low: false } })
+  const rows = goalRows(s, 60).map((r) => r.text)
+  expect(rows.slice(0, 5)).toEqual(["coding 1 · integrated 0/1", "load · builds 1/2 · 5.0 GB free", "", "plan      ✓", "fan-out   1/1"])
 })

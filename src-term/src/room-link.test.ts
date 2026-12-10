@@ -306,3 +306,10 @@ test("swarmOf reads the repos and the task repo the daemon sends", () => {
   expect(s.tasks[0]!.repo).toBe("/w/api")
   expect(s.tasks[1]!.repo).toBeUndefined()
 })
+
+test("swarmOf reads the build load and leaves it out when the daemon sends none", () => {
+  const base = { phase: "fan-out", counts: {}, tasks: [], task_count: 0, merge_queue: [], queue_total: 0, integration: { branch: "", head: "", ahead: 0 } }
+  expect(swarmOf(base)!.resources).toBeUndefined()
+  const s = swarmOf({ ...base, resources: { slots: 2, busy: 1, waiting: 3, mem_available_gb: 3.1, low: true } })!
+  expect(s.resources).toEqual({ slots: 2, busy: 1, waiting: 3, mem_available_gb: 3.1, low: true })
+})

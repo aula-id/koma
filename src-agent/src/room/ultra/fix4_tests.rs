@@ -321,3 +321,14 @@ async fn a_tool_call_that_moves_the_swarm_sends_the_status_at_once_without_waiti
     assert!(seen.iter().any(|e| matches!(e, RoomEvent::Visible { author, text, .. } if author == "room" && text == "t1 integrated · 1/1")), "{seen:?}");
     let _ = handle.to_actor.send(ActorMsg::Shutdown);
 }
+
+#[test]
+fn the_status_carries_the_machine_load_and_leaves_it_out_when_unknown() {
+    let r = rig("fix4-load");
+    let s = swarm_of(&r);
+    let load = s.resources.clone().expect("the room fills the load in");
+    assert!(load.slots > 0 && !load.low);
+    assert_eq!(serde_json::to_value(&s).unwrap()["resources"]["slots"], load.slots);
+    let bare = SwarmStatus::default();
+    assert!(serde_json::to_value(&bare).unwrap().get("resources").is_none(), "no load, no field");
+}

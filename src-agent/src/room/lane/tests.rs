@@ -254,3 +254,16 @@ fn a_timeline_row_is_clipped_to_the_width() {
     assert!(line.chars().count() <= 60, "len {}: {line}", line.chars().count());
     assert!(line.ends_with('…'));
 }
+
+#[test]
+fn a_note_alone_never_wakes_the_chief_but_rides_with_the_next_turn() {
+    let mut inbox = Inbox::new();
+    inbox.push(Item::Note { text: "a build was killed".into() });
+    assert!(!inbox.has_pending(), "a note is not a reason to start a turn");
+    inbox.push(Item::ClerkFlag { avatar: "a".into(), severity: "warn".into(), note: "n".into() });
+    assert!(inbox.has_pending());
+    let items = inbox.drain();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].priority(), Priority::ClerkFlag);
+    assert_eq!(items[1].priority(), Priority::Note);
+}

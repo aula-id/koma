@@ -320,3 +320,11 @@ test("the room's own progress notes are dim lines in the chat, not a card with a
   const row = text.split("\n").find((l) => l.includes("Alice started t2"))!
   expect(row.trimStart().startsWith("Alice started t2")).toBe(true)
 })
+
+test("the goal box shows one dim load line from the daemon's resources", async () => {
+  const r = await open(120, 40, "", { swarm: { ...swarm, resources: { slots: 2, busy: 2, waiting: 1, mem_available_gb: 3.1, low: false } } })
+  const text = await r.shows("Plan: 3 tasks.")
+  await r.close()
+  // The goal box is narrow, so the line takes its shortest words.
+  expect(text).toContain("2/2 builds · 3.1G")
+})

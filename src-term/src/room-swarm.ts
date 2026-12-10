@@ -118,6 +118,26 @@ export function countRows(swarm: SwarmStatus | undefined, inner: number): GoalRo
   return rows
 }
 
+/**
+ * The one dim line about the machine's build load: `load · builds 2/2 · 1 waiting · 3.1 GB free`, in
+ * shorter words when the box is narrow. `warn` tone while memory is low. Undefined when the daemon sends no load.
+ */
+export function loadRow(swarm: SwarmStatus | undefined, inner: number): GoalRow | undefined {
+  const r = swarm?.resources
+  if (!r) return undefined
+  const free = r.mem_available_gb > 0 ? r.mem_available_gb.toFixed(1) : ""
+  const wait = (word: string) => (r.waiting > 0 ? [`${r.waiting} ${word}`] : [])
+  const variants = [
+    ["load", `builds ${r.busy}/${r.slots}`, ...wait("waiting"), ...(free ? [`${free} GB free`] : [])],
+    [`builds ${r.busy}/${r.slots}`, ...wait("wait"), ...(free ? [`${free} GB`] : [])],
+    [`${r.busy}/${r.slots} builds`, ...(free ? [`${free}G`] : [])],
+  ].map((v) => v.join(" · "))
+  const text = variants.find((v) => [...v].length <= inner) ?? clipText(variants[2]!, inner)
+  return { text, tone: r.low ? "warn" : "dim" }
+}
+
+const clipText = (text: string, max: number) => ([...text].length <= max ? text : `${[...text].slice(0, Math.max(1, max - 1)).join("")}…`)
+
 const ORDER = ["coding", "rework", "review", "review_passed", "testing", "conflict", "merging", "merge_ready"]
 const flight = (phase: string) => ORDER.indexOf(phase)
 const who = (owner: string) => owner.replace(/^code(?:r)?-/, "") || "—"
@@ -128,7 +148,8 @@ const who = (owner: string) => owner.replace(/^code(?:r)?-/, "") || "—"
  */
 export function goalRows(swarm: SwarmStatus | undefined, inner = 21): GoalRow[] {
   const pad = (a: string, b: string) => `${a.padEnd(10)}${b}`
-  const counts = countRows(swarm, inner)
+  const load = loadRow(swarm, inner)
+  const counts = [...countRows(swarm, inner), ...(load ? [load] : [])]
   const rows: GoalRow[] = counts.length ? [...counts, { text: "", tone: "dim" }] : []
   rows.push(...phaseRows(swarm).map((p): GoalRow => ({ text: pad(p.label, p.value), tone: p.tone === "fg" ? "fg" : p.tone })))
   if (!swarm) return rows

@@ -164,6 +164,7 @@ fn commit_lane(env: &GitEnv, op: &GitOp) -> R<Value> {
     if !by.is_empty() {
         message.push_str(&format!("\nKoma-By: {by}"));
     }
+    let mut restored = Vec::new();
     // The lock covers `add` and `commit` only. User hooks run inside it and are bounded by the 60 s op timeout.
     let outcome = locked(env, || {
         if committed_by(&path, &op.op_id) {
@@ -179,6 +180,7 @@ fn commit_lane(env: &GitEnv, op: &GitOp) -> R<Value> {
                 return Ok(false);
             }
         }
+        restored = restore_stray_lockfiles(&path, &owned_of(op))?;
         match gitx::commit_all(&path, &message)? {
             Some(_) => Ok(true),
             None if !from.is_empty() => Ok(false),
@@ -189,7 +191,40 @@ fn commit_lane(env: &GitEnv, op: &GitOp) -> R<Value> {
         let head = gitx::rev_parse(&path, "HEAD").unwrap_or_default();
         return Ok(json!({ "head": head, "base": op.arg("base"), "unchanged": true, "adds": 0, "dels": 0, "files": 0, "changed": [], "outside": [], "diff": "" }));
     }
-    Ok(commit_result(&path, op.arg("base"), &owned_of(op)))
+    let mut result = commit_result(&path, op.arg("base"), &owned_of(op));
+    if !restored.is_empty() {
+        result["restored"] = json!(restored);
+    }
+    Ok(result)
+}
+
+/// Lockfiles a package manager rewrites as a side effect of a build or an install.
+pub const LOCKFILES: [&str; 6] = ["package-lock.json", "bun.lockb", "bun.lock", "yarn.lock", "pnpm-lock.yaml", "Cargo.lock"];
+
+/// Put every changed lockfile that lies outside `owned` back to `HEAD` (a new one is deleted), so a
+/// side effect of a build never reaches the review or the diff check. Returns the files restored. A
+/// task that owns no paths owns the whole repo and keeps its lockfiles.
+pub fn restore_stray_lockfiles(path: &Path, owned: &[String]) -> R<Vec<String>> {
+    let mut restored = Vec::new();
+    if owned.is_empty() {
+        return Ok(restored);
+    }
+    for (code, rel) in gitx::status_files(path)? {
+        let name = rel.rsplit(['/', '\\']).next().unwrap_or("");
+        if !LOCKFILES.contains(&name) || owned.iter().any(|o| paths::contains(o, &rel)) {
+            continue;
+        }
+        let in_head = gitx::run_ok(path, &["cat-file", "-e", &format!("HEAD:{rel}")]).is_ok();
+        if in_head {
+            gitx::run_ok(path, &["checkout", "-q", "HEAD", "--", &rel])?;
+        } else if code == "??" {
+            std::fs::remove_file(path.join(&rel)).map_err(|e| format!("cannot restore {rel}: {e}"))?;
+        } else {
+            gitx::run_ok(path, &["rm", "-q", "-f", "--", &rel])?;
+        }
+        restored.push(rel);
+    }
+    Ok(restored)
 }
 
 /// Copy the files changed or added in worktree `from` into `to`. Build-cache folders and deletions are
@@ -334,7 +369,7 @@ pub fn resolve(env: &GitEnv, op: &GitOp) -> Option<Value> {
             let prefix = env.worktree_prefix();
             let worktree = gitx::worktree_list(&env.repo).iter().any(|w| w.path.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&prefix)));
             let branch = !gitx::refs_under(&env.repo, &format!("refs/heads/{}", env.branch_prefix())).is_empty();
-            (!worktree && !branch).then(|| json!({ "removed": 0 }))
+            (!worktree && !branch && !env.target_dir().exists()).then(|| json!({ "removed": 0 }))
         }
     }
 }

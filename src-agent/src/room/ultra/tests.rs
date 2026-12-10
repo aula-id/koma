@@ -628,6 +628,47 @@ fn edits_outside_the_owned_paths_are_an_automatic_reject_the_daemon_decides() {
     assert_eq!((votes[0].0.as_str(), votes[0].1.as_str()), ("daemon", "reject"));
 }
 
+#[test]
+fn a_lockfile_outside_the_owned_paths_is_put_back_before_the_commit_and_never_reaches_review() {
+    let mut r = rig("lockfile");
+    // A tracked lockfile and a tracked Cargo.lock, as a package manager would rewrite them.
+    std::fs::create_dir_all(r.repo.join("src-webgui")).expect("mkdir");
+    std::fs::write(r.repo.join("src-webgui/package-lock.json"), "{\"v\":1}\n").expect("write");
+    git(&r.repo, &["add", "."]);
+    git(&r.repo, &["commit", "-q", "-m", "lock"]);
+    r.set_target();
+    r.plan(one_task());
+    r.settle();
+    r.code("t1", &[("src/one/ok.txt", "ok"), ("src-webgui/package-lock.json", "{\"v\":2}\n"), ("Cargo.lock", "new\n")]);
+    r.settle();
+    // The daemon did not reject it as an edit outside the owned paths: it went to review.
+    let t = r.task("t1");
+    assert_eq!((t.phase.as_str(), t.review_round), (phase::REVIEW, 0), "{t:?}");
+    let wt = r.worktree_in(&t.owner.clone().expect("owner"), &t.repo);
+    assert_eq!(std::fs::read_to_string(wt.join("src-webgui/package-lock.json")).unwrap(), "{\"v\":1}\n");
+    assert!(!wt.join("Cargo.lock").exists());
+    let changed = git(&wt, &["diff", "--name-only", &format!("{}..HEAD", t.base_commit.clone().expect("base"))]);
+    assert_eq!(changed, "src/one/ok.txt");
+    assert!(r.notes.iter().any(|n| n.contains("lockfile changes outside the task put back") && n.contains("src-webgui/package-lock.json") && n.contains("Cargo.lock")), "{:?}", r.notes);
+}
+
+#[test]
+fn a_lockfile_inside_the_owned_paths_is_kept_and_a_task_with_no_paths_keeps_all() {
+    let dir = repo("lockowned");
+    std::fs::write(dir.join("package-lock.json"), "1\n").expect("write");
+    git(&dir, &["add", "."]);
+    git(&dir, &["commit", "-q", "-m", "lock"]);
+    std::fs::write(dir.join("package-lock.json"), "2\n").expect("write");
+    let owned = |p: &[&str]| p.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert!(crate::room::git::ops::restore_stray_lockfiles(&dir, &owned(&["package-lock.json"])).unwrap().is_empty());
+    assert!(crate::room::git::ops::restore_stray_lockfiles(&dir, &[]).unwrap().is_empty());
+    assert_eq!(std::fs::read_to_string(dir.join("package-lock.json")).unwrap(), "2\n");
+    let back = crate::room::git::ops::restore_stray_lockfiles(&dir, &owned(&["src"])).unwrap();
+    assert_eq!(back, vec!["package-lock.json".to_string()]);
+    assert_eq!(std::fs::read_to_string(dir.join("package-lock.json")).unwrap(), "1\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // ---- review ----
 
 #[test]

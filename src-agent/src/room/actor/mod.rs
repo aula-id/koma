@@ -1244,6 +1244,7 @@ impl RoomActor {
                 InboxItem::LaneResult { avatar, summary } => format!("{avatar} reported: {summary}"),
                 InboxItem::Wake { .. } => render("wake"),
                 InboxItem::CheckIn { .. } => render("checkin"),
+                InboxItem::Note { text } => format!("Note: {text}"),
             });
         }
         parts.join("\n\n")
@@ -1266,8 +1267,16 @@ impl RoomActor {
         self.admit();
         self.watch_budget();
         self.run_clerk();
+        self.note_heavy_kills();
         self.maybe_start_chief();
         self.emit_status();
+    }
+
+    /// Tell the chief, on its next turn, about a command the build watchdog killed. It does not wake the chief.
+    fn note_heavy_kills(&mut self) {
+        for text in crate::room::heavy::take_kill_notes() {
+            self.inbox.push(InboxItem::Note { text });
+        }
     }
 
     /// Start the proof check for every claim that is queued and has none yet. It runs off the actor's

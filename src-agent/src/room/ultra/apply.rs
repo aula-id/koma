@@ -145,7 +145,9 @@ fn committed(conn: &Connection, _shelf: &Shelf, task_id: &str, v: &Value) -> R<V
         let finding = format!("edits outside owned_paths ({}): {}. Revert them; ask the Chief if another task should own that file.", t.local_paths().join(", "), outside.join(", "));
         store::put_vote(conn, task_id, t.review_round, "daemon", "reject", &format!("auto:{finding}"))?;
     }
-    Ok(vec![task_note(&t, "committed", &head12, format!("{task_id} committed, now in review"))])
+    let restored: Vec<&str> = v.get("restored").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+    let tail = if restored.is_empty() { String::new() } else { format!(" (lockfile changes outside the task put back: {})", restored.join(", ")) };
+    Ok(vec![task_note(&t, "committed", &head12, format!("{task_id} committed, now in review{tail}"))])
 }
 
 fn commit_failed(conn: &Connection, registry: &Registry, task_id: &str, error: &str, kind: &str) -> R<Vec<Effect>> {

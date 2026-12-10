@@ -80,6 +80,17 @@ pub fn run_heavy_command(command: &str, dir: &Path, timeout: Duration) -> R<Ran>
     Ok(ran)
 }
 
+/// Point cargo at the room's one build folder for this repo, unless the environment already names one.
+/// Five worktrees then build into one folder instead of five.
+fn share_target_dir(cmd: &mut std::process::Command, worktree: &Path) {
+    if std::env::var_os("CARGO_TARGET_DIR").is_some() {
+        return;
+    }
+    if let Some(target) = super::target_dir_of_worktree(worktree) {
+        cmd.env("CARGO_TARGET_DIR", target);
+    }
+}
+
 fn run_inner(command: &str, dir: &Path, timeout: Duration, guard: Option<&crate::room::heavy::Guard>) -> R<Ran> {
     let started = Instant::now();
     #[cfg(test)]
@@ -100,6 +111,7 @@ fn run_inner(command: &str, dir: &Path, timeout: Duration, guard: Option<&crate:
     cmd.current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).env("GIT_TERMINAL_PROMPT", "0");
     if let Some(guard) = guard {
         guard.configure(&mut cmd);
+        share_target_dir(&mut cmd, dir);
     }
     let mut watch = guard.map(|g| g.watch());
     #[cfg(unix)]
@@ -152,6 +164,7 @@ fn run_inner(command: &str, dir: &Path, timeout: Duration, guard: Option<&crate:
     let text = crate::dto::chat::strip_ansi(&String::from_utf8_lossy(&bytes));
     let mut output = tail(&text, OUTPUT_CAP);
     if let Some(why) = &killed {
+        crate::room::heavy::record_kill(command, why);
         output = format!("{output}\n{why}");
     }
     Ok(Ran { exit_code: status.and_then(|s| s.code()), timed_out, output, millis: started.elapsed().as_millis(), killed })

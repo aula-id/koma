@@ -21,6 +21,7 @@ pub enum Priority {
     LaneResult,
     Wake,
     CheckIn,
+    Note,
 }
 
 /// Something the Chief should act on.
@@ -36,6 +37,8 @@ pub enum Item {
     Wake { work_id: String },
     /// A slow check-in while a batch runs healthily.
     CheckIn { work_id: String },
+    /// Something the Chief should know when it next runs. It never starts a turn by itself.
+    Note { text: String },
 }
 
 impl Item {
@@ -46,6 +49,7 @@ impl Item {
             Item::LaneResult { .. } => Priority::LaneResult,
             Item::Wake { .. } => Priority::Wake,
             Item::CheckIn { .. } => Priority::CheckIn,
+            Item::Note { .. } => Priority::Note,
         }
     }
 
@@ -92,8 +96,10 @@ impl Inbox {
         self.pending.push(Entry { seq, item });
     }
 
+    /// True when something that needs a chief turn waits. A [`Item::Note`] alone does not: it rides
+    /// along with the next turn something else starts.
     pub fn has_pending(&self) -> bool {
-        !self.pending.is_empty()
+        self.pending.iter().any(|e| !matches!(e.item, Item::Note { .. }))
     }
 
     /// True when an unread user message is waiting. The actor uses this to

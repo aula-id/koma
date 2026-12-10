@@ -119,6 +119,8 @@ fn retire_deletes_the_room_the_git_work_and_the_marker_and_leaves_no_refs() {
     make_lane(&f);
     let wt = f.env.worktree_path(&f.env.lane_worktree_name("alice")).unwrap();
     assert!(wt.is_dir());
+    let target = f.env.target_dir();
+    std::fs::create_dir_all(target.join("debug")).unwrap();
     git(&f.repo, &["branch", "ultra-keep"]); // the user's own branch survives
     let stopped = RefCell::new(Vec::new());
     let rows = RefCell::new(Vec::new());
@@ -128,6 +130,7 @@ fn retire_deletes_the_room_the_git_work_and_the_marker_and_leaves_no_refs() {
 
     assert!(!f.room_dir.exists(), "the room directory is gone");
     assert!(!wt.exists(), "the worktree is gone");
+    assert!(!target.exists(), "the shared build folder is gone");
     let branches = git(&f.repo, &["for-each-ref", "--format=%(refname)", "refs/heads"]);
     assert!(!branches.contains("ultra/"), "no ultra branch remains: {branches}");
     assert!(branches.contains("refs/heads/ultra-keep") && branches.contains("refs/heads/main"));
@@ -180,4 +183,19 @@ fn an_unknown_next_preset_is_refused_before_anything_is_touched() {
     assert!(retire(&ctx, &host, Some("nope")).is_err());
     assert!(f.room_dir.exists());
     assert_eq!(entry::read_mark(&f.parent_dir).unwrap().wiping, None);
+}
+
+#[test]
+fn the_shared_build_folder_is_per_room_and_per_repo_and_found_from_a_worktree() {
+    let env = crate::room::git::GitEnv::new("/r".into(), "abcd1234".into(), "/wt".into());
+    assert_eq!(env.target_dir(), std::path::PathBuf::from("/wt/.target-abcd1234-main"));
+    let other = env.clone().for_repo("rpx/player");
+    let slug = other.slug.clone();
+    assert_eq!(other.target_dir(), std::path::PathBuf::from(format!("/wt/.target-abcd1234-{slug}")));
+    for e in [&env, &other] {
+        for name in [e.lane_worktree_name("Alice"), e.test_worktree_name(), e.int_worktree_name()] {
+            assert_eq!(crate::room::git::target_dir_of_worktree(&e.worktree_path(&name).unwrap()), Some(e.target_dir()), "{name}");
+        }
+    }
+    assert_eq!(crate::room::git::target_dir_of_worktree(std::path::Path::new("/home/me/project")), None);
 }

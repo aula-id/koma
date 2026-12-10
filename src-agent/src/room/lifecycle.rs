@@ -150,6 +150,11 @@ pub fn destroy_git(db: &Path) -> Result<usize, String> {
 /// Remove this room's worktrees and `ultra/<room8>/*` branches from one repo, under its lock. Returns the
 /// worktrees removed. A repo that is gone from disk has nothing to remove.
 pub fn destroy_repo(env: &crate::room::git::GitEnv) -> Result<usize, String> {
+    // The room's shared build output goes with it (it can be many GB).
+    let target = env.target_dir();
+    if target.exists() {
+        retry(|| std::fs::remove_dir_all(&target).map_err(|e| format!("deleting {}: {e}", target.display())))?;
+    }
     if !crate::gitx::is_repo(&env.repo) {
         return Ok(0);
     }

@@ -715,7 +715,9 @@ impl Coordinator {
     /// The swarm picture for the status frame. `None` in a room with no daemon git.
     pub fn swarm_status(&self) -> Option<Box<crate::room::ultra::swarm::SwarmStatus>> {
         self.room_git.as_ref()?;
-        self.store.with_tx(crate::room::ultra::swarm::build).ok().flatten().map(Box::new)
+        let mut status = self.store.with_tx(crate::room::ultra::swarm::build).ok().flatten()?;
+        status.resources = Some((&crate::room::heavy::resources()).into());
+        Some(Box::new(status))
     }
 
     // ---- the user's inputs to the swarm (`/tasks`). User frames only: `call` has no arm for them. ----
@@ -978,8 +980,13 @@ impl Coordinator {
             Some(w) => Some(w),
             None => store::latest_work(conn)?,
         };
+        let load = crate::room::heavy::resources();
+        let resources = json!({
+            "slots": load.slots, "busy": load.busy, "waiting": load.waiting,
+            "mem_available_gb": load.mem_available_gb, "events": load.events,
+        });
         Ok((
-            json!({ "confirmationQueue": queue, "openGoals": self.open_goals()?, "work": work }),
+            json!({ "confirmationQueue": queue, "openGoals": self.open_goals()?, "work": work, "resources": resources }),
             Vec::new(),
         ))
     }

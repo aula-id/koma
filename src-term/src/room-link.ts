@@ -100,6 +100,8 @@ export type SwarmTask = {
   /** The repo this task lives in. Absent in a room with one repo. */
   repo?: string
 }
+/** The machine's build load: how many heavy commands (builds, test runs) may run, run and wait; the free memory. */
+export type SwarmResources = { slots: number; busy: number; waiting: number; mem_available_gb: number; low: boolean }
 export type SwarmCounts = { total: number; queued: number; coding: number; review: number; test: number; merge: number; integrated: number; dropped: number; held?: number }
 /** What the swarm layout draws: the phase bar's counts, a window of tasks (at most 64), the merge queue (at most 32). */
 export type SwarmStatus = {
@@ -119,6 +121,8 @@ export type SwarmStatus = {
   scouts?: ScoutRun[]
   /** Something is integrated and not landed yet. False hides the Land row. Older daemons say nothing (read as true). */
   landable?: boolean
+  /** The build load of the machine. Absent from older daemons. */
+  resources?: SwarmResources
 }
 /** One scouting run: who, what (first line of the ask) and how it stands. */
 export type ScoutRun = { avatar: string; summary: string; status: "running" | "done" | "failed" }
@@ -205,6 +209,8 @@ export function swarmOf(v: unknown): SwarmStatus | undefined {
     avatar: String(x.avatar ?? ""), summary: String(x.summary ?? "").slice(0, 80),
     status: x.status === "done" ? "done" : x.status === "failed" ? "failed" : "running",
   }))
+  const res = r.resources && typeof r.resources === "object" ? r.resources as Record<string, unknown> : null
+  const resources: SwarmResources | undefined = res ? { slots: num(res.slots), busy: num(res.busy), waiting: num(res.waiting), mem_available_gb: num(res.mem_available_gb), low: res.low === true } : undefined
   return {
     phase: String(r.phase ?? "plan"),
     counts: { total: num(c.total), queued: num(c.queued), coding: num(c.coding), review: num(c.review), test: num(c.test), merge: num(c.merge), integrated: num(c.integrated), dropped: num(c.dropped), held: num(c.held) },
@@ -218,6 +224,7 @@ export function swarmOf(v: unknown): SwarmStatus | undefined {
     ...(repos.length ? { repos } : {}),
     ...(scouts.length ? { scouts } : {}),
     landable: r.landable !== false,
+    ...(resources ? { resources } : {}),
   }
 }
 

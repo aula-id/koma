@@ -562,6 +562,9 @@ fn status_reports_the_work_queue_and_open_goals() {
     assert_eq!(v["work"]["key"], "g1");
     assert_eq!(v["confirmationQueue"].as_array().expect("queue").len(), 1);
     assert_eq!(v["openGoals"], json!(["Map login"]));
+    let load = &v["resources"];
+    assert!(load["slots"].as_u64().is_some_and(|n| n > 0) && load["busy"].is_u64() && load["waiting"].is_u64());
+    assert!(load["mem_available_gb"].is_f64() && load["events"].is_array());
 }
 
 #[test]

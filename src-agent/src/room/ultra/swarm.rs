@@ -118,6 +118,27 @@ fn is_zero(n: &usize) -> bool {
     *n == 0
 }
 
+/// The machine's load from heavy commands: what the terminal's one dim "load" line shows.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SwarmResources {
+    /// How many builds or test runs may run at once on the machine.
+    pub slots: usize,
+    /// How many hold a slot now.
+    pub busy: usize,
+    /// How many wait for one.
+    pub waiting: usize,
+    /// Free memory in GB. Zero when unknown.
+    pub mem_available_gb: f64,
+    /// Memory is short: one build at a time, and no new coder starts.
+    pub low: bool,
+}
+
+impl From<&crate::room::heavy::Resources> for SwarmResources {
+    fn from(r: &crate::room::heavy::Resources) -> Self {
+        SwarmResources { slots: r.slots, busy: r.busy, waiting: r.waiting, mem_available_gb: r.mem_available_gb, low: r.low }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SwarmStatus {
     /// `plan`, `fan-out`, `review`, `test`, `integrate`, `done` or `landed`.
@@ -142,6 +163,10 @@ pub struct SwarmStatus {
     /// Something is integrated and not landed yet: `/land` has work to do. The terminal hides the Land row when false.
     #[serde(default)]
     pub landable: bool,
+    /// The machine's build load. The room fills it in (see `Coordinator::swarm_status`); the reader of
+    /// the tables does not know it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resources: Option<SwarmResources>,
 }
 
 fn title_of(text: &str) -> String {
@@ -297,6 +322,7 @@ pub fn build(conn: &Connection) -> R<Option<SwarmStatus>> {
         // Scouting is a nicety: a database without the work tables (a bare swarm one) just has none.
         scouts: scouts(conn).unwrap_or_default(),
         landable,
+        resources: None,
     }))
 }
 

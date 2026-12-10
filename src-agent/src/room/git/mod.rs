@@ -16,7 +16,7 @@ pub mod ops;
 pub mod testrun;
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -86,6 +86,13 @@ impl GitEnv {
         Ok(self.worktrees_dir.join(name))
     }
 
+    /// The build output folder every worktree of this room shares for this repo, next to the worktrees:
+    /// `.target-<room8>-<slug>` (`main` for the repo `"."`).
+    pub fn target_dir(&self) -> PathBuf {
+        let slug = if self.slug.is_empty() { "main" } else { self.slug.as_str() };
+        self.worktrees_dir.join(format!(".target-{}-{slug}", self.room8))
+    }
+
     /// The detached worktree the candidate is built and tested in.
     pub fn test_worktree_name(&self) -> String {
         format!("{}test{}", self.worktree_prefix(), self.suffix())
@@ -100,6 +107,17 @@ impl GitEnv {
     pub fn worktree_prefix(&self) -> String {
         format!("ultra-{}-", self.room8)
     }
+}
+
+/// The shared build output folder for a room worktree, read from the worktree's own name
+/// (`ultra-<room8>-<lane>[.<slug>]`, see [`GitEnv::lane_worktree_name`]). `None` for any other folder.
+pub fn target_dir_of_worktree(worktree: &Path) -> Option<PathBuf> {
+    let name = worktree.file_name()?.to_str()?;
+    let rest = name.strip_prefix("ultra-")?;
+    let room8 = rest.get(..8).filter(|r| r.bytes().all(|b| b.is_ascii_alphanumeric()))?;
+    let lane = rest.get(8..)?.strip_prefix('-')?;
+    let slug = lane.rsplit_once('.').map_or("main", |(_, slug)| slug);
+    Some(worktree.parent()?.join(format!(".target-{room8}-{slug}")))
 }
 
 /// A short, stable, path-safe name for a repo id: its last 20 characters made of `[a-z0-9-]`, then `-`

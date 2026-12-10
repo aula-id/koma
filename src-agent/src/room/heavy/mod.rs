@@ -22,7 +22,8 @@ mod tests;
 
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub use classify::is_heavy;
@@ -98,6 +99,79 @@ pub fn hold_new_coder(coding: usize) -> bool {
     }
 }
 
+/// How many recent throttle and kill events the status keeps.
+const EVENT_KEEP: usize = 3;
+/// How many kill notes wait for the chief before the oldest is dropped.
+const NOTE_KEEP: usize = 5;
+
+/// Heavy commands waiting for a slot in this process.
+static WAITING: AtomicUsize = AtomicUsize::new(0);
+/// The last few throttle and kill events, oldest first.
+static EVENTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// Kill notes the room has not yet handed to the chief.
+static NOTES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn push_capped(list: &Mutex<Vec<String>>, text: String, keep: usize) {
+    let mut list = list.lock().unwrap_or_else(|e| e.into_inner());
+    list.push(text);
+    let extra = list.len().saturating_sub(keep);
+    list.drain(..extra);
+}
+
+/// Remember that a heavy command had to wait for a slot.
+fn record_throttle(waited: Duration, timed_out: bool) {
+    let text = if timed_out { format!("no build slot in {} s, ran anyway", waited.as_secs()) } else { format!("waited {} s for a build slot", waited.as_secs()) };
+    push_capped(&EVENTS, text, EVENT_KEEP);
+}
+
+/// Remember that the watchdog killed `command`, and queue a note for the chief.
+pub fn record_kill(command: &str, why: &str) {
+    let first = command.lines().next().unwrap_or("").trim();
+    let short: String = first.chars().take(60).collect();
+    push_capped(&EVENTS, format!("killed `{short}`: {why}"), EVENT_KEEP);
+    let note = format!("The build watchdog killed `{short}` ({why}). Ask the coder to run a lighter command, or to build one crate or test at a time.");
+    push_capped(&NOTES, note, NOTE_KEEP);
+}
+
+/// The kill notes queued since the last call. The room puts them in the chief's inbox without waking it.
+pub fn take_kill_notes() -> Vec<String> {
+    std::mem::take(&mut *NOTES.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// What the machine is doing for heavy commands, for the status the chief and the terminal read.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Resources {
+    pub slots: usize,
+    pub busy: usize,
+    pub waiting: usize,
+    /// Free memory in GB, one decimal. Zero when unknown.
+    pub mem_available_gb: f64,
+    pub low: bool,
+    /// The last throttle and kill events, oldest first, at most three.
+    pub events: Vec<String>,
+}
+
+/// Build [`Resources`] from readings.
+pub fn resources_from(machine: &Machine, slots: usize, busy: usize, waiting: usize, events: Vec<String>) -> Resources {
+    let gb = machine.available.map_or(0.0, |a| (a as f64 / GB * 10.0).round() / 10.0);
+    Resources { slots, busy, waiting, mem_available_gb: gb, low: is_low(machine.available, machine.total), events }
+}
+
+/// [`Resources`] now. Tests never read the real machine or its lock files.
+pub fn resources() -> Resources {
+    let events = EVENTS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let waiting = WAITING.load(Ordering::Relaxed);
+    #[cfg(test)]
+    {
+        resources_from(&Machine { cores: 8, total: 16 << 30, available: Some(8 << 30) }, 2, 0, waiting, events)
+    }
+    #[cfg(not(test))]
+    {
+        let limiter = limiter();
+        resources_from(&Machine::probe(), limiter.slots, limiter.pool.busy(), waiting, events)
+    }
+}
+
 /// The machine's limiter, built once per process.
 struct Limiter {
     pool: SlotPool,
@@ -132,10 +206,15 @@ pub struct Guard {
 pub fn enter() -> Guard {
     let lim = limiter();
     let started = Instant::now();
+    WAITING.fetch_add(1, Ordering::Relaxed);
     let (permit, timed_out) = lim.pool.acquire(lim.wait, || {
         let low = is_low(Machine::probe().available, lim.total);
         if low { 1 } else { lim.slots }
     });
+    WAITING.fetch_sub(1, Ordering::Relaxed);
+    if timed_out || started.elapsed() >= Duration::from_secs(1) {
+        record_throttle(started.elapsed(), timed_out);
+    }
     let budget = budget_bytes(lim.total, lim.slots, std::env::var(MEM_ENV).ok().as_deref());
     Guard { _permit: permit, waited: started.elapsed(), timed_out, cores: lim.cores, slots: lim.slots, budget }
 }
