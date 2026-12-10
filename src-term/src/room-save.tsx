@@ -32,12 +32,16 @@ export function draftFacts(proposal: Proposal): string[] {
  * A proposal that carries a brief shows all of it, because that text will end up in a system
  * prompt. A brief taller than its window scrolls (PgUp/PgDn), and Yes is ignored, with a flash,
  * until the last row has been shown. No and Esc are never held back.
+ *
+ * With `onEdit`, a minion proposal also answers `e`: the caller opens the manual form with the
+ * draft in it, so the user fixes one field instead of declining and asking again.
  */
-export function SaveOverlay({ theme, proposal, onAnswer }: { theme: Theme; proposal: Proposal; onAnswer: (yes: boolean) => void }) {
+export function SaveOverlay({ theme, proposal, onAnswer, onEdit }: { theme: Theme; proposal: Proposal; onAnswer: (yes: boolean) => void; onEdit?: () => void }) {
   const { width, height } = useTerminalDimensions()
   const [offset, setOffset] = useState(0)
   const [flash, setFlash] = useState("")
   const brief = briefOf(proposal)
+  const editable = Boolean(onEdit) && proposal.what === "minion"
   const facts = draftFacts(proposal)
   const room = Math.max(10, width - 8)
   const rows = useMemo(() => (brief ? wrapBrief(brief, room) : []), [brief, room])
@@ -51,8 +55,8 @@ export function SaveOverlay({ theme, proposal, onAnswer }: { theme: Theme; propo
     ],
     no,
     yes,
-    keys: brief && rows.length > 3 ? "enter answers · tab switches · y saves · esc discards · pgup/pgdn reads" : "enter answers · tab switches · y saves · esc discards",
-  }), [proposal, facts, no, yes, brief, rows.length])
+    keys: `enter answers · tab switches · y saves · esc discards${editable ? " · e edits" : ""}${brief && rows.length > 3 ? " · pgup/pgdn reads" : ""}`,
+  }), [proposal, facts, no, yes, brief, rows.length, editable])
   // The overlay keeps its lines, chips and hint on screen; the brief takes what is left of its 60%.
   const used = brief ? overlayWrapped(spec, width).length : 0
   const visible = Math.max(3, Math.min(14, overlayCap(height) - OVERLAY_CHROME - used - 2))
@@ -64,7 +68,9 @@ export function SaveOverlay({ theme, proposal, onAnswer }: { theme: Theme; propo
     onAnswer(isYes)
   }
   useKeyboard((key) => {
-    if (!brief || key.eventType === "release") return
+    if (key.eventType === "release") return
+    if (editable && key.name === "e" && !key.ctrl && !key.meta) { onEdit!(); return }
+    if (!brief) return
     const moved = scrollOffset(offset, key, rows.length, visible)
     if (moved !== null) {
       setOffset(moved)

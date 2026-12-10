@@ -454,21 +454,26 @@ async fn a_chiefs_proposal_reaches_the_client_and_its_answer_reaches_the_chief()
 }
 
 #[tokio::test]
-async fn one_proposal_is_open_at_a_time_across_budget_and_minion_cards_and_a_decide_is_single_use() {
+async fn proposals_come_up_one_at_a_time_in_order_and_a_decide_is_single_use() {
     let tmp = Tmp::new("wire-one-open");
     let mut bench = ultra_bench(&tmp);
     let (mut r, mut w, mut reader, _) = bench.attach().await;
     let edit = |v: f64| vec![BudgetEdit::All { field: Field::Hard, value: Some(v) }];
     write(&mut w, &RoomClient::ProposeBudget { edits: edit(40.0) }).await;
     let RoomServer::Proposal { id: first, base_revision: first_rev, .. } = next_matching(&mut r, &mut reader, |f| matches!(f, RoomServer::Proposal { .. })).await else { unreachable!() };
+    // The minion card waits behind the budget card: the user only gets a notice now.
     write(&mut w, &RoomClient::ProposeMinion { draft: red("red-z") }).await;
-    let replaced = next_matching(&mut r, &mut reader, |f| matches!(f, RoomServer::ProposalClosed { .. })).await;
-    assert_eq!(replaced, RoomServer::ProposalClosed { id: first.clone(), outcome: "replaced".into() });
-    let RoomServer::Proposal { id: second, base_revision, .. } = next_matching(&mut r, &mut reader, |f| matches!(f, RoomServer::Proposal { .. })).await else { unreachable!() };
-    // The replaced budget card can no longer save anything.
+    let queued = next_matching(&mut r, &mut reader, |f| matches!(f, RoomServer::Proposal { .. } | RoomServer::Notice { .. })).await;
+    assert!(matches!(queued, RoomServer::Notice { ref text } if text.starts_with("Queued")), "{queued:?}");
+    // Yes on the first: it saves and the second comes up behind it.
+    write(&mut w, &RoomClient::Decide { id: first.clone(), yes: true, base_revision: first_rev.clone() }).await;
+    assert_eq!(next_matching(&mut r, &mut reader, |f| matches!(f, RoomServer::ProposalClosed { .. })).await, RoomServer::ProposalClosed { id: first.clone(), outcome: "saved".into() });
+    assert!(tmp.ultra().join("budget.toml").exists());
+    let RoomServer::Proposal { id: second, base_revision, what, .. } = next_matching(&mut r, &mut reader, |f| matches!(f, RoomServer::Proposal { .. })).await else { unreachable!() };
+    assert_eq!(what, "minion");
+    // The first card can save nothing twice.
     write(&mut w, &RoomClient::Decide { id: first.clone(), yes: true, base_revision: first_rev }).await;
     assert_eq!(next_matching(&mut r, &mut reader, |f| matches!(f, RoomServer::ProposalClosed { .. })).await, RoomServer::ProposalClosed { id: first, outcome: "expired".into() });
-    assert!(!tmp.ultra().join("budget.toml").exists());
     // The live one saves once; a second Decide finds nothing.
     write(&mut w, &RoomClient::Decide { id: second.clone(), yes: true, base_revision: base_revision.clone() }).await;
     assert_eq!(next_matching(&mut r, &mut reader, |f| matches!(f, RoomServer::ProposalClosed { .. })).await, RoomServer::ProposalClosed { id: second.clone(), outcome: "saved".into() });

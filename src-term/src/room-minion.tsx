@@ -8,7 +8,7 @@ import { ConfirmOverlay, PanelOverlay } from "./room-overlay.tsx"
 import { ModelChooser } from "./room-model.tsx"
 import { sizeLabel } from "./room-brief.ts"
 import type { DraftResult, MinionBrief, MinionDraft, MinionsPage, ModelChoice, Proposal } from "./room-link.ts"
-import { ALWAYS_TOOL, LOCKED, TOOL_ROWS, addedLine, blockers, briefError, discardTitle, draftOf, editForm, errorsFor, fieldValue, fieldsOf, filterTools, freshCheck, isDirty, kindOf, lockGlyph, modelOptions, moveField, nameError, newForm, pageStart, rebase, rowLine, toggleTool, toolWindow, type Field, type Form, type Mode } from "./room-minion.ts"
+import { ALWAYS_TOOL, LOCKED, TOOL_ROWS, addedLine, blockers, briefError, discardTitle, draftOf, editForm, errorsFor, formFromDraft, fieldValue, fieldsOf, filterTools, freshCheck, isDirty, kindOf, lockGlyph, modelOptions, moveField, nameError, newForm, pageStart, rebase, rowLine, toggleTool, toolWindow, type Field, type Form, type Mode } from "./room-minion.ts"
 
 const LABELS: Record<Field, string> = { name: "Name", brief: "Brief", tools: "Tools", chat: "Chat", work: "Work", save: "Save for every project…" }
 const bytesOf = (s: string) => sizeLabel(new TextEncoder().encode(s).length)
@@ -34,9 +34,12 @@ export function formHint(mode: Mode, field: Field, blocked: boolean): string {
  * the shared save prompt (No by default) answers it; No returns to the form with everything intact,
  * and the form closes only when the daemon reports the proposal saved (`saved` moves).
  */
-export function MinionPanel({ theme, preset = "", page, loaded, check, saved = 0, choices, notice, proposal, onList, onGet, onDraft, onPropose, onRemove, onDecide, onModel, onBack, onDrop }: {
+export function MinionPanel({ theme, preset = "", prefill = null, onPrefilled = () => {}, page, loaded, check, saved = 0, choices, notice, proposal, onList, onGet, onDraft, onPropose, onRemove, onDecide, onModel, onBack, onDrop }: {
   theme: Theme
   preset?: string
+  /** A chief's minion proposal the user chose to edit: the form opens with it, once the kinds are known. */
+  prefill?: MinionDraft | null
+  onPrefilled?: () => void
   page: MinionsPage | null
   loaded: MinionBrief | null
   check: DraftResult | null
@@ -101,6 +104,14 @@ export function MinionPanel({ theme, preset = "", page, loaded, check, saved = 0
     const narrowed = loaded.tools && loaded.tools.length < all.length ? all.filter((t) => loaded.tools!.includes(t)) : null
     setForm(rebase({ ...form, brief: loaded.brief, tools: narrowed }))
   }, [loaded, form?.editing])
+
+  // A draft to edit opens the form as soon as the page, and with it the kinds, has arrived.
+  useEffect(() => {
+    if (!prefill || !page || !kinds.some((k) => k.kind === prefill.kind)) return
+    brief.current = prefill.brief ?? ""
+    setForm(formFromDraft(prefill, kinds, choices))
+    onPrefilled()
+  }, [prefill, page])
 
   // The daemon saved the proposal: only now does the form go away.
   useEffect(() => {

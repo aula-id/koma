@@ -4,7 +4,7 @@
 //! The room's session overlay is never read or written here. A saved choice reaches the other
 //! rooms through the store's files, on their next 1 s tick.
 
-use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -18,15 +18,22 @@ use crate::room::ultra::budget::{BudgetEdit, BudgetProposal};
 use crate::room::ultra::preset_store::{Change, Proposal, StoreError};
 use crate::room::ultra::proposer::{ProposalNote, Proposed, Proposer};
 use crate::room::ultra::PLAN_REFUSAL;
-use crate::room::wire::RoomServer;
+use crate::room::wire::{ModelChoice, RoomServer};
 
 /// How long a proposal waits for its answer. A later answer is refused and nothing is written.
 pub const PROPOSAL_TTL: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Default)]
 pub(super) struct UltraBook {
-    pending: Mutex<HashMap<String, Pending>>,
+    /// Open proposals in the order they were made. The first one is on screen; the others wait.
+    pending: Mutex<VecDeque<Queued>>,
     seq: AtomicU64,
+}
+
+/// One proposal in the queue, with the card it shows.
+pub(super) struct Queued {
+    note: ProposalNote,
+    pending: Pending,
 }
 
 /// What a proposal would write.
@@ -56,14 +63,24 @@ pub(super) struct Pending {
 }
 
 impl UltraBook {
-    /// Open a proposal: give it an id, and close every other one, because only one is open at a
-    /// time (§3.7). A proposal that waited past [`PROPOSAL_TTL`] is closed the same way.
+    fn queue(&self) -> std::sync::MutexGuard<'_, VecDeque<Queued>> {
+        self.pending.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Open a proposal: give it an id and put it at the back. Only one card is on screen at a
+    /// time (§3.7): `shown` says whether this one is it, or waits for the ones before it. A
+    /// proposal that waited past [`PROPOSAL_TTL`] on screen is closed when answered.
     pub(super) fn open(&self, mut note: ProposalNote, pending: Pending) -> Proposed {
         note.id = format!("p{:x}-{:x}", self.seq.fetch_add(1, Ordering::Relaxed), nanos());
-        let mut map = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-        let replaced: Vec<String> = map.drain().map(|(id, _)| id).collect();
-        map.insert(note.id.clone(), pending);
-        Proposed { note, replaced }
+        let mut queue = self.queue();
+        let shown = queue.is_empty();
+        queue.push_back(Queued { note: note.clone(), pending });
+        Proposed { note, replaced: Vec::new(), shown }
+    }
+
+    /// The card on screen now, for a terminal that connects or asks again.
+    pub(super) fn current(&self) -> Option<ProposalNote> {
+        self.queue().front().map(|q| q.note.clone())
     }
 }
 
@@ -142,10 +159,13 @@ impl ModelBook {
     /// an ultra book. Each choice carries id, name, model_id, provider, available, reason.
     pub fn list_models_json(&self) -> Result<String, String> {
         let _ = self.ultra.as_ref().ok_or("this room has no model list for the chief")?;
-        let body = serde_json::json!({
-            "choices": self.choices(),
-            "lanes": self.lanes(),
-        });
+        // `available` is always spelled out here: the wire leaves it off a usable row.
+        let choices: Vec<_> = self
+            .choices()
+            .into_iter()
+            .map(|c| serde_json::json!({ "id": c.id, "name": c.name, "model_id": c.model_id, "provider": c.provider, "available": c.available, "reason": c.reason }))
+            .collect();
+        let body = serde_json::json!({ "choices": choices, "lanes": self.lanes() });
         serde_json::to_string(&body).map_err(|e| e.to_string())
     }
 
@@ -195,7 +215,7 @@ impl ModelBook {
     /// The lane model a registered, usable choice stands for, and the name to show for it.
     pub(super) fn lane_choice(&self, avatar: &str, kind: LaneKind, choice: &str) -> Result<(LaneModel, String), String> {
         let user = self.registry.user_source().ok_or("this room has no global store")?;
-        let (picked, provider_uuid) = self.choices.iter().find(|(c, _)| c.id == choice).ok_or("That model isn't registered.")?;
+        let (picked, provider_uuid) = self.pick_choice(choice)?;
         if !picked.available {
             return Err(picked.reason.clone().unwrap_or_else(|| PLAN_REFUSAL.to_string()));
         }
@@ -207,6 +227,29 @@ impl ModelBook {
             effort,
         };
         Ok((model, picked.name.clone()))
+    }
+
+    /// The one registered choice `wanted` stands for: its id, its model id or its display name,
+    /// without regard to case. An id that matches exactly wins; otherwise the name or model id must
+    /// match one choice only. The `Err` lists what to pick from, so the chief can repair the call.
+    fn pick_choice(&self, wanted: &str) -> Result<&(ModelChoice, String), String> {
+        let wanted = wanted.trim();
+        let same = |a: &str| a.eq_ignore_ascii_case(wanted);
+        let by_id: Vec<_> = self.choices.iter().filter(|(c, _)| same(&c.id)).collect();
+        let found = if by_id.len() == 1 {
+            by_id
+        } else {
+            self.choices.iter().filter(|(c, _)| same(&c.id) || same(&c.model_id) || same(&c.name)).collect()
+        };
+        let listed = |rows: &[&(ModelChoice, String)]| rows.iter().map(|(c, _)| format!("{} ({}, {})", c.id, c.name, c.provider)).collect::<Vec<_>>().join("; ");
+        match found.as_slice() {
+            [one] => Ok(one),
+            [] => {
+                let all: Vec<_> = self.choices.iter().collect();
+                Err(format!("'{wanted}' isn't a registered model. Valid ids: {}.", listed(&all)))
+            }
+            many => Err(format!("'{wanted}' matches more than one model, so use one id: {}.", listed(many))),
+        }
     }
 
     /// A dry run of the panel's edits: what is wrong with them, if anything. Writes nothing.
@@ -243,7 +286,7 @@ impl ModelBook {
     /// Close every open proposal of the store (a goal's raise opened instead). Returns their ids.
     pub fn close_proposals(&self) -> Vec<String> {
         let Some(ultra) = &self.ultra else { return Vec::new() };
-        ultra.pending.lock().unwrap_or_else(|e| e.into_inner()).drain().map(|(id, _)| id).collect()
+        ultra.queue().drain(..).map(|q| q.note.id).collect()
     }
 
     /// `budget.toml` as it is now, for the room to take into force.
@@ -262,7 +305,61 @@ impl ModelBook {
     /// [`ModelBook::decide`], and the line to tell the chief when it was the chief's proposal.
     pub fn decide_noting(&self, id: &str, yes: bool, base_revision: &str) -> (Vec<RoomServer>, Option<String>) {
         let Some(ultra) = &self.ultra else { return (vec![notice("this room has no proposals")], None) };
-        let taken = ultra.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+        let (taken, was_shown) = {
+            let mut queue = ultra.queue();
+            // Only the card on screen can be answered; one still waiting has not been shown yet.
+            match queue.front().is_some_and(|q| q.note.id == id) {
+                true => (queue.pop_front().map(|q| q.pending), true),
+                false => (None, false),
+            }
+        };
+        let (mut frames, told) = self.decide_taken(id, taken, yes, base_revision);
+        if was_shown {
+            frames.extend(self.show_next(ultra));
+        }
+        (frames, told)
+    }
+
+    /// The next waiting proposal comes on screen: its check is redone first, so a save just made
+    /// does not leave it stale. One that no longer holds is closed and the one after it is tried.
+    fn show_next(&self, ultra: &UltraBook) -> Vec<RoomServer> {
+        let mut queue = ultra.queue();
+        let mut frames = Vec::new();
+        while let Some(head) = queue.front_mut() {
+            match self.refresh_head(head) {
+                Ok(()) => {
+                    head.pending.made = Instant::now();
+                    frames.push(RoomServer::from(head.note.clone()));
+                    break;
+                }
+                Err(why) => {
+                    let gone = queue.pop_front().map(|q| q.note.id).unwrap_or_default();
+                    frames.push(closed(&gone, "stale"));
+                    frames.push(notice(why));
+                }
+            }
+        }
+        frames
+    }
+
+    /// Check a queued save again against the files as they are now, before it is shown.
+    fn refresh_head(&self, head: &mut Queued) -> Result<(), String> {
+        let Held::Model(old) = &head.pending.held else { return Ok(()) };
+        let user = self.registry.user_source().ok_or("this room has no global store")?;
+        let route = user.route();
+        let fresh = user.store().check(self.registry.base(), &old.change, &|lm| route.check(lm)).map_err(|e| e.to_string())?;
+        head.note.base_revision = fresh.base_revision.clone();
+        head.note.warnings = fresh.warnings.clone();
+        head.pending.held = Held::Model(fresh);
+        Ok(())
+    }
+
+    /// The card on screen now, if any.
+    pub fn current_proposal(&self) -> Option<RoomServer> {
+        self.ultra.as_ref()?.current().map(RoomServer::from)
+    }
+
+    fn decide_taken(&self, id: &str, taken: Option<Pending>, yes: bool, base_revision: &str) -> (Vec<RoomServer>, Option<String>) {
         let Some(pending) = taken else {
             return (vec![closed(id, "expired"), notice("That proposal is no longer open. Ask again.")], None);
         };
@@ -342,7 +439,8 @@ impl ModelBook {
     /// Make every open proposal look `by` older.
     pub(super) fn age_proposals(&self, by: Duration) {
         if let Some(ultra) = &self.ultra {
-            for p in ultra.pending.lock().unwrap().values_mut() {
+            for q in ultra.queue().iter_mut() {
+                let p = &mut q.pending;
                 p.made = p.made.checked_sub(by).unwrap_or(p.made);
             }
         }

@@ -187,7 +187,7 @@ impl RoomToolRouter {
         }
     }
 
-    /// Offer the chief `propose_minion` and `propose_model` once the slot holds a proposer.
+    /// Offer the chief the list and propose tools once the slot holds a proposer.
     pub fn with_proposer(mut self, proposer: crate::room::ultra::proposer::ProposerSlot) -> Self {
         self.proposer = proposer;
         self
@@ -198,25 +198,39 @@ impl RoomToolRouter {
         if self.lane.is_chief { self.proposer.get() } else { None }
     }
 
-    /// `propose_minion` and `propose_model` only ever propose: they validate the draft with the
-    /// store's own rules, tell the user, and return. Nothing is written until the user's Decide.
+    /// The chief's proposal and list tools. `propose_*` only ever propose: they validate the draft
+    /// with the store's own rules, tell the user, and return; the list tools only read. Nothing is
+    /// written until the user's Decide.
     fn run_propose(&self, proposer: &Arc<dyn crate::room::ultra::proposer::Proposer>, name: &str, args: &Value) -> ToolRun {
         let text = |key: &str| args.get(key).and_then(Value::as_str).unwrap_or("").trim().to_string();
-        let outcome = if name == "propose_minion" {
-            proposer.propose_minion(args)
-        } else {
-            proposer.propose_model(&text("avatar"), &text("lane"), &text("model"))
+        let outcome = match name {
+            "list_models" => return Self::listed(proposer.list_models()),
+            "list_minions" => {
+                let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+                return Self::listed(proposer.list_minions(offset));
+            }
+            "propose_minion" => proposer.propose_minion(args),
+            "propose_remove_minion" => proposer.propose_remove_minion(&text("id")),
+            _ => proposer.propose_model(&text("avatar"), &text("lane"), &text("model")),
         };
         match outcome {
             Ok(proposed) => {
-                self.tell_actor(ActorMsg::Proposal { note: proposed.note, replaced: proposed.replaced });
-                ToolRun {
-                    result: json!({ "ok": true, "note": "The user now sees your suggestion and decides. Nothing is saved yet; wait for their answer." }).to_string(),
-                    ..Default::default()
+                let note = if proposed.shown {
+                    "The user now sees your suggestion and decides. Nothing is saved yet; wait for their answer."
+                } else {
+                    "Your suggestion is queued behind another card the user is answering. It comes up next. Nothing is saved yet; wait for their answer."
+                };
+                if proposed.shown {
+                    self.tell_actor(ActorMsg::Proposal { note: proposed.note, replaced: proposed.replaced });
                 }
+                ToolRun { result: json!({ "ok": true, "note": note }).to_string(), ..Default::default() }
             }
             Err(why) => ToolRun { result: format!("error: {why}"), ..Default::default() },
         }
+    }
+
+    fn listed(listing: Result<String, String>) -> ToolRun {
+        ToolRun { result: listing.unwrap_or_else(|why| format!("error: {why}")), ..Default::default() }
     }
 
     fn tell_actor(&self, msg: ActorMsg) {

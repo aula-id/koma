@@ -41,6 +41,30 @@ export function newForm(kinds: MinionKind[]): Form {
   return { ...form, base: signature(form) }
 }
 
+/**
+ * The manual form, prefilled with a draft the chief proposed: the name's suffix, the brief, the
+ * narrowed tools and the chat and work models (a model said as id, model id or name becomes its id).
+ * It is a new minion's form standing on the field list, and it counts as changed, so leaving it asks.
+ */
+export function formFromDraft(draft: MinionDraft, kinds: MinionKind[], choices: ModelChoice[]): Form {
+  const kind = kinds.find((k) => k.kind === draft.kind)
+  const prefix = kind?.prefix ?? ""
+  const pick = (said: string | undefined): string => {
+    const want = (said ?? "").trim().toLowerCase()
+    if (!want) return ""
+    const hit = choices.find((c) => c.id.toLowerCase() === want) ?? choices.find((c) => c.model_id.toLowerCase() === want || c.name.toLowerCase() === want)
+    return hit?.id ?? ""
+  }
+  const all = kind?.tools ?? []
+  const narrowed = draft.tools && draft.tools.length < all.length ? all.filter((t) => draft.tools!.includes(t) || t === ALWAYS_TOOL) : null
+  const base = signature({ suffix: "", brief: "", tools: null, chat: "", work: "" })
+  return {
+    editing: false, mode: "list", field: "name", kind: draft.kind,
+    suffix: draft.id.startsWith(prefix) ? draft.id.slice(prefix.length) : draft.id,
+    brief: draft.brief ?? "", tools: narrowed, chat: pick(draft.chat_model), work: pick(draft.work_model), base,
+  }
+}
+
 /** An edit starts on the brief: the name and kind of a minion do not change. */
 export function editForm(row: MinionRow, kinds: MinionKind[]): Form {
   const prefix = kinds.find((k) => k.kind === row.kind)?.prefix ?? ""

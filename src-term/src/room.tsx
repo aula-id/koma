@@ -553,6 +553,18 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   const tick = useSpinner(coded && (working || activity.length > 0))
   useIdleCollect(() => !working, IDLE_COLLECT_MS)
   const [full, setFull] = useState<FullView | null>(null)
+  // A minion proposal the user chose to edit by hand: the form opens with its draft.
+  const [prefill, setPrefill] = useState<MinionDraft | null>(null)
+  const editProposal = () => {
+    if (!proposal || !minion) return
+    const draft = proposal.draft as MinionDraft | undefined
+    if (!draft) return
+    // The card is closed as discarded; the manual form saves through the normal path.
+    onDecide(false)
+    setPrefill(draft)
+    minion.onList(0)
+    setFull("minion")
+  }
   // Every yes/no outside a panel is one overlay above the composer (spec section 5). A panel (budget, model, minion, tasks) shows its own.
   const saveOpen = Boolean(proposal) && (proposal!.what === "goal_budget" ? full !== "budget" : ultra && full !== "budget" && full !== "model" && full !== "minion")
   const landOpen = Boolean(dry) && swarmLayout && full !== "tasks"
@@ -560,7 +572,7 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
     ? <ConfirmOverlay theme={theme} spec={overlay.spec} onAnswer={overlay.onAnswer} />
     : goal && swarmLayout ? <GoalOverlay theme={theme} preview={goal.preview} onDraft={goal.onDraft} onAnswer={goal.onAnswer} />
     : gitInit && swarmLayout ? <ConfirmOverlay theme={theme} spec={gitInitSpec(gitInit.ask)} onAnswer={gitInit.onAnswer} />
-    : saveOpen ? <SaveOverlay theme={theme} proposal={proposal!} onAnswer={onDecide} />
+    : saveOpen ? <SaveOverlay theme={theme} proposal={proposal!} onAnswer={onDecide} onEdit={minion ? editProposal : undefined} />
     : landOpen ? <LandOverlay dry={dry!} theme={theme} onAnswer={onLandAnswer} />
     : null
   const [popup, setPopup] = useState<PopupState>(CLOSED)
@@ -755,7 +767,7 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   if (view === "minion" && minion) {
     return (
       <MinionPanel
-        theme={theme} preset={vocab.preset} page={minion.page} loaded={minion.loaded} check={minion.check} saved={minion.saved ?? 0} choices={models.choices}
+        theme={theme} preset={vocab.preset} prefill={prefill} onPrefilled={() => setPrefill(null)} page={minion.page} loaded={minion.loaded} check={minion.check} saved={minion.saved ?? 0} choices={models.choices}
         notice={notice} proposal={proposal} onList={minion.onList} onGet={minion.onGet} onDraft={minion.onDraft}
         onPropose={minion.onPropose} onRemove={minion.onRemove} onDecide={onDecide} onDrop={minion.onDrop}
         onModel={() => { onOpenModels(); setFull("model") }} onBack={() => { minion.onDrop(); setFull(null) }}

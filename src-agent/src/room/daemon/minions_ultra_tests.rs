@@ -206,18 +206,38 @@ fn deleting_is_a_proposal_too_and_only_the_users_own_lanes_can_go() {
 }
 
 #[test]
-fn only_one_proposal_is_open_and_a_new_one_closes_the_old() {
+fn proposals_wait_in_order_and_the_next_comes_up_when_the_current_is_answered() {
     let tmp = Tmp::new("one");
     let book = book(&tmp, "security");
     let a = book.propose_minion_for(&draft("red-a", "red"), false).unwrap();
-    assert!(a.replaced.is_empty());
+    assert!(a.shown && a.replaced.is_empty());
     let b = book.propose_model_for("red", "work", "m2", false).unwrap();
-    assert_eq!(b.replaced, vec![a.note.id.clone()]);
-    assert_eq!(outcome(&book.decide(&a.note.id, true, &a.note.base_revision)), "expired");
-    assert!(read_store_file(&tmp, "security", "minions.toml").is_none());
-    book.age_proposals(super::ultra_impl::PROPOSAL_TTL);
+    let c = book.propose_minion_for(&draft("red-c", "red"), false).unwrap();
+    assert!(!b.shown && !c.shown, "only the first is on screen");
+    assert!(matches!(book.current_proposal(), Some(RoomServer::Proposal { id, .. }) if id == a.note.id));
+    // A card that is not on screen cannot be answered into a save.
     assert_eq!(outcome(&book.decide(&b.note.id, true, &b.note.base_revision)), "expired");
     assert!(read_store_file(&tmp, "security", "models.toml").is_none());
+    assert!(matches!(book.current_proposal(), Some(RoomServer::Proposal { id, .. }) if id == a.note.id), "the one on screen stays");
+    // Yes on the first saves it, and the next waiting card follows it, in the order asked.
+    let frames = book.decide(&a.note.id, true, &a.note.base_revision);
+    assert_eq!(outcome(&frames), "saved");
+    let Some(RoomServer::Proposal { id, .. }) = frames.last() else { panic!("{frames:?}") };
+    assert_eq!(id, &b.note.id);
+    let frames = book.decide(id, true, &b.note.base_revision);
+    assert_eq!(outcome(&frames), "saved");
+    let Some(RoomServer::Proposal { id, base_revision, .. }) = frames.last() else { panic!("{frames:?}") };
+    assert_eq!(id, &c.note.id);
+    assert_ne!(base_revision, &c.note.base_revision, "its check was redone after the saves before it");
+    assert_eq!(outcome(&book.decide(id, true, base_revision)), "saved", "so it saves without a conflict");
+    assert!(book.current_proposal().is_none());
+    // Time on screen counts from when a card comes up, not from when it was asked for.
+    let d = book.propose_model_for("red", "chat", "m1", false).unwrap();
+    let e = book.propose_model_for("red", "work", "m1", false).unwrap();
+    book.age_proposals(super::ultra_impl::PROPOSAL_TTL);
+    let frames = book.decide(&d.note.id, false, "");
+    assert!(matches!(frames.last(), Some(RoomServer::Proposal { id, .. }) if id == &e.note.id));
+    assert_eq!(outcome(&book.decide(&e.note.id, true, &e.note.base_revision)), "saved");
 }
 
 #[test]
@@ -308,12 +328,77 @@ async fn propose_minion_through_the_router_sends_the_card_and_never_writes() {
     assert_eq!(note.what, "minion");
     assert!(read_store_file(&tmp, "security", "minions.toml").is_none() && read_store_file(&tmp, "security", "models.toml").is_none());
 
-    // A second proposal replaces the first.
-    chief.run(&call("propose_model", json!({"avatar": "red", "lane": "work", "model": "m2"})));
-    let ActorMsg::Proposal { replaced, .. } = rx.try_recv().expect("the second card") else { panic!() };
-    assert_eq!(replaced, vec![note.id.clone()]);
-    assert_eq!(RoomEvent::ProposalClosed { id: "p".into(), outcome: "replaced".into() }, RoomEvent::ProposalClosed { id: "p".into(), outcome: "replaced".into() });
+    // A second proposal waits behind the first: no second card, and the chief is told so.
+    let queued = chief.run(&call("propose_model", json!({"avatar": "red", "lane": "work", "model": "m2"}))).result;
+    assert!(queued.contains("\"ok\":true") && queued.contains("queued"), "{queued}");
+    assert!(rx.try_recv().is_err(), "the second card is not shown yet");
+    assert_eq!(book.current_proposal().map(|f| matches!(f, RoomServer::Proposal { id, .. } if id == note.id)), Some(true), "a terminal that asks again gets the first one");
+
+    // Answering the first brings the second up in the same reply, with its check redone.
+    let (frames, _) = book.decide_noting(&note.id, false, &note.base_revision);
+    assert_eq!(outcome(&frames), "discarded");
+    let Some(RoomServer::Proposal { what, id: next_id, .. }) = frames.last() else { panic!("the next card follows: {frames:?}") };
+    assert_eq!(what, "model");
+    assert_eq!(book.current_proposal().map(|f| matches!(f, RoomServer::Proposal { id, .. } if &id == next_id)), Some(true));
     assert!(read_store_file(&tmp, "security", "models.toml").is_none());
+    let last = book.decide_noting(next_id, false, "x");
+    assert_eq!(outcome(&last.0), "discarded");
+    assert!(book.current_proposal().is_none(), "nothing is waiting");
+}
+
+#[tokio::test]
+async fn the_list_tools_read_and_remove_only_asks() {
+    let tmp = Tmp::new("lists");
+    let book = book(&tmp, "security");
+    let slot = ProposerSlot::default();
+    slot.set(book.clone());
+    let (chief, mut rx) = router(&book, slot, true);
+    let models: serde_json::Value = serde_json::from_str(&chief.run(&call("list_models", json!({}))).result).expect("json");
+    let m1 = models["choices"].as_array().unwrap().iter().find(|c| c["id"] == "m1").expect("m1");
+    for key in ["id", "name", "model_id", "provider", "available", "reason"] {
+        assert!(m1.get(key).is_some(), "{key} in {m1}");
+    }
+    assert_eq!((m1["name"].as_str(), m1["provider"].as_str(), m1["available"].as_bool()), (Some("Fast"), Some("acme"), Some(true)));
+    let minions: serde_json::Value = serde_json::from_str(&chief.run(&call("list_minions", json!({}))).result).expect("json");
+    assert!(minions["kinds"].as_array().unwrap().iter().any(|k| k["kind"] == "red" && k["prefix"] == "red-" && k["tools"].as_array().is_some_and(|t| !t.is_empty())));
+    assert!(rx.try_recv().is_err(), "a list opens no card");
+    assert!(read_store_file(&tmp, "security", "minions.toml").is_none() && read_store_file(&tmp, "security", "models.toml").is_none());
+
+    // The user's own minions are listed with their origin.
+    let mut d = draft("red-x", "red");
+    d.brief = Some("Only billing.".into());
+    assert_eq!(outcome(&save(&book, &d)), "saved");
+    let minions: serde_json::Value = serde_json::from_str(&chief.run(&call("list_minions", json!({}))).result).expect("json");
+    assert!(minions["rows"].as_array().unwrap().iter().any(|r| r["id"] == "red-x" && r["origin"] == "user"));
+
+    // Remove: a preset member is refused, a user minion gets a card and stays until the yes.
+    assert!(chief.run(&call("propose_remove_minion", json!({"id": "chief"}))).result.starts_with("error:"));
+    assert!(rx.try_recv().is_err());
+    let ran = chief.run(&call("propose_remove_minion", json!({"id": "red-x"}))).result;
+    assert!(ran.contains("\"ok\":true"), "{ran}");
+    let ActorMsg::Proposal { note, .. } = rx.try_recv().expect("the card") else { panic!("not a proposal") };
+    assert_eq!((note.what.as_str(), note.draft["id"].as_str()), ("remove", Some("red-x")));
+    assert!(read_store_file(&tmp, "security", "minions.toml").unwrap().contains("red-x"), "nothing is deleted yet");
+    let (frames, told) = book.decide_noting(&note.id, true, &note.base_revision);
+    assert_eq!((outcome(&frames).as_str(), told.as_deref()), ("saved", Some("user saved red-x")));
+    assert!(!read_store_file(&tmp, "security", "minions.toml").unwrap_or_default().contains("red-x"));
+}
+
+#[test]
+fn a_model_is_found_by_id_model_id_or_name_in_any_case_and_a_bad_one_lists_the_valid_ids() {
+    let tmp = Tmp::new("tolerant");
+    let book = book(&tmp, "security");
+    for said in ["m2", "M2", "strong-1", "STRONG-1", "Strong", "strong"] {
+        let mut d = draft("red-t", "red");
+        d.work_model = Some(said.into());
+        let p = book.propose_minion_for(&d, true).unwrap_or_else(|e| panic!("{said}: {e}"));
+        book.decide(&p.note.id, false, "");
+    }
+    let mut d = draft("red-t", "red");
+    d.chat_model = Some("nonesuch".into());
+    let why = book.propose_minion_for(&d, true).unwrap_err();
+    assert!(why.contains("nonesuch") && why.contains("m1") && why.contains("m2"), "{why}");
+    assert!(book.propose_model("red", "work", "Nope").unwrap_err().contains("Valid ids"));
 }
 
 // ---- security: a user red lane -------------------------------------------------------------

@@ -368,10 +368,10 @@ const card = (over: Partial<Proposal> = {}): Proposal => ({
   warnings: [], base_revision: "r1", draft: { id: "coder-mia", kind: "coder", brief, tools: ["read"], work_model: "m1" }, ...over,
 })
 
-async function prompt(proposal: Proposal, height = 30) {
+async function prompt(proposal: Proposal, height = 30, edits?: string[]) {
   const answers: boolean[] = []
   let view!: Awaited<ReturnType<typeof testRender>>
-  await act(async () => { view = await testRender(<SavePrompt theme={theme} proposal={proposal} onAnswer={(y) => answers.push(y)} />, { width: 100, height }) })
+  await act(async () => { view = await testRender(<SavePrompt theme={theme} proposal={proposal} onAnswer={(y) => answers.push(y)} onEdit={edits ? () => edits.push(proposal.id) : undefined} />, { width: 100, height }) })
   const text = async () => { await act(async () => { await new Promise((r) => setTimeout(r, 40)); await view.renderOnce() }); return view.captureCharFrame() }
   const key = (k: string) => act(async () => {
     if (k === "\x1b") view.mockInput.pressEscape()
@@ -614,4 +614,84 @@ test("clicking Back (esc) in the brief editor counts the typed brief as a change
   expect(await r.text()).toContain("Discard the changes to coder-dana?")
   expect(r.calls.drop).toBe(0)
   await r.close()
+})
+
+test("e on a minion card hands the draft to the manual form, and the hint row shows the key", async () => {
+  const edits: string[] = []
+  const r = await prompt(card({ draft: { id: "coder-mia", kind: "coder", brief: "SQL only." } }), 30, edits)
+  expect(await r.text()).toContain("e edits")
+  await r.key("e")
+  expect(edits).toEqual(["p1"])
+  expect(r.answers).toEqual([])
+  await r.close()
+})
+
+test("a card with no way to edit, or about a model, has no e", async () => {
+  const edits: string[] = []
+  const none = await prompt(card({ draft: { id: "coder-mia", kind: "coder", brief: "x" } }))
+  expect(await none.text()).not.toContain("e edits")
+  await none.key("e")
+  expect(none.answers).toEqual([])
+  await none.close()
+  const model = await prompt(card({ what: "model", draft: undefined }), 30, edits)
+  expect(await model.text()).not.toContain("e edits")
+  await model.key("e")
+  expect(edits).toEqual([])
+  await model.close()
+})
+
+test("a draft to edit opens the form with its name, brief, tools and models, and leaving it asks", async () => {
+  const opened: number[] = []
+  function H() {
+    const [prefill, setPrefill] = useState<MinionDraft | null>({ id: "coder-mia", kind: "coder", brief: "SQL migrations only.", tools: ["read", "bash"], chat_model: "Fast", work_model: "STRONG-1" })
+    return (
+      <box flexDirection="column" flexGrow={1} paddingLeft={1}>
+        <MinionPanel theme={theme} preset="ultracode" prefill={prefill} onPrefilled={() => { opened.push(1); setPrefill(null) }} page={pageOf([...lineup, dana])} loaded={null} check={null} choices={choices} notice="" proposal={null}
+          onList={() => {}} onGet={() => {}} onDraft={() => {}} onPropose={() => {}} onRemove={() => {}} onDecide={() => {}} onModel={() => {}} onBack={() => {}} onDrop={() => {}} />
+      </box>
+    )
+  }
+  let view!: Awaited<ReturnType<typeof testRender>>
+  await act(async () => { view = await testRender(<H />, { width: 100, height: 30 }) })
+  await act(async () => { await new Promise((r) => setTimeout(r, 60)); await view.renderOnce() })
+  const t = view.captureCharFrame()
+  expect(opened).toEqual([1])
+  expect(t).toContain("Add a coder")
+  expect(t).toContain("mia")
+  expect(t).toContain("Brief  20 bytes")
+  expect(t).toContain("Tools  3 of 4")
+  expect(t).toContain("Fast")
+  expect(t).toContain("Strong")
+  await act(async () => { await view.dispose() })
+})
+
+test("e on the room's minion card discards it and opens the /minion form with the draft", async () => {
+  const decided: boolean[] = []
+  const listed: number[] = []
+  const proposal = card({ draft: { id: "coder-mia", kind: "coder", brief: "SQL only.", work_model: "m2" } })
+  const panes: any = { lanes: "", swim: "", shelf: "", map: "", table: [], events: [], nowMs: 0 }
+  function H() {
+    const [p, setP] = useState<Proposal | null>(proposal)
+    return (
+      <box flexDirection="column" flexGrow={1} paddingLeft={2}>
+        <RoomView
+          theme={theme} lines={[]} panes={panes} counts={{ open: 0, verified: 0, returned: 0, reports: 0 }} phase="connected" draft="" onDraft={() => {}} onSend={() => {}}
+          models={{ choices, lanes: [] }} ultra={true} proposal={p} onDecide={(y) => { decided.push(y); setP(null) }}
+          minion={{ page: pageOf([...lineup, dana]), loaded: null, check: null, onList: (o: number) => listed.push(o), onGet: () => {}, onDraft: () => {}, onPropose: () => {}, onRemove: () => {}, onDrop: () => {} }}
+        />
+      </box>
+    )
+  }
+  let view!: Awaited<ReturnType<typeof testRender>>
+  await act(async () => { view = await testRender(<H />, { width: 100, height: 32 }) })
+  const frame = async () => { await act(async () => { await new Promise((r) => setTimeout(r, 60)); await view.renderOnce() }); return view.captureCharFrame() }
+  expect(await frame()).toContain("e edits")
+  await act(async () => { view.mockInput.pressKeys(["e"]); await new Promise((r) => setTimeout(r, 60)) })
+  const t = await frame()
+  expect(decided).toEqual([false])
+  expect(listed).toEqual([0])
+  expect(t).toContain("Add a coder")
+  expect(t).toContain("coder-mia")
+  expect(t).toContain("Work   Strong")
+  await act(async () => { await view.dispose() })
 })

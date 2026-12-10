@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { ALWAYS_TOOL, MAX_ID_LEN, PAGE, addedLine, blockers, briefError, displayError, discardTitle, draftOf, editForm, errorsFor, fieldsOf, filterTools, freshCheck, isDirty, lockGlyph, modelOptions, moveField, nameError, newForm, pageStart, rebase, rowLine, toggleTool, toolWindow } from "./room-minion.ts"
+import { ALWAYS_TOOL, MAX_ID_LEN, PAGE, addedLine, blockers, briefError, displayError, discardTitle, draftOf, editForm, errorsFor, fieldsOf, formFromDraft, filterTools, freshCheck, isDirty, lockGlyph, modelOptions, moveField, nameError, newForm, pageStart, rebase, rowLine, toggleTool, toolWindow } from "./room-minion.ts"
 import type { MinionKind, MinionRow } from "./room-link.ts"
 
 const coder: MinionKind = { kind: "coder", prefix: "coder-", used: 1, tools: ["read", "write", "bash", ALWAYS_TOOL], shelf: ["get"] }
@@ -146,4 +146,14 @@ test("only the proposal the form itself asked for closes the form when it is sav
   expect(own.closed("chief2")).toBe(false)
   expect(own.closed("form1")).toBe(true)
   expect(own.closed("form1")).toBe(false)
+})
+
+test("formFromDraft maps a drafted minion to the form: suffix, brief, narrowed tools, models by id, model id or name", () => {
+  const kinds = [{ kind: "coder", prefix: "coder-", used: 0, tools: ["read", "write", "bash", "group_task_complete"], shelf: [] }]
+  const choices = [{ id: "m1", name: "Fast", model_id: "fast-1", provider: "acme" }, { id: "m2", name: "Strong", model_id: "strong-1", provider: "acme" }]
+  const form = formFromDraft({ id: "coder-mia", kind: "coder", brief: "SQL only.", tools: ["read"], chat_model: "FAST", work_model: "strong-1" }, kinds, choices)
+  expect(form).toMatchObject({ editing: false, kind: "coder", suffix: "mia", brief: "SQL only.", tools: ["read", "group_task_complete"], chat: "m1", work: "m2" })
+  expect(isDirty(form)).toBe(true)
+  const plain = formFromDraft({ id: "coder-x", kind: "coder", chat_model: "unknown" }, kinds, choices)
+  expect(plain).toMatchObject({ tools: null, chat: "", work: "", brief: "" })
 })

@@ -110,7 +110,7 @@ pub enum ActorMsg {
     GetChecklist,
     /// Always answered with a `Checklist` event, empty when the preset has no checklist.
     GetChecklistAlways,
-    /// The chief's `propose_minion` or `propose_model` passed its checks: show the user the card.
+    /// A proposal of the chief's passed its checks and is first in line: show the user the card.
     /// `replaced` are the proposals it closed.
     Proposal { note: crate::room::ultra::proposer::ProposalNote, replaced: Vec<String> },
     /// Tell the chief what the user decided about a proposal it made.

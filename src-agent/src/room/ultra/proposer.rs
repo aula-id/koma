@@ -26,11 +26,13 @@ pub struct ProposalNote {
     pub base_revision: String,
 }
 
-/// A new proposal and the ones it replaced (only one is open at a time).
+/// A new proposal. Only one card is on screen at a time: `shown` is false when the proposal waits
+/// behind another and is sent when that one is answered. `replaced` lists proposals it closed.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Proposed {
     pub note: ProposalNote,
     pub replaced: Vec<String>,
+    pub shown: bool,
 }
 
 /// What the chief's propose and list tools call. The `Err` is the text the chief gets back so it

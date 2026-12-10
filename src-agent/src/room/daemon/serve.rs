@@ -249,6 +249,10 @@ async fn handle_conn(
     write_json(&mut write, &hello).await?;
     // The replayed status can be minutes old: ask for a current one.
     let _ = to_actor.send(ActorMsg::Resync);
+    // A card that was on screen when the terminal left is shown again; the ones behind it wait.
+    if let Some(card) = book.current_proposal() {
+        write_json(&mut write, &card).await?;
+    }
     loop {
         tokio::select! {
             incoming = read_frame_from(&mut read, &mut reader) => {
@@ -521,8 +525,11 @@ async fn handle_conn(
 /// one-line notice and nothing is open.
 async fn send_proposed(write: &mut IpcWriteHalf, to_actor: &UnboundedSender<ActorMsg>, proposed: Result<crate::room::ultra::proposer::Proposed, String>) -> std::io::Result<()> {
     match proposed {
+        Ok(p) if !p.shown => {
+            write_json(write, &RoomServer::Notice { text: "Queued: it comes up when the card on screen is answered.".into() }).await
+        }
         Ok(p) => {
-            // One proposal is open at a time: a goal's raise, kept by the room, closes too.
+            // One card is on screen at a time: a goal's raise, kept by the room, closes too.
             let _ = to_actor.send(ActorMsg::DropGoalAsk);
             for id in p.replaced {
                 write_json(write, &RoomServer::ProposalClosed { id, outcome: "replaced".into() }).await?;

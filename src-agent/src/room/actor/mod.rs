@@ -78,7 +78,7 @@ pub struct RoomConfig {
     pub git: Option<crate::room::git::RoomGit>,
     /// `budget.toml` as read at start, so the first admission already honours it.
     pub budget: Option<BudgetApply>,
-    /// The chief's `propose_minion`/`propose_model`. Empty in a room with no proposals.
+    /// The chief's list and propose tools. Empty in a room with no proposals.
     pub proposer: crate::room::ultra::proposer::ProposerSlot,
 }
 
