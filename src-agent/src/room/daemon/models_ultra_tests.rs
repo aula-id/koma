@@ -148,7 +148,7 @@ fn plan_choices_and_unknown_things_are_refused_and_change_nothing() {
     let tmp = Tmp::new("refuse");
     let book = book(&tmp, "security");
     assert_eq!(book.propose_model("red", "work", "m9").err().as_deref(), Some(PLAN_REFUSAL));
-    assert_eq!(book.propose_model("red", "work", "nope").err().as_deref(), Some("That model isn't registered."));
+    assert_eq!(book.propose_model("red", "work", "nope").err().as_deref(), Some("'nope' isn't a registered model. Valid ids: m1 (Fast, acme); m2 (Strong, acme); m9 (PlanM, claude-plan)."));
     assert!(book.propose_model("ghost", "work", "m1").is_err());
     assert_eq!(book.propose_model("red", "sleep", "m1").err().as_deref(), Some("A lane is chat or work, not 'sleep'."));
     assert!(book.lanes().iter().all(|r| r.model == "session default"));
@@ -427,4 +427,64 @@ fn a_secure_room_has_no_budget() {
     let book = ModelBook::new(&config(), &Settings::default(), Arc::new(RegistryHandle::embedded().expect("registry")), std::path::PathBuf::new());
     assert!(book.propose_budget(vec![hard_all(1.0)]).is_err());
     assert!(matches!(book.budget_draft(&[hard_all(1.0)]), RoomServer::DraftCheck { ok: false, .. }));
+}
+
+// ---- an OAuth login is a connection too ------------------------------------------------------
+
+/// The fixture's models plus an xAI model that lives under an OAuth login, not under a provider.
+fn xai_config() -> crate::model::app_config::AppConfig {
+    use crate::model::app_config::{OAuthConn, OAuthProvider};
+    let mut config = config();
+    config.oauth_conns.push(OAuthConn {
+        uuid: "x1".into(),
+        name: "xAI".into(),
+        provider: OAuthProvider::Xai,
+        access_token: "xai-token".into(),
+        ..Default::default()
+    });
+    config.models.push(serde_json::from_value(serde_json::json!({"uuid": "mx", "name": "Grok", "model_id": "grok-4", "provider_uuid": "x1"})).expect("model"));
+    config
+}
+
+fn xai_book(tmp: &Tmp) -> Arc<ModelBook> {
+    let config = xai_config();
+    let route = Arc::new(RouteInfo::from_config(&config, &Settings::default(), false));
+    let handle = Arc::new(
+        crate::room::registry::RegistryHandle::for_user_layer("security", crate::room::ultra::layer::UserSource::new(crate::room::ultra::fixtures::store(tmp, "security"), route)).expect("registry"),
+    );
+    Arc::new(ModelBook::ultra(&config, &Settings::default(), handle).expect("ultra book"))
+}
+
+#[test]
+fn an_oauth_model_is_listed_with_its_connection_name_and_saves() {
+    let tmp = Tmp::new("xai-save");
+    let book = xai_book(&tmp);
+    let grok = book.choices().into_iter().find(|c| c.id == "mx").expect("listed");
+    assert_eq!((grok.provider.as_str(), grok.available), ("xAI", true));
+    assert_eq!(outcome(&save(&book, "red", "work", "mx")), "saved");
+    let stored = read_store_file(&tmp, "security", "models.toml").expect("written");
+    assert!(stored.contains("mx") && stored.contains("x1"), "{stored}");
+}
+
+#[test]
+fn a_lane_on_an_oauth_connection_resolves_to_its_endpoint_and_a_miss_is_an_error() {
+    let config = xai_config();
+    let settings = Settings::default();
+    for named in ["x1", "xAI", "xai"] {
+        let r = crate::app::resolve::resolve_lane_route(&config, &settings, named, Some("mx")).expect(named);
+        assert_eq!(r.endpoint, crate::service::oauth::registry::meta(crate::model::app_config::OAuthProvider::Xai).chat_endpoint);
+        assert_eq!((r.model_id.as_str(), r.api_key.as_str(), r.oauth_uuid.as_str()), ("grok-4", "xai-token", "x1"));
+    }
+    assert!(crate::app::resolve::resolve_lane_route(&config, &settings, "x1", Some("nonesuch")).is_none());
+    assert!(crate::app::resolve::is_lane_connection(&config, "x1"));
+    assert!(!crate::app::resolve::is_lane_connection(&config, "openrouter-slug"));
+}
+
+#[test]
+fn plan_is_still_refused_next_to_an_oauth_connection() {
+    let tmp = Tmp::new("xai-plan");
+    let book = xai_book(&tmp);
+    let by_id: HashMap<_, _> = book.choices().into_iter().map(|c| (c.id.clone(), c)).collect();
+    assert!(!by_id["m9"].available && by_id["mx"].available);
+    assert_eq!(book.propose_model("red", "work", "m9").unwrap_err(), PLAN_REFUSAL);
 }

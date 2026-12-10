@@ -37,6 +37,7 @@ fn collect_choices(config: &AppConfig, settings: &Settings) -> Vec<(ModelChoice,
             .iter()
             .find(|p| p.uuid == entry.provider_uuid)
             .map(|p| p.name.clone())
+            .or_else(|| config.oauth_conns.iter().find(|c| c.uuid == entry.provider_uuid).map(|c| c.name.clone()))
             .unwrap_or_default();
         let name = if entry.name.trim().is_empty() { entry.model_id.clone() } else { entry.name.clone() };
         choices.push((

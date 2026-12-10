@@ -157,10 +157,13 @@ impl RouteInfo {
     /// `main_is_plan`: the session's Main route is ClaudeAI (Plan), so a lane with no model of its
     /// own would run on Plan.
     pub fn from_config(config: &AppConfig, settings: &Settings, main_is_plan: bool) -> Self {
+        // An OAuth login is a connection too. Plan is the keyless `ClaudeSub` transport, which only
+        // a provider entry has; an OAuth login always resolves to a real endpoint (`from_entry`).
         let providers = config
             .providers
             .iter()
             .map(|p| (p.uuid.clone(), p.name.clone(), p.api_type == ApiType::ClaudeSub))
+            .chain(config.oauth_conns.iter().map(|c| (c.uuid.clone(), c.name.clone(), false)))
             .collect();
         let mut models: Vec<ModelRef> = Vec::new();
         for e in settings.session_models.iter().chain(config.models.iter()) {

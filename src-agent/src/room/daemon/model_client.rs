@@ -70,8 +70,10 @@ impl ProviderModelClient {
     }
 
     /// The lane's own provider connection when it names one, otherwise the
-    /// session Main route with the lane's model, provider slug and effort applied.
-    fn route_for(&self, model: &LaneModel) -> Resolved {
+    /// session Main route with the lane's model, provider slug and effort applied. A lane that names
+    /// a configured connection but not one of its models is an error, never the Main route under
+    /// a model name that only that connection knows.
+    fn route_for(&self, model: &LaneModel) -> Result<Resolved, String> {
         if let Some(provider) = model.provider.as_deref().map(str::trim).filter(|name| !name.is_empty()) {
             if let Some(mut resolved) = crate::app::resolve::resolve_lane_route(
                 &self.config,
@@ -82,7 +84,11 @@ impl ProviderModelClient {
                 if let Some(effort) = model.effort.as_deref().filter(|effort| !effort.is_empty()) {
                     resolved.effort = effort.to_string();
                 }
-                return resolved;
+                return Ok(resolved);
+            }
+            if crate::app::resolve::is_lane_connection(&self.config, provider) {
+                let want = model.model.as_deref().unwrap_or("its default model");
+                return Err(format!("The model {want} isn't one of the models of the connection {provider}."));
             }
         }
         let mut route = self.base.clone();
@@ -95,7 +101,7 @@ impl ProviderModelClient {
         if let Some(effort) = &model.effort {
             route.effort = effort.clone();
         }
-        route
+        Ok(route)
     }
 }
 
@@ -120,7 +126,10 @@ pub(super) fn wire_tools(tools: &[ToolSpec]) -> (Vec<String>, Vec<ToolDef>) {
 
 impl ModelClient for ProviderModelClient {
     fn stream<'a>(&'a self, request: ModelRequest) -> BoxFuture<'a, ModelReply> {
-        let route = self.route_for(&request.model);
+        let route = match self.route_for(&request.model) {
+            Ok(route) => route,
+            Err(error) => return Box::pin(async move { ModelReply { error: Some(error), ..Default::default() } }),
+        };
         let client = Arc::clone(&self.client);
         let (advertise, defs) = wire_tools(&request.tools);
         let history = request.history;

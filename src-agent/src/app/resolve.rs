@@ -504,26 +504,21 @@ fn assigned_model<'a>(
 }
 
 /// A room lane that names its own provider. `provider` is a catalogue provider
-/// name or uuid. `model`, when set, selects that provider's entry by model id,
-/// display name, or uuid. The route carries that provider's endpoint and key.
-/// `None` when the name is not a configured provider, or the model is not one
-/// of its entries — the caller then keeps the session's base route.
+/// or OAuth connection, by name or uuid. `model`, when set, selects that
+/// connection's entry by model id, display name, or uuid. The route carries that
+/// connection's endpoint and key, resolved through [`from_entry`] like a chat's.
+/// `None` when the name is not a configured connection, or the model is not one
+/// of its entries; [`is_lane_connection`] tells those two apart.
 pub fn resolve_lane_route(
     config: &AppConfig,
     settings: &Settings,
     provider: &str,
     model: Option<&str>,
 ) -> Option<Resolved> {
-    let needle = provider.trim();
-    if needle.is_empty() {
-        return None;
-    }
-    let conn = config.providers.iter().find(|provider| {
-        provider.uuid == needle || provider.name.eq_ignore_ascii_case(needle)
-    })?;
+    let uuid = lane_connection_uuid(config, provider)?;
     let want = model.map(str::trim).filter(|model| !model.is_empty());
     let matches = |entry: &ModelEntry| {
-        entry.provider_uuid == conn.uuid
+        entry.provider_uuid == uuid
             && match want {
                 Some(want) => {
                     entry.model_id.eq_ignore_ascii_case(want)
@@ -540,6 +535,26 @@ pub fn resolve_lane_route(
         .or_else(|| config.models.iter().find(|entry| matches(entry)))?;
     // Awareness keeps effort empty here. The lane applies its own effort after.
     from_entry(config, settings, entry, ModelRole::Awareness)
+}
+
+/// Whether `provider` names a configured connection (a provider or an OAuth login), by name or
+/// uuid. A lane naming one must resolve to it; any other name is only a routing slug.
+pub fn is_lane_connection(config: &AppConfig, provider: &str) -> bool {
+    lane_connection_uuid(config, provider).is_some()
+}
+
+fn lane_connection_uuid(config: &AppConfig, provider: &str) -> Option<String> {
+    let needle = provider.trim();
+    if needle.is_empty() {
+        return None;
+    }
+    let named = |uuid: &str, name: &str| uuid == needle || name.eq_ignore_ascii_case(needle);
+    config
+        .providers
+        .iter()
+        .find(|p| named(&p.uuid, &p.name))
+        .map(|p| p.uuid.clone())
+        .or_else(|| config.oauth_conns.iter().find(|c| named(&c.uuid, &c.name)).map(|c| c.uuid.clone()))
 }
 
 /// Resolve configured ownership for onboarding. Broken explicit owners never inherit.
