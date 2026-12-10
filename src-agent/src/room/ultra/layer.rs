@@ -11,7 +11,7 @@ use serde::Deserialize;
 
 use super::preset_store::{PresetStore, Stamp};
 use super::{no_default_refusal, PLAN_REFUSAL};
-use crate::model::app_config::{ApiType, AppConfig, ModelEntry};
+use crate::model::app_config::{ApiType, AppConfig, ModelEntry, OAuthProvider};
 use crate::model::settings::Settings;
 use crate::room::registry::load::merge_lane;
 use crate::room::registry::user_layer::{apply_user_layer, parse_minions, UserLayer};
@@ -158,12 +158,13 @@ impl RouteInfo {
     /// own would run on Plan.
     pub fn from_config(config: &AppConfig, settings: &Settings, main_is_plan: bool) -> Self {
         // An OAuth login is a connection too. Plan is the keyless `ClaudeSub` transport, which only
-        // a provider entry has; an OAuth login always resolves to a real endpoint (`from_entry`).
+        // a provider entry has. koma's own ClaudeAI login is treated exactly like Plan here; every
+        // other OAuth login resolves to a real endpoint (`from_entry`) and stays usable.
         let providers = config
             .providers
             .iter()
             .map(|p| (p.uuid.clone(), p.name.clone(), p.api_type == ApiType::ClaudeSub))
-            .chain(config.oauth_conns.iter().map(|c| (c.uuid.clone(), c.name.clone(), false)))
+            .chain(config.oauth_conns.iter().map(|c| (c.uuid.clone(), c.name.clone(), c.provider == OAuthProvider::ClaudeAI)))
             .collect();
         let mut models: Vec<ModelRef> = Vec::new();
         for e in settings.session_models.iter().chain(config.models.iter()) {
@@ -195,7 +196,8 @@ impl RouteInfo {
     /// connection; a bare model overrides the session's Main route.
     pub fn is_plan(&self, lane: &LaneModel) -> bool {
         match lane.provider.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
-            Some(p) => self.provider(p).is_some_and(|c| c.2),
+            // A named connection that is not configured is refused too, never run on Main.
+            Some(p) => self.provider(p).is_none_or(|c| c.2),
             None => lane.model.is_some() && self.main_is_plan,
         }
     }
@@ -206,14 +208,14 @@ impl RouteInfo {
 
     /// Rule L4: a configured choice, and never ClaudeAI (Plan).
     pub fn check(&self, lane: &LaneModel) -> Result<(), String> {
-        if self.is_plan(lane) {
-            return Err(PLAN_REFUSAL.to_string());
-        }
         let model = lane.model.as_deref().map(str::trim).filter(|m| !m.is_empty());
         let conn = match lane.provider.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
             Some(p) => Some(self.provider(p).ok_or_else(|| format!("Provider {p} isn't configured."))?),
             None => None,
         };
+        if self.is_plan(lane) {
+            return Err(PLAN_REFUSAL.to_string());
+        }
         if let Some(want) = model {
             let found = self.models.iter().any(|m| {
                 Self::matches(m, want) && conn.is_none_or(|c| m.provider_uuid == c.0)

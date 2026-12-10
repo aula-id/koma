@@ -488,3 +488,22 @@ fn plan_is_still_refused_next_to_an_oauth_connection() {
     assert!(!by_id["m9"].available && by_id["mx"].available);
     assert_eq!(book.propose_model("red", "work", "m9").unwrap_err(), PLAN_REFUSAL);
 }
+
+#[test]
+fn the_claudeai_login_is_listed_unavailable_and_refused_like_plan() {
+    use crate::model::app_config::{OAuthConn, OAuthProvider};
+    let tmp = Tmp::new("claudeai-login");
+    let mut config = xai_config();
+    config.oauth_conns.push(OAuthConn { uuid: "c1".into(), name: "ClaudeAI (Credit)".into(), provider: OAuthProvider::ClaudeAI, ..Default::default() });
+    config.models.push(serde_json::from_value(serde_json::json!({"uuid": "mc", "name": "Cred", "model_id": "c-1", "provider_uuid": "c1"})).expect("model"));
+    let route = Arc::new(RouteInfo::from_config(&config, &Settings::default(), false));
+    let handle = Arc::new(
+        crate::room::registry::RegistryHandle::for_user_layer("security", crate::room::ultra::layer::UserSource::new(crate::room::ultra::fixtures::store(&tmp, "security"), route)).expect("registry"),
+    );
+    let book = Arc::new(ModelBook::ultra(&config, &Settings::default(), handle).expect("ultra book"));
+    let by_name: std::collections::HashMap<_, _> = book.choices().into_iter().map(|c| (c.name.clone(), c)).collect();
+    assert!(!by_name["Cred"].available);
+    assert_eq!(by_name["Cred"].reason.as_deref(), Some(PLAN_REFUSAL));
+    assert!(by_name["Grok"].available);
+    assert_eq!(book.propose_model("red", "work", "mc").err().as_deref(), Some(PLAN_REFUSAL));
+}

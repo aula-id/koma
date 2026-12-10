@@ -543,6 +543,14 @@ pub fn is_lane_connection(config: &AppConfig, provider: &str) -> bool {
     lane_connection_uuid(config, provider).is_some()
 }
 
+/// Whether the connection a lane names is ClaudeAI (Plan) or koma's own ClaudeAI login, neither of
+/// which an `/ultra` lane may use.
+pub fn is_lane_plan_connection(config: &AppConfig, provider: &str) -> bool {
+    let Some(uuid) = lane_connection_uuid(config, provider) else { return false };
+    config.providers.iter().any(|p| p.uuid == uuid && p.api_type == ApiType::ClaudeSub)
+        || config.oauth_conns.iter().any(|c| c.uuid == uuid && c.provider == OAuthProvider::ClaudeAI)
+}
+
 fn lane_connection_uuid(config: &AppConfig, provider: &str) -> Option<String> {
     let needle = provider.trim();
     if needle.is_empty() {
