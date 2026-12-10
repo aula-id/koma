@@ -209,9 +209,13 @@ pub fn restore_stray_lockfiles(path: &Path, owned: &[String]) -> R<Vec<String>> 
     if owned.is_empty() {
         return Ok(restored);
     }
-    for (code, rel) in gitx::status_files(path)? {
+    let changed = gitx::status_files(path)?;
+    // A manifest the task owns and changed (a new dependency) explains its lockfile change.
+    let manifests: Vec<&str> = changed.iter().map(|(_, rel)| rel.as_str()).filter(|rel| owned.iter().any(|o| paths::contains(o, rel))).collect();
+    for (code, rel) in &changed {
+        let (code, rel) = (code.clone(), rel.clone());
         let name = rel.rsplit(['/', '\\']).next().unwrap_or("");
-        if !LOCKFILES.contains(&name) || owned.iter().any(|o| paths::contains(o, &rel)) {
+        if !LOCKFILES.contains(&name) || owned.iter().any(|o| paths::contains(o, &rel)) || manifest_changed(&manifests, &rel) {
             continue;
         }
         let in_head = gitx::run_ok(path, &["cat-file", "-e", &format!("HEAD:{rel}")]).is_ok();
@@ -225,6 +229,20 @@ pub fn restore_stray_lockfiles(path: &Path, owned: &[String]) -> R<Vec<String>> 
         restored.push(rel);
     }
     Ok(restored)
+}
+
+/// Whether a manifest among `manifests` (changed files the task owns) explains lockfile `rel`: a
+/// `package.json` in the same folder for the JavaScript lockfiles, any `Cargo.toml` for `Cargo.lock`.
+fn manifest_changed(manifests: &[&str], rel: &str) -> bool {
+    let (dir, name) = rel.rsplit_once(['/', '\\']).unwrap_or(("", rel));
+    manifests.iter().any(|m| {
+        let (mdir, mname) = m.rsplit_once(['/', '\\']).unwrap_or(("", m));
+        if name == "Cargo.lock" {
+            mname == "Cargo.toml"
+        } else {
+            mname == "package.json" && mdir == dir
+        }
+    })
 }
 
 /// Copy the files changed or added in worktree `from` into `to`. Build-cache folders and deletions are

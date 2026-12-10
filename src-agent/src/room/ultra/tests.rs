@@ -681,6 +681,30 @@ fn a_lockfile_inside_the_owned_paths_is_kept_and_a_task_with_no_paths_keeps_all(
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn a_lockfile_is_kept_when_a_manifest_the_task_owns_changed_beside_it() {
+    let dir = repo("lockmanifest");
+    for f in ["web/package-lock.json", "web/package.json", "other/package-lock.json", "other/package.json", "Cargo.lock", "crates/a/Cargo.toml"] {
+        std::fs::create_dir_all(dir.join(f).parent().unwrap()).expect("mkdir");
+        std::fs::write(dir.join(f), "1\n").expect("write");
+    }
+    git(&dir, &["add", "."]);
+    git(&dir, &["commit", "-q", "-m", "lock"]);
+    let owned = |p: &[&str]| p.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    for f in ["web/package-lock.json", "web/package.json", "other/package-lock.json", "Cargo.lock", "crates/a/Cargo.toml"] {
+        std::fs::write(dir.join(f), "2\n").expect("write");
+    }
+    // The task owns web/ and crates/a: web's lockfile and Cargo.lock stay; other/'s (no manifest change) goes.
+    let back = crate::room::git::ops::restore_stray_lockfiles(&dir, &owned(&["web", "crates/a"])).unwrap();
+    assert_eq!(back, vec!["other/package-lock.json".to_string()]);
+    assert_eq!(std::fs::read_to_string(dir.join("web/package-lock.json")).unwrap(), "2\n");
+    assert_eq!(std::fs::read_to_string(dir.join("Cargo.lock")).unwrap(), "2\n");
+    // A manifest the task does not own explains nothing.
+    let back = crate::room::git::ops::restore_stray_lockfiles(&dir, &owned(&["src"])).unwrap();
+    assert!(back.contains(&"web/package-lock.json".to_string()) && back.contains(&"Cargo.lock".to_string()), "{back:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // ---- review ----
 
 #[test]
