@@ -233,9 +233,9 @@ pub enum Reason {
     SqliteBusy,
     StillRunning,
     TargetRequired,
-    /// `room.target.set` was refused by the room (unreleased, `/ultra` dev gate).
+    /// `room.target.set` was refused by the room (`/ultra`).
     TargetRefused,
-    /// `room.budget.propose` or `room.budget.goal` was refused by the room (unreleased, `/ultra` dev gate).
+    /// `room.budget.propose` or `room.budget.goal` was refused by the room (`/ultra`).
     ProposalRefused,
     UnknownAvatar,
     UnknownModel,

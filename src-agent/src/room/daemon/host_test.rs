@@ -385,6 +385,7 @@ const NOT_IN_THE_ROOM: &[(&str, &str)] = &[
     ("skill_create", "lanes find, load and unload skills; writing one is for the coding agent"),
     ("skill_modify", "lanes find, load and unload skills; writing one is for the coding agent"),
     ("secure_shelf", "the coding agent reads the room from outside; lanes already hold the shelf directly"),
+    ("ultra_shelf", "the coding agent reads the room from outside; lanes already hold the shelf directly"),
 ];
 
 #[test]

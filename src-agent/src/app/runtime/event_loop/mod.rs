@@ -104,7 +104,7 @@ pub(super) fn run_loop(
             dirty = true;
         }
 
-        // `/ultra` (dev gate) is the main terminal's handoff too.
+        // `/ultra` is the main terminal's handoff too.
         if state.rest.ultra_handoff_pending.take().is_some() {
             state.rest.fg_mut().status = "/ultra is not part of legacy".into();
             dirty = true;

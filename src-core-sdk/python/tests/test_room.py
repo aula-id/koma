@@ -12,8 +12,8 @@ from koma_sdk.room_types import decode_room_event
 
 FAKE = Path(__file__).resolve().parents[2] / 'conformance' / 'fake_adapter.py'
 PARENT_A, PARENT_B = 'sess-coding-a', 'sess-coding-b'
-ROOM_A = uuid.uuid5(uuid.NAMESPACE_OID, 'secure-room:' + PARENT_A).hex
-ROOM_B = uuid.uuid5(uuid.NAMESPACE_OID, 'secure-room:' + PARENT_B).hex
+ROOM_A = uuid.uuid5(uuid.NAMESPACE_OID, 'ultra:casual:' + PARENT_A).hex
+ROOM_B = uuid.uuid5(uuid.NAMESPACE_OID, 'ultra:casual:' + PARENT_B).hex
 
 
 def epoch(n):

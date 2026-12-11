@@ -1,5 +1,5 @@
 //! The coding daemon's side of `/ultra` (design §12.1): where a chat's ultra room is, finishing a
-//! wipe that was interrupted, and `RetireUltra`. Everything here is reachable only under the dev gate.
+//! wipe that was interrupted, and `RetireUltra`.
 
 use std::path::Path;
 

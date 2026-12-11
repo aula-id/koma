@@ -497,9 +497,8 @@ export function Composer() {
     const text = [prose.trim() ? prose : '', mermaid, designs, fences, trailingMarkers.join(' ')].filter(Boolean).join('\n\n')
     const stagedPaste = staged.length > 0 || locals.some((item) => item.markerN != null)
     if (!text && !stagedPaste) return
-    // `/ultra` opens in the terminal. Replied to here only when the snapshot carries `ultra`
-    // (the coding daemon's dev gate); otherwise the text is an ordinary message.
-    if (shouldInterceptUltra(useKoma.getState().session.ultra, text, stagedPaste)) {
+    // `/ultra` opens in the terminal, so the web answers it here instead of sending it.
+    if (shouldInterceptUltra(text, stagedPaste)) {
       showToast(ULTRA_WEB_REPLY, 'info')
       editorApi.current?.setMarkdown('')
       setInput('')

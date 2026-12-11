@@ -54,11 +54,11 @@ pub struct SessionSnapshot {
     /// provider and on older daemons.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan_limits: Option<crate::service::claude_sub::PlanLimits>,
-    /// The ultra room this chat remembers (`<chat>/ultra.toml`). Filled only under the `/ultra`
-    /// dev gate; absent from the wire otherwise.
+    /// The ultra room this chat remembers (`<chat>/ultra.toml`). Absent from the wire when
+    /// there is none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ultra: Option<crate::room::ultra::entry::UltraMark>,
-    /// The chat's Main route is ClaudeAI (Plan), which `/ultra` cannot use. Dev gate only.
+    /// The chat's Main route is ClaudeAI (Plan), which `/ultra` cannot use.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub main_is_plan: bool,
     pub waiting: bool,

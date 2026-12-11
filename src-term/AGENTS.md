@@ -573,12 +573,10 @@ is wrong.
 - The suspended screen keeps `Exit (esc)`, because the button is labelled that
   way.
 
-## /ultra (dev-gated until the release flip; added beside `/security`, which is unchanged)
+## /ultra (added beside `/security`, which is unchanged)
 
-Design and engine notes are in `docs/ARCH_ULTRA.md`. Until the release flip PR, everything below
-exists only when the coding daemon runs with `KOMA_ULTRA_DEV=1`. Without it `/ultra` is an
-ordinary unknown command, and `/security` behaves exactly as before. Do not edit the `/security`
-notes above for `/ultra` work.
+Design and engine notes are in `docs/ARCH_ULTRA.md`. `/ultra` is available to everyone. Do not
+edit the `/security` notes above for `/ultra` work.
 
 - Presets are `casual` (layout `chat`), `ultracode` (layout `swarm`) and `security`. The layout
   comes from `hello.layout`, never from a client constant. Do not derive room ids in the client:

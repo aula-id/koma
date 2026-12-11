@@ -203,7 +203,7 @@ pub struct AppStateRest {
     /// Set by `/security` in the daemon. The next hub tick tells the OpenTUI
     /// client to hand the session to the secure daemon. Cleared when signalled.
     pub secure_handoff_pending: bool,
-    /// Set by `/ultra` (dev gate): the next hub tick sends `EnterUltra{preset, legacy}` to the
+    /// Set by `/ultra`: the next hub tick sends `EnterUltra{preset, legacy}` to the
     /// OpenTUI client. `Some(None)` opens the picker.
     pub ultra_handoff_pending: Option<(Option<String>, bool)>,
     /// Set by the extension grant broker's `sessions.switch` (W7) when the target session

@@ -80,7 +80,6 @@ pub struct GlobalSnapshot {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub oauth_conn_uuids: Vec<String>,
     /// The `/ultra` picker's rows, built from the compiled preset ids and the embedded manifests.
-    /// Filled only under the dev gate; absent from the wire otherwise.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ultra_presets: Vec<crate::room::ultra::entry::PresetCard>,
     pub agent_viewer: Option<usize>,

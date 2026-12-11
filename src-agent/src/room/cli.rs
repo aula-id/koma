@@ -15,24 +15,15 @@ use std::path::{Path, PathBuf};
 use super::shelf::Shelf;
 use super::trajectory::{self, Format};
 
-const USAGE: &str = "usage: koma room trajectory [--goal KEY] [--format ascii|json|dot|mermaid]
-                              [--view outline|layered] [--width COLS] [--session ID]
-       koma room attach --session ID
-
-  trajectory draws the map from the shelf. The default is an outline tree;
-  --view layered draws columns by link depth. Without --session the newest
-  room session for the current directory is used.
-  attach prints a running secure daemon and sends each typed line as the user.";
-
 /// What `koma room …` was asked to do.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RoomCli {
     Trajectory(TrajectoryArgs),
     /// Live client for one secure daemon.
     Attach { session: String },
-    /// `koma ultra retire --parent P [--to PRESET]`: wipe the ultra room of chat P (dev gate).
+    /// `koma ultra retire --parent P [--to PRESET]`: wipe the ultra room of chat P .
     Retire { parent: String, to: Option<String> },
-    /// `koma ultra list`: the ultra rooms on this machine (dev gate).
+    /// `koma ultra list`: the ultra rooms on this machine .
     List,
     /// Not understood; the text says why.
     Usage(String),
@@ -58,7 +49,7 @@ const ULTRA_USAGE: &str = "usage: koma ultra trajectory [--goal KEY] [--format a
   your saved minions and models are kept.";
 
 impl RoomCli {
-    /// Parse the arguments after the `ultra` verb (the dev-gated twin of `koma room`).
+    /// Parse the arguments after the `ultra` verb (the twin of `koma room`).
     pub fn parse_ultra(args: &[String]) -> RoomCli {
         match args.first().map(String::as_str) {
             Some("retire") => {
@@ -253,11 +244,7 @@ pub fn run(cli: RoomCli) -> i32 {
             }
         },
         RoomCli::Usage(why) => {
-            if crate::room::ultra::entry::dev_gate() {
-                eprintln!("koma ultra: {why}\n{ULTRA_USAGE}");
-            } else {
-                eprintln!("koma room: {why}\n{USAGE}");
-            }
+            eprintln!("koma: {why}\n{ULTRA_USAGE}");
             2
         }
     }

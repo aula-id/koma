@@ -572,8 +572,7 @@ pub fn ensure_room_daemon_running(
 }
 
 /// [`ensure_room_daemon_running`] for an ultra room: `--kind ultra --preset <preset>`. Only the
-/// dev-gated `/ultra` path calls it; the secure room above is untouched.
-#[allow(dead_code)] // called by the gated /ultra entry and `koma ultra`
+/// `/ultra` path calls it; the secure room above is untouched.
 pub fn ensure_ultra_room_daemon_running(
     room_id: &str,
     parent_id: &str,

@@ -122,7 +122,7 @@ _TARGET_KINDS = ("branch", "new", "workspace")
 
 
 def preset_param(value: str) -> str:
-    """A `/ultra` preset id (unreleased: the adapter needs the `presets` feature)."""
+    """A `/ultra` preset id (the adapter needs the `presets` feature)."""
     if value not in PRESETS:
         raise ValueError(f"preset must be one of {', '.join(PRESETS)}")
     return value
@@ -432,7 +432,7 @@ class HostCalls:
     async def room_retire(self, parent_session_id: str, *, next_preset: str | None = None) -> RetireResult:
         """Delete the `/ultra` room of a coding session for good: its shelf, lanes, plan, worktrees and unmerged
         changes. This cannot be undone, so ask the user first, with No as the default. `next_preset` points the
-        chat at that preset (the next `room_open` opens it). Unreleased: needs the `presets` feature.
+        chat at that preset (the next `room_open` opens it). Needs the `presets` feature.
         """
         params: dict[str, Any] = {"parent_session_id": _id_param("parent_session_id", parent_session_id)}
         if next_preset is not None:
@@ -603,14 +603,14 @@ class Room(HostCalls):
         return SendResult.from_wire(await self._request("room.send", params, mutation=True))
 
     async def checklist(self) -> ChecklistResult:
-        """The room's checklist slots (empty for a preset without one). Unreleased: needs the `checklist` feature."""
+        """The room's checklist slots (empty for a preset without one). Needs the `checklist` feature."""
         return ChecklistResult.from_wire(await self._request("room.checklist", {}, mutation=False, feature="checklist"))
 
     async def target_set(self, kind: str, *, name: str | None = None, from_branch: str | None = None,
                          confirm_default_branch: bool = False) -> ChecklistResult:
         """Fill the target-branch slot (`kind` is `branch`, `new` or `workspace`). Call it only on the user's explicit
         choice, with No as the default; the room refuses code work while the slot is empty. A refusal is
-        `RemoteError` with `reason == "target_refused"`. Unreleased: needs the `checklist` feature.
+        `RemoteError` with `reason == "target_refused"`. Needs the `checklist` feature.
         """
         if kind not in _TARGET_KINDS:
             raise ValueError(f"kind must be one of {', '.join(_TARGET_KINDS)}")
@@ -625,14 +625,14 @@ class Room(HostCalls):
         return ChecklistResult.from_wire(await self._request("room.target.set", params, mutation=True, feature="checklist"))
 
     async def budget(self) -> BudgetView:
-        """The room's spend limits, spend and concurrency. Unreleased: needs the `budget` feature."""
+        """The room's spend limits, spend and concurrency. Needs the `budget` feature."""
         return BudgetView.from_wire(await self._request("room.budget.get", {}, mutation=False, feature="budget"))
 
     async def budget_propose(self, edits: Sequence[Mapping[str, Any]]) -> RoomProposal:
         """Ask what saving `edits` (1 to 64 cells: `{"kind": "all"|"lane"|"live"|"parallel", "field"?: "soft"|"hard",
         "avatar"?, "value"}`, a `None` value clears) for every project would do. Nothing is written until `decide`
         answers the proposal with `yes=True`. A refusal is `RemoteError` with `reason == "proposal_refused"`.
-        Unreleased: needs the `budget` feature."""
+        Needs the `budget` feature."""
         if not isinstance(edits, Sequence) or isinstance(edits, (str, bytes)) or not 1 <= len(edits) <= 64:
             raise ValueError("edits must be a list of 1 to 64 cells")
         params = {"edits": [dict(e) for e in edits]}
@@ -640,14 +640,14 @@ class Room(HostCalls):
 
     async def budget_goal(self, delta: float) -> RoomProposal:
         """Ask to raise this goal's limits by `delta` USD (this goal only); answer it with `decide`. Refused
-        (`proposal_refused`) when the goal has no limit. Unreleased: needs the `budget` feature."""
+        (`proposal_refused`) when the goal has no limit. Needs the `budget` feature."""
         if type(delta) not in (int, float) or not 0 < delta <= 1_000_000:
             raise ValueError("delta must be a number of USD above 0 and at most 1000000")
         return RoomProposal.from_wire(await self._request("room.budget.goal", {"delta": delta}, mutation=True, feature="budget"))
 
     async def decide(self, proposal: RoomProposal | str, yes: bool, base_revision: str | None = None) -> DecideResult:
         """Answer a proposal. Send `yes=True` only after your user confirmed it, with No as the default; the
-        proposal is single use. Unreleased: needs the `proposals` feature."""
+        proposal is single use. Needs the `proposals` feature."""
         if isinstance(proposal, RoomProposal):
             id_, base = proposal.id, proposal.base_revision if base_revision is None else base_revision
         else:

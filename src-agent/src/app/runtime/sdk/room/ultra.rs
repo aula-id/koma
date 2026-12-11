@@ -1,6 +1,5 @@
-//! `room.retire`, `room.checklist` and `room.target.set` (design §12.4). They exist only when the
-//! coding daemon runs with the `/ultra` dev gate (`methods::GATED_ROUTES`); the release flip makes
-//! them unconditional and bumps the contract's minor version once.
+//! `room.retire`, `room.checklist` and `room.target.set` (design §12.4), routed through
+//! `methods::ULTRA_ROUTES`.
 //!
 //! `room.target.set` is the SDK twin of the `SetTarget` user frame. The contract says a host MUST
 //! call it only on an explicit user choice with No as the default; the daemon's own hard check
@@ -173,20 +172,16 @@ fn refused_or(answer: Value) -> Result<Value, RpcError> {
 
 #[cfg(test)]
 mod tests {
-    use crate::app::runtime::sdk::methods::{features_with, find_with, methods_with, ROUTES};
+    use crate::app::runtime::sdk::methods::{features, find, methods};
 
     #[test]
-    fn the_gated_methods_are_not_routed_listed_or_advertised_without_the_gate() {
+    fn the_ultra_methods_are_routed_listed_and_advertised() {
         for method in ["room.retire", "room.checklist", "room.target.set", "room.budget.get", "room.budget.propose", "room.budget.goal", "room.decide"] {
-            assert!(find_with(method, false).is_none(), "{method} is unknown without the gate");
-            assert!(find_with(method, true).is_some(), "{method} exists under the gate");
-            assert!(!methods_with(false).contains(&method));
-            assert!(methods_with(true).contains(&method));
+            assert!(find(method).is_some(), "{method} is routed");
+            assert!(methods().contains(&method), "{method} is listed");
         }
-        // Without the gate the table is exactly the shipping one.
-        assert_eq!(methods_with(false), ROUTES.iter().map(|r| r.method).collect::<Vec<_>>());
-        assert!(!features_with(false).contains(&"presets") && features_with(true).contains(&"presets"));
-        assert!(features_with(true).contains(&"checklist") && features_with(true).contains(&"budget") && features_with(true).contains(&"proposals"));
-        assert!(!features_with(false).contains(&"budget") && !features_with(false).contains(&"proposals"));
+        for feature in ["presets", "checklist", "budget", "proposals"] {
+            assert!(features().contains(&feature), "{feature} is advertised");
+        }
     }
 }

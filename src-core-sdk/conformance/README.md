@@ -104,10 +104,10 @@ descending, then id; the seeded rows, newest first:
 
 | id | what it is |
 |---|---|
-| room A (`uuid5(OID, "secure-room:sess-coding-a")` hex) | live room named `Alpha room`, locked, parent `sess-coding-a`, modern features |
+| room A (`uuid5(OID, "ultra:casual:sess-coding-a")` hex) | live room named `Alpha room`, locked, parent `sess-coding-a`, modern features |
 | `sess-coding-a` | `Alpha`, live and working, locked, workdir `/fake/workspace` |
 | `sess-stuck` | live; `sessions.stop` answers `unavailable`/`still_running`, `unknown` |
-| room B (`secure-room:sess-coding-b`) | `Beta room`, not live, an older room: no `sdk_user`/`sdk_reload`, no `template_revision` |
+| room B (`ultra:casual:sess-coding-b`) | `Beta room`, not live, an older room: no `sdk_user`/`sdk_reload`, no `template_revision` |
 | `sess-coding-b` | `Beta`, not live; deleting it returns `orphaned_room_session_id` = room B |
 | `sess-coding-c` | not live, name equals its id; `room.open` answers `no_main_route` |
 | `sess-locked` | not live, lock owner alive: `sessions.delete` gives `session_locked` |
@@ -233,12 +233,11 @@ and then on an empty one, with `KOMA_TELEMETRY=0` and `KOMA_TEST_OFFLINE=1`: eve
 `config`, `sessions`, `usage`, `skills` and `room` read answers empty, `missing` or
 `not_found` (never `io_error`), and the reads create nothing in the data directory.
 
-## Unreleased /ultra additions
+## /ultra additions
 
-`KOMA_FAKE_ULTRA=1` gives the peer the daemon's `/ultra` dev gate (any scenario with rooms, e.g. `room`). It then
-advertises the `presets`, `checklist`, `budget` and `proposals` features and the methods `room.retire`, `room.checklist`,
+The peer (any scenario with rooms, e.g. `room`) advertises the `presets`, `checklist`, `budget` and `proposals` features and the methods `room.retire`, `room.checklist`,
 `room.target.set`, `room.budget.get`, `room.budget.propose`, `room.budget.goal` and `room.decide`; `room.open` accepts `preset` (the room id is `uuid5(OID, "ultra:<preset>:<parent>")`), rooms and room
 session rows carry `preset`, and `room.target.set` refuses `main`/`master` without `confirm_default_branch`
-(`target_refused`). Without the variable none of that exists and `room.open{preset}` is `out_of_range`.
+(`target_refused`).
 The fake holds one open budget proposal per room: `room.decide` with a No writes nothing, a stale `base_revision` is `conflict`,
 and a repeat answers `expired`; `proposal_refused` covers 17 live lanes, an unchanged cell and a goal with no limit.

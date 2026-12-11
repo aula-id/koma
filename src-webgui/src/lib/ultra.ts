@@ -1,6 +1,5 @@
 // /ultra in the web GUI is read-only: a chip that names the chat's preset, and a reply that
-// points to the terminal. Both exist only while the snapshot carries `ultra` (the coding
-// daemon's dev gate), so nothing here is visible in a release without the gate.
+// points to the terminal. The chip shows only while the snapshot carries `ultra`.
 
 export const ULTRA_WEB_REPLY = '/ultra opens in the terminal (koma).'
 
@@ -23,8 +22,8 @@ export function isUltraCommand(text: string): boolean {
   return /^\/ultra(\s|$)/.test(text.trim())
 }
 
-/** True when the composer must answer `/ultra` itself: the snapshot carries `ultra` (dev
- *  gate), the line is the command, and nothing is staged. Otherwise it is a normal message. */
-export function shouldInterceptUltra(ultra: unknown, text: string, stagedPaste: boolean): boolean {
-  return Boolean(ultra) && !stagedPaste && isUltraCommand(text)
+/** True when the composer must answer `/ultra` itself: the line is the command and nothing is
+ *  staged. Otherwise it is a normal message. */
+export function shouldInterceptUltra(text: string, stagedPaste: boolean): boolean {
+  return !stagedPaste && isUltraCommand(text)
 }

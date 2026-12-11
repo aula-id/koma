@@ -1,8 +1,8 @@
 //! `ultra_shelf`: read-only access to what an `/ultra` room found (the additive rename of
 //! `secure_shelf`, design section 13). Same actions, but rows are labelled by the preset the room
 //! recorded in its `ultra_meta` (`casual`, `ultracode`, `security`; a legacy secure room that was
-//! never opened by `/ultra` reads `secure`). Registered only under the `/ultra` dev gate;
-//! `secure_shelf` stays until the release flip removes it.
+//! never opened by `/ultra` reads `secure`). `secure_shelf` stays until it is
+//! removed.
 
 use anyhow::Result;
 use serde_json::{json, Value};
@@ -89,11 +89,10 @@ mod tests {
         assert_eq!(actions, ["sessions", "list", "get", "reports", "report", "goals"]);
     }
 
-    /// Without the dev gate the tool list is today's: `ultra_shelf` is not in it, `secure_shelf` is.
+    /// `ultra_shelf` is registered next to `secure_shelf`.
     #[test]
-    fn it_is_registered_only_under_the_gate() {
-        assert!(!crate::room::ultra::entry::dev_gate());
+    fn it_is_registered_next_to_secure_shelf() {
         let names: Vec<&str> = super::super::all_tools().iter().map(|t| t.name()).collect();
-        assert!(names.contains(&"secure_shelf") && !names.contains(&"ultra_shelf"));
+        assert!(names.contains(&"secure_shelf") && names.contains(&"ultra_shelf"));
     }
 }

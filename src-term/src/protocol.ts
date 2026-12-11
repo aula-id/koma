@@ -115,7 +115,7 @@ export interface PlanLimits {
   overage: boolean
 }
 
-/** One row of the /ultra picker (`global.ultra_presets`). Present only when the daemon has the dev gate. */
+/** One row of the /ultra picker (`global.ultra_presets`). */
 export interface UltraCard {
   id: string
   display: string

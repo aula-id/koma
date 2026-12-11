@@ -35,6 +35,13 @@ const asking = [
   ['A conversation that got too long', '/asking/long-conversation'],
 ] as const
 
+const ultra = [
+  ['Ultra rooms', '/ultra'],
+  ['Casual', '/ultra/casual'],
+  ['Ultracode', '/ultra/ultracode'],
+  ['Commands inside a room', '/ultra/commands'],
+] as const
+
 const careful = [
   ['How careful koma is', '/careful/ways-of-working'],
   ['Change how careful it is', '/careful/change-it'],
@@ -89,6 +96,7 @@ const commands = [
   ['/extension use', '/reference/commands/extension-use'],
   ['/store', '/reference/commands/store'],
   ['/security', '/reference/commands/security'],
+  ['/ultra', '/reference/commands/ultra'],
   ['/remote', '/reference/commands/remote'],
   ['/task', '/reference/commands/task'],
   ['/model', '/reference/commands/model'],
@@ -134,6 +142,7 @@ export default defineConfig({
       group('Start here', start),
       group('Conversations', conversations),
       group('Asking for work', asking),
+      group('Ultra rooms', ultra),
       group('How careful koma is', careful),
       group('Your account', account),
       group('When you need more', more),

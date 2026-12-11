@@ -1,11 +1,7 @@
-//! How a coding chat reaches an ultra room (design §7.9, §12.1): the dev gate, the preset ids, the
+//! How a coding chat reaches an ultra room (design §7.9, §12.1): the preset ids, the
 //! remembered preset in `<parent>/ultra.toml`, and the picker's rows.
-//!
-//! Until the release flip the whole entry is hidden behind `KOMA_ULTRA_DEV=1` in the coding
-//! daemon's environment, read once at start. The room daemon trusts its spawner and needs no gate.
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
@@ -19,17 +15,6 @@ pub const DEFAULT_PRESET: &str = "casual";
 
 pub fn is_preset(id: &str) -> bool {
     PRESET_IDS.contains(&id)
-}
-
-/// The gate's decision from the variable's value.
-pub fn gate_from(value: Option<&str>) -> bool {
-    value.map(str::trim) == Some("1")
-}
-
-/// `KOMA_ULTRA_DEV=1` in this process's environment, read once. The release flip PR deletes this.
-pub fn dev_gate() -> bool {
-    static GATE: OnceLock<bool> = OnceLock::new();
-    *GATE.get_or_init(|| gate_from(std::env::var("KOMA_ULTRA_DEV").ok().as_deref()))
 }
 
 // ---- the remembered preset ------------------------------------------------------------------
@@ -194,7 +179,7 @@ fn lineup_short(registry: &crate::room::registry::Registry) -> String {
 }
 
 /// The three cards, from the compiled preset ids joined with the embedded manifests and the store.
-/// A preset whose manifest is not embedded or has `ready = false` is unavailable (dev gate only).
+/// A preset whose manifest is not embedded or has `ready = false` is unavailable.
 pub fn preset_cards(ultra_dir: &Path, ctx: &CardCtx) -> Vec<PresetCard> {
     let mut cards: Vec<PresetCard> = Vec::new();
     for id in PRESET_IDS {
@@ -254,15 +239,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
-    }
-
-    #[test]
-    fn the_gate_is_exactly_one() {
-        assert!(gate_from(Some("1")));
-        assert!(gate_from(Some(" 1 ")));
-        for no in [None, Some(""), Some("0"), Some("true"), Some("yes")] {
-            assert!(!gate_from(no), "{no:?}");
-        }
     }
 
     #[test]

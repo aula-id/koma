@@ -1,4 +1,4 @@
-//! The `/ultra` command (dev gate): ask the OpenTUI client to open the preset picker or the
+//! The `/ultra` command: ask the OpenTUI client to open the preset picker or the
 //! remembered room. The parser yields `Command::Ultra` only under the gate.
 
 use anyhow::Result;
@@ -62,12 +62,10 @@ mod tests {
     }
 
     /// `/security` is today's flow, byte for byte: the same status line, the same flag, and nothing
-    /// of /ultra is touched. Whether or not the dev gate is on, the command parses the same.
+    /// of /ultra is touched.
     #[test]
     fn security_is_todays_flow_and_never_touches_ultra() {
-        for gate in [false, true] {
-            assert_eq!(crate::controller::command::parse_with("/security", gate), crate::controller::command::Command::Security);
-        }
+        assert_eq!(crate::controller::command::parse("/security"), crate::controller::command::Command::Security);
         let mut state = AppState::new(Mode::Chat);
         super::super::security::handle_security(&mut state).unwrap();
         assert_eq!(state.rest.fg().status, "/security is not part of legacy");
@@ -76,22 +74,17 @@ mod tests {
     }
 
     #[test]
-    fn ultra_is_an_ordinary_unknown_command_without_the_gate_and_not_in_the_palette() {
-        use crate::controller::command::{palette_matches_with, parse_with, Command};
-        assert_eq!(parse_with("/ultra", false), Command::Unknown("ultra".into()));
-        assert_eq!(parse_with("/ULTRA now", false), Command::Unknown("ultra".into()));
-        assert_eq!(parse_with("/ultra", true), Command::Ultra);
-        assert!(palette_matches_with("/ul", false).is_empty());
-        assert!(palette_matches_with("/ul", true).iter().any(|(n, _)| *n == "/ultra"));
-        // the shipping list is untouched: /security stays in it either way
-        assert!(palette_matches_with("/sec", false).iter().any(|(n, _)| *n == "/security"));
-        assert!(!crate::controller::command::COMMANDS.iter().any(|(n, _)| *n == "/ultra"));
+    fn ultra_parses_and_is_in_the_palette() {
+        use crate::controller::command::{palette_matches, parse, Command};
+        assert_eq!(parse("/ultra"), Command::Ultra);
+        assert_eq!(parse("/ULTRA"), Command::Ultra);
+        assert!(palette_matches("/ul").iter().any(|(n, _)| *n == "/ultra"));
+        assert!(palette_matches("/sec").iter().any(|(n, _)| *n == "/security"));
     }
 
     #[test]
-    fn without_the_gate_the_snapshots_carry_nothing_of_ultra() {
-        assert!(!crate::room::ultra::entry::dev_gate(), "tests run without KOMA_ULTRA_DEV");
-        let state = state_in(&tmp("snap"));
+    fn a_chat_without_a_session_carries_nothing_of_ultra_in_its_snapshots() {
+        let state = AppState::new(Mode::Chat);
         assert!(crate::ipc::snapshot::projection::ultra::preset_cards(&state).is_empty());
         let (mark, plan) = crate::ipc::snapshot::projection::ultra::session_fields(state.rest.fg(), &state.rest.config);
         assert_eq!((mark, plan), (None, false));

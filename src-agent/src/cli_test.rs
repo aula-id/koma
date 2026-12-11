@@ -1,4 +1,4 @@
-use super::{parse, ultra_help};
+use super::{parse, ULTRA_HELP};
 
 #[test]
 fn run_current_drss_and_extension_flags() {
@@ -420,20 +420,17 @@ fn kind_ultra_takes_its_preset_without_a_positional_verb() {
     assert!(opts.unknown_command.is_none(), "the preset value is not a verb");
 }
 
-/// Without `KOMA_ULTRA_DEV=1` (the test process has none), `koma ultra …` is an unknown verb and
-/// `--help` says nothing about it.
+/// `koma ultra …` is a known verb and `--help` lists it.
 #[test]
-fn koma_ultra_is_unknown_without_the_dev_gate() {
-    assert!(!crate::room::ultra::entry::dev_gate());
+fn koma_ultra_is_a_known_verb() {
     let opts = parse(["koma", "ultra", "list"].into_iter().map(String::from));
-    assert!(opts.room.is_none());
-    assert_eq!(opts.unknown_command.as_deref(), Some("ultra"));
-    assert_eq!(ultra_help(false), "");
-    assert!(ultra_help(true).contains("koma ultra"));
+    assert_eq!(opts.room, Some(crate::room::cli::RoomCli::List));
+    assert!(opts.unknown_command.is_none());
+    assert!(ULTRA_HELP.contains("koma ultra"));
 }
 
 #[test]
-fn koma_ultra_verbs_parse_for_the_gate() {
+fn koma_ultra_verbs_parse() {
     use crate::room::cli::RoomCli;
     let args = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     assert_eq!(RoomCli::parse_ultra(&args(&["list"])), RoomCli::List);

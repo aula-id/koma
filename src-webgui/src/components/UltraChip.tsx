@@ -2,7 +2,7 @@ import { useKoma } from '../store/koma'
 import { ultraPresetLabel } from '../lib/ultra'
 
 // Read-only `Ultra · <preset>` chip for a chat whose snapshot carries `ultra`. Renders nothing
-// otherwise, which is every chat in a release without the /ultra dev gate.
+// otherwise, which is every chat that has no ultra room yet.
 export function UltraChip() {
   const preset = useKoma((s) => s.session.ultra)
   if (!preset) return null

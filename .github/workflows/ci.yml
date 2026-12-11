@@ -124,15 +124,14 @@ jobs:
           [ "$RUNNER_OS" = "Windows" ] && exe=./target/debug/koma.exe
           "$exe" --daemon --kind secure --daemon-selftest
 
-      # The ultra room per preset, under the dev gate (the release flip PR makes this the only
-      # room self-test and removes the secure step above).
+      # The ultra room per preset.
       - name: Ultra room daemon self-test (per preset)
         shell: bash
         run: |
           exe=./target/debug/koma
           [ "$RUNNER_OS" = "Windows" ] && exe=./target/debug/koma.exe
           for preset in casual ultracode security; do
-            KOMA_ULTRA_DEV=1 "$exe" --daemon --kind ultra --preset "$preset" --daemon-selftest
+            "$exe" --daemon --kind ultra --preset "$preset" --daemon-selftest
           done
 
       - name: Native Windows SSH password helper

@@ -22,16 +22,18 @@ SKILLS = ['skills.list', 'skills.get', 'skills.read_file', 'skills.install', 'sk
           'skills.update']
 ROOM = ['room.list', 'room.open', 'room.attach', 'room.close', 'room.send', 'room.interrupt', 'room.control',
         'room.status', 'room.history', 'room.shelf.list', 'room.item', 'room.trajectory', 'room.reports',
-        'room.spend', 'room.team.get', 'room.models.set', 'room.avatars.upsert', 'room.avatars.remove']
+        'room.spend', 'room.team.get', 'room.models.set', 'room.avatars.upsert', 'room.avatars.remove',
+        'room.retire', 'room.checklist', 'room.target.set', 'room.budget.get', 'room.budget.propose',
+        'room.budget.goal', 'room.decide']
 FEATURES = ['bindings.room', 'errors.reason', 'state.session_info', 'create.name', 'config.lock', 'events.room',
-            'room.template']
+            'room.template', 'presets', 'checklist', 'budget', 'proposals']
 EVENTS = ['state', 'output_append', 'turn', 'room.line', 'room.delta', 'room.status', 'room.notice', 'room.closed',
           'room.gap']
 NOW = 1767225600
 DAY = 86400
 
 def room_id(parent):
-    return uuid.uuid5(uuid.NAMESPACE_OID, 'secure-room:' + parent).hex
+    return uuid.uuid5(uuid.NAMESPACE_OID, 'ultra:casual:' + parent).hex
 
 def epoch(n):
     return str(uuid.uuid5(uuid.NAMESPACE_OID, 'epoch-%d' % n))
@@ -211,22 +213,12 @@ class Conformance(unittest.TestCase):
         self.assertEqual(replies['10']['result']['target'], 'template')
         self.assertBinding(replies['12'], 'already_bound', 'coding', ['unbound', 'room_closed'], 'session already bound')
 
-    def test_unreleased_budget_methods_follow_the_dev_gate(self):
-        """room.budget.* and room.decide exist only with the peer's dev gate, need a live room, and write only after a yes."""
+    def test_budget_methods_need_a_live_room_and_write_only_after_a_yes(self):
+        """room.budget.* and room.decide need a live room and write only after a yes."""
         budget = ['room.budget.get', 'room.budget.propose', 'room.budget.goal', 'room.decide']
         hard = [dict(kind='all', field='hard', value=40)]
-        gated = lambda value: {**os.environ, 'KOMA_FAKE_ULTRA': value}
-        def peer(env, requests):
-            result = subprocess.run([sys.executable, str(HERE / 'fake_adapter.py'), '--scenario', 'room'],
-                input=''.join(json.dumps(r) + '\n' for r in requests), text=True, capture_output=True, timeout=5, env=env)
-            return [json.loads(line) for line in result.stdout.splitlines()]
         ask = [call(1, 'room.budget.get'), call(2, 'room.decide', id='p-1', yes=False, base_revision='rev-1')]
-        off = {f['id']: f for f in peer(gated(''), ask) if f.get('type') == 'response'}
-        for rid in ('1', '2'):
-            self.assertEqual((off[rid]['error']['code'], off[rid]['error']['delivery']), ('unsupported_method', 'not_sent'))
-        hello = next(f for f in peer(gated(''), []) if f.get('type') == 'hello')
-        self.assertFalse(set(budget) & set(hello['methods']) or {'budget', 'proposals'} & set(hello['features']))
-        frames = peer(gated('1'), ask + [
+        frames = self.run_peer('room', ask + [
             call(3, 'room.open', parent_session_id='sess-coding-a', preset='casual'),
             call(4, 'room.budget.get'), call(5, 'room.budget.goal', delta=5),
             call(6, 'room.budget.propose', edits=[]), call(7, 'room.budget.propose', edits=hard),
@@ -234,7 +226,7 @@ class Conformance(unittest.TestCase):
             call(9, 'room.budget.get'), call(10, 'room.budget.propose', edits=hard),
             call(11, 'room.decide', id='p-2', yes=True, base_revision='rev-0'),
             call(12, 'room.budget.get'), call(13, 'room.decide', id='p-2', yes=True, base_revision='rev-2'),
-            call(14, 'room.decide', id='p-2', yes='yes', base_revision='rev-2')])
+            call(14, 'room.decide', id='p-2', yes='yes', base_revision='rev-2')])[1]
         on = {f['id']: f for f in frames if f.get('type') == 'response'}
         hello = next(f for f in frames if f.get('type') == 'hello')
         self.assertTrue(set(budget) <= set(hello['methods']) and {'budget', 'proposals'} <= set(hello['features']))
@@ -947,7 +939,7 @@ class Conformance(unittest.TestCase):
         self.assertEqual((opened['started'], opened['epoch']), (False, epoch(1)))
         self.assertEqual(opened['room'], dict(session_id=ROOM_A, parent_session_id='sess-coding-a',
             parent_name='Alpha', name='Alpha room', workdir='/fake/workspace', live=True, locked=True, bound=True,
-            created_at=NOW - 30 * DAY, updated_at=NOW))
+            created_at=NOW - 30 * DAY, updated_at=NOW, preset='casual'))
         self.assertEqual(opened['daemon']['features'], ['sdk_user', 'sdk_reload'])
         self.assertEqual(opened['history'], dict(first_line_seq=1, last_line_seq=10, count=10, replayed=10))
         self.assertEqual([l['line_seq'] for l in opened['tail']], [8, 9, 10])

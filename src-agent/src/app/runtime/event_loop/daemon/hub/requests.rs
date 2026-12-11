@@ -856,11 +856,7 @@ impl DaemonHub {
             ClientRequest::RetireUltra { parent, room, next_preset, token: _ } => {
                 // Runs in the hub like any request: the room has already exited (`WipeDone`), so
                 // the lock wait is normally instant and the rest is a directory delete.
-                let result = if crate::room::ultra::entry::dev_gate() {
-                    crate::app::runtime::ultra_entry::retire_request(&parent, &room, next_preset.as_deref())
-                } else {
-                    Err("unknown request".to_string())
-                };
+                let result = crate::app::runtime::ultra_entry::retire_request(&parent, &room, next_preset.as_deref());
                 self.ack_or_error(idx, result.map_err(|e| anyhow::anyhow!(e)));
             }
             ClientRequest::SetSecurityEnabled { enabled } => {

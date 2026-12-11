@@ -417,19 +417,12 @@ pub fn print_help() -> i32 {
          \n\
          unknown commands print this help and exit 1 (e.g. typo: koma docker)"
     );
-    // Hidden until the release flip: only a coding daemon started with KOMA_ULTRA_DEV=1 knows /ultra.
-    print!("{}", ultra_help(crate::room::ultra::entry::dev_gate()));
+    print!("{ULTRA_HELP}");
     0
 }
 
-/// The `koma ultra` block of `--help`: empty unless the dev gate is on.
-pub fn ultra_help(gate: bool) -> &'static str {
-    if gate {
-        "\nkoma ultra (dev):\n  koma ultra <trajectory|attach|retire|list>  views and wipe of a /ultra room (koma ultra for details)\n"
-    } else {
-        ""
-    }
-}
+/// The `koma ultra` block of `--help`.
+const ULTRA_HELP: &str = "\nkoma ultra:\n  koma ultra <trajectory|attach|retire|list>  views and wipe of a /ultra room (koma ultra for details)\n";
 
 /// Unknown positional verb: notice on stderr, full help on stdout, exit `1`.
 pub fn print_unknown_command(cmd: &str) -> i32 {
@@ -673,8 +666,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Opts {
                 .collect();
             opts.room = Some(crate::room::cli::RoomCli::parse(&room_args));
         }
-        // `koma ultra …` exists only under the dev gate; without it the verb is unknown.
-        Some("ultra") if crate::room::ultra::entry::dev_gate() => {
+        Some("ultra") => {
             let ultra_args: Vec<String> = all.iter().skip(1).skip_while(|a| a.as_str() != "ultra").skip(1).cloned().collect();
             opts.room = Some(crate::room::cli::RoomCli::parse_ultra(&ultra_args));
         }

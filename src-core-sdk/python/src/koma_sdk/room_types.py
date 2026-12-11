@@ -110,7 +110,7 @@ class RoomInfo:
     created_at: int | None
     updated_at: int | None
     preset: str | None = None
-    """The `/ultra` preset the room runs. Present only when the adapter has the `presets` feature (unreleased)."""
+    """The `/ultra` preset the room runs. Present only when the adapter has the `presets` feature."""
     @classmethod
     def from_wire(cls, value: Any) -> RoomInfo:
         d = _object(value, "room")
@@ -345,7 +345,7 @@ class ChecklistResult:
 
 @dataclass(frozen=True)
 class BudgetView:
-    """`room.budget.get`: the room's limits, spend and concurrency (unreleased). `all`, `lanes`, `concurrency` and
+    """`room.budget.get`: the room's limits, spend and concurrency. `all`, `lanes`, `concurrency` and
     `banner` are as the room sent them; `lanes` is windowed (`lanes_total` counts every lane)."""
     preset: str
     preset_display: str

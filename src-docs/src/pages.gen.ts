@@ -107,6 +107,7 @@ type Page =
   | { path: '/reference/commands/store'; render: 'static' }
   | { path: '/reference/commands/task'; render: 'static' }
   | { path: '/reference/commands/todo'; render: 'static' }
+  | { path: '/reference/commands/ultra'; render: 'static' }
   | { path: '/reference/commands/usage'; render: 'static' }
   | { path: '/reference/keys'; render: 'static' }
   | { path: '/sdk/approvals'; render: 'static' }
@@ -152,6 +153,10 @@ type Page =
   | { path: '/trouble/help'; render: 'static' }
   | { path: '/trouble/quit'; render: 'static' }
   | { path: '/trouble/too-narrow'; render: 'static' }
+  | { path: '/ultra'; render: 'static' }
+  | { path: '/ultra/casual'; render: 'static' }
+  | { path: '/ultra/commands'; render: 'static' }
+  | { path: '/ultra/ultracode'; render: 'static' }
 
 // prettier-ignore
 declare module 'waku/router' {

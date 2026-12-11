@@ -343,10 +343,8 @@ pub const ROUTES: &[Route] = &[
     ),
 ];
 
-/// Methods that exist only while the coding daemon runs with the `/ultra` dev gate (until the
-/// release flip). Without it they are not routed, not listed in `hello.methods`, and answer like
-/// any unknown method.
-const GATED_ROUTES: &[Route] = &[
+/// The `/ultra` room methods, routed after [`ROUTES`].
+const ULTRA_ROUTES: &[Route] = &[
     route("room.retire", Family::Host, ANY, super::room::ultra::handle_retire),
     route("room.checklist", Family::RoomSocket, ROOM_LIVE, super::room::ultra::handle_checklist),
     route("room.target.set", Family::RoomSocket, ROOM_LIVE, super::room::ultra::handle_target_set),
@@ -356,44 +354,21 @@ const GATED_ROUTES: &[Route] = &[
     route("room.decide", Family::RoomSocket, ROOM_LIVE, super::room::ultra::handle_decide),
 ];
 
-/// Capability flags the gated build adds to `hello.features`.
-pub const GATED_FEATURES: &[&str] = &["presets", "checklist", "budget", "proposals"];
-
-fn gated(gate: bool) -> &'static [Route] {
-    if gate {
-        GATED_ROUTES
-    } else {
-        &[]
-    }
-}
+/// Capability flags the `/ultra` room methods add to `hello.features`.
+pub const ULTRA_FEATURES: &[&str] = &["presets", "checklist", "budget", "proposals"];
 
 pub fn find(method: &str) -> Option<&'static Route> {
-    find_with(method, crate::room::ultra::entry::dev_gate())
-}
-
-/// [`find`] with the dev gate given, so both states can be tested.
-pub fn find_with(method: &str, gate: bool) -> Option<&'static Route> {
-    ROUTES.iter().chain(gated(gate)).find(|route| route.method == method)
+    ROUTES.iter().chain(ULTRA_ROUTES).find(|route| route.method == method)
 }
 
 /// `hello.methods`: every routed method, in table order.
 pub fn methods() -> Vec<&'static str> {
-    methods_with(crate::room::ultra::entry::dev_gate())
+    ROUTES.iter().chain(ULTRA_ROUTES).map(|route| route.method).collect()
 }
 
-pub fn methods_with(gate: bool) -> Vec<&'static str> {
-    ROUTES.iter().chain(gated(gate)).map(|route| route.method).collect()
-}
-
-/// `hello.features`: the static list, plus the gated flags under the dev gate.
+/// `hello.features`: the static list, plus the `/ultra` flags.
 pub fn features() -> Vec<&'static str> {
-    features_with(crate::room::ultra::entry::dev_gate())
-}
-
-pub fn features_with(gate: bool) -> Vec<&'static str> {
     let mut out = FEATURES.to_vec();
-    if gate {
-        out.extend_from_slice(GATED_FEATURES);
-    }
+    out.extend_from_slice(ULTRA_FEATURES);
     out
 }

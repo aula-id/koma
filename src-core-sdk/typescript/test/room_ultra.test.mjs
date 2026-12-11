@@ -4,28 +4,13 @@ import { test } from 'node:test';
 import { SdkError } from '../dist/index.js';
 import { client } from './support.mjs';
 
-// The unreleased /ultra methods exist only when the peer has the dev gate (the fake reads KOMA_FAKE_ULTRA=1).
-const on = () => client('room', { env: { KOMA_FAKE_ULTRA: '1' } });
-const off = () => client('room', { env: { KOMA_FAKE_ULTRA: '' } });
+const on = () => client('room');
 const uuid5 = (ns, name) => {
   const h = createHash('sha1').update(Buffer.from(ns.replaceAll('-', ''), 'hex')).update(name).digest();
   h[6] = (h[6] & 0x0f) | 0x50; h[8] = (h[8] & 0x3f) | 0x80;
   return h.subarray(0, 16).toString('hex');
 };
 const OID = '6ba7b812-9dad-11d1-80b4-00c04fd430c8';
-
-test('without the gate nothing new exists and rows carry no preset', async () => {
-  const c = off();
-  try {
-    const host = c.host();
-    assert.ok((await host.listRooms()).rooms.every(r => r.preset === undefined));
-    await assert.rejects(host.retireRoom({ parent_session_id: 'sess-coding-a' }), e => e instanceof SdkError);
-    await assert.rejects(c.roomOpen({ parent_session_id: 'sess-coding-a', preset: 'casual' }), e => e instanceof SdkError);
-    const room = await c.roomOpen({ parent_session_id: 'sess-coding-a' });
-    await assert.rejects(room.checklist(), e => e instanceof SdkError);
-    await room.close();
-  } finally { await c.close(); }
-});
 
 test('a bad preset never leaves the client', async () => {
   const c = on();
@@ -75,16 +60,6 @@ test('budget proposals are written only after a yes', async () => {
     await assert.rejects(room.budgetPropose({ edits: [] }), e => e.code === 'invalid_input');
     await assert.rejects(room.budgetGoal({ delta: 0 }), e => e.code === 'invalid_input');
     await assert.rejects(room.decide({ id: 'p-1', yes: 'yes', base_revision: 'rev-1' }), e => e.code === 'invalid_input');
-    await room.close();
-  } finally { await c.close(); }
-});
-
-test('without the gate the budget methods do not exist', async () => {
-  const c = off();
-  try {
-    const room = await c.roomOpen({ parent_session_id: 'sess-coding-a' });
-    await assert.rejects(room.budget(), e => e instanceof SdkError);
-    await assert.rejects(room.decide({ id: 'p-1', yes: false, base_revision: 'rev-1' }), e => e instanceof SdkError);
     await room.close();
   } finally { await c.close(); }
 });

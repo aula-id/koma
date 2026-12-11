@@ -372,8 +372,7 @@ fn rig(socks: HashMap<String, PathBuf>, rows: Vec<RegRowFullCreated>) -> Rig {
         sock_path: Arc::new(move |id| Ok(socks.get(id).cloned().unwrap_or_else(|| dead.clone()))),
         sessions: Arc::new(move || Ok(rows.clone())),
         session_dir: Arc::new(move |hash, id| Ok(session_root.join(hash).join(id))),
-        ensure_running: Arc::new(|_, _, _, _| Ok(false)),
-        ensure_ultra: Arc::new(|_, _, _, _, _| Ok(false)),
+                ensure_ultra: Arc::new(|_, _, _, _, _| Ok(false)),
         start_log: Arc::new(|_| anyhow::bail!("no start log")),
         stop: Arc::new(|_| true),
         template_dir: Arc::new(|| None),
@@ -1128,11 +1127,11 @@ const PARENT: &str = "11111111-2222-3333-4444-555555555555";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn open_pre_checks_refuse_before_any_spawn() {
-    let room_id = crate::room::room_session_id(PARENT);
+    let room_id = crate::room::ultra_room_id(PARENT, "casual");
     let spawned = Arc::new(AtomicBool::new(false));
     let hook = |rig: &mut Rig, spawned: &Arc<AtomicBool>| {
         let spawned = spawned.clone();
-        rig.adapter.room_env.ensure_running = Arc::new(move |_, _, _, _| {
+        rig.adapter.room_env.ensure_ultra = Arc::new(move |_, _, _, _, _| {
             spawned.store(true, Ordering::SeqCst);
             Ok(true)
         });
@@ -1198,7 +1197,7 @@ async fn a_home_without_a_registry_has_no_rooms_and_creates_nothing() {
         let mut rig = rig(HashMap::new(), Vec::new());
         let spawned = Arc::new(AtomicBool::new(false));
         let hook = spawned.clone();
-        rig.adapter.room_env.ensure_running = Arc::new(move |_, _, _, _| {
+        rig.adapter.room_env.ensure_ultra = Arc::new(move |_, _, _, _, _| {
             hook.store(true, Ordering::SeqCst);
             Ok(true)
         });
@@ -1232,7 +1231,7 @@ async fn a_room_that_does_not_start_reports_a_scrubbed_log_tail() {
     let log = rig.config_dir.join("start.log");
     std::fs::write(&log, format!("boot\nprovider rejected key {PLANTED_KEY}\n")).unwrap();
     rig.adapter.room_env.start_log = Arc::new(move |_| Ok(log.clone()));
-    rig.adapter.room_env.ensure_running = Arc::new(|_, _, _, wait| {
+    rig.adapter.room_env.ensure_ultra = Arc::new(|_, _, _, _, wait| {
         Err(RoomStartError::NotAccepting {
             pid: 1,
             waited: wait,
@@ -1256,7 +1255,7 @@ async fn a_room_that_does_not_start_reports_a_scrubbed_log_tail() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn open_spawns_then_attaches_and_list_finds_the_parent() {
-    let room_id = crate::room::room_session_id(PARENT);
+    let room_id = crate::room::ultra_room_id(PARENT, "casual");
     let probe = TempDir::new();
     let path = sock_path(&probe.0, "open");
     let started = Arc::new(AtomicBool::new(false));
@@ -1280,9 +1279,10 @@ async fn open_spawns_then_attaches_and_list_finds_the_parent() {
     {
         let (path, started, fake) = (path.clone(), started.clone(), fake.clone());
         let handle = tokio::runtime::Handle::current();
-        rig.adapter.room_env.ensure_running = Arc::new(move |id, parent, _, _| {
+        rig.adapter.room_env.ensure_ultra = Arc::new(move |id, parent, _, preset, _| {
             assert_eq!(parent, PARENT);
-            assert_eq!(id, crate::room::room_session_id(PARENT));
+            assert_eq!(preset, "casual");
+            assert_eq!(id, crate::room::ultra_room_id(PARENT, "casual"));
             let _guard = handle.enter();
             *fake.lock().unwrap() = Some(FakeRoom::start(path.clone(), Script::default()));
             started.store(true, Ordering::SeqCst);
@@ -1594,7 +1594,7 @@ fn room_routes_and_hello_lists() {
 }
 
 
-// ── unreleased: room.budget.* and room.decide ───────────────────────────
+// ── room.budget.* and room.decide ───────────────────────────
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_budget_methods_ask_the_room_and_a_decide_answers_with_its_outcome() {

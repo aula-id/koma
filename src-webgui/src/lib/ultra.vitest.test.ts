@@ -2,17 +2,14 @@ import { describe, expect, it } from 'vitest'
 import { isUltraCommand, shouldInterceptUltra } from './ultra'
 
 describe('shouldInterceptUltra', () => {
-  it('intercepts /ultra only when the snapshot carries ultra', () => {
-    expect(shouldInterceptUltra('casual', '/ultra', false)).toBe(true)
-  })
-  it('sends /ultra as a normal message without ultra', () => {
-    expect(shouldInterceptUltra(null, '/ultra', false)).toBe(false)
-    expect(shouldInterceptUltra(undefined, '/ultra security', false)).toBe(false)
+  it('intercepts /ultra, bare or with arguments', () => {
+    expect(shouldInterceptUltra('/ultra', false)).toBe(true)
+    expect(shouldInterceptUltra('/ultra security', false)).toBe(true)
   })
   it('does not intercept other text or staged pastes', () => {
-    expect(shouldInterceptUltra('casual', '/ultrafoo', false)).toBe(false)
-    expect(shouldInterceptUltra('casual', 'hello /ultra', false)).toBe(false)
-    expect(shouldInterceptUltra('casual', '/ultra', true)).toBe(false)
+    expect(shouldInterceptUltra('/ultrafoo', false)).toBe(false)
+    expect(shouldInterceptUltra('hello /ultra', false)).toBe(false)
+    expect(shouldInterceptUltra('/ultra', true)).toBe(false)
   })
   it('matches bare and argument forms', () => {
     expect(isUltraCommand('  /ultra  ')).toBe(true)

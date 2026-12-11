@@ -242,7 +242,7 @@ abstract class HostCalls {
   }
   /**
    * Delete the `/ultra` room of a coding session for good: shelf, lanes, plan, worktrees and unmerged changes. This cannot be
-   * undone, so ask the user first, with No as the default. `next_preset` points the chat at that preset. Unreleased: needs the `presets` feature.
+   * undone, so ask the user first, with No as the default. `next_preset` points the chat at that preset. Needs the `presets` feature.
    */
   async retireRoom(params: RoomRetireParams, request?: RequestOptions): Promise<RoomRetireResult> {
     local(() => { if (params.next_preset !== undefined && !(ROOM_PRESETS as readonly string[]).includes(params.next_preset)) throw new SdkError('invalid_input', 'next_preset must be casual, ultracode or security'); });
@@ -515,23 +515,23 @@ export class Room extends HostCalls {
     return this.request('room.send', out, request);
   }
   /** Stops every chat lane; work lanes continue. */
-  /** The room's checklist slots (empty for a preset without one). Unreleased: needs the `checklist` feature. */
+  /** The room's checklist slots (empty for a preset without one). Needs the `checklist` feature. */
   async checklist(request?: RequestOptions): Promise<RoomChecklist> { return this.request('room.checklist', {}, request); }
-  /** Fill the target-branch slot. A refusal is an `SdkError` with `reason: 'target_refused'`. Unreleased: needs the `checklist` feature. */
+  /** Fill the target-branch slot. A refusal is an `SdkError` with `reason: 'target_refused'`. Needs the `checklist` feature. */
   async setTarget(params: RoomTargetParams, request?: RequestOptions): Promise<RoomChecklist> { return this.request('room.target.set', plain(params), request); }
-  /** The room's spend limits, spend and concurrency. Unreleased: needs the `budget` feature. */
+  /** The room's spend limits, spend and concurrency. Needs the `budget` feature. */
   async budget(request?: RequestOptions): Promise<RoomBudget> { return this.request('room.budget.get', {}, request); }
-  /** Ask what saving `edits` (1 to 64 cells) for every project would do. Nothing is written until `decide` answers it with `yes: true`. A refusal is an `SdkError` with `reason: 'proposal_refused'`. Unreleased: needs the `budget` feature. */
+  /** Ask what saving `edits` (1 to 64 cells) for every project would do. Nothing is written until `decide` answers it with `yes: true`. A refusal is an `SdkError` with `reason: 'proposal_refused'`. Needs the `budget` feature. */
   async budgetPropose(params: { edits: RoomBudgetEdit[] }, request?: RequestOptions): Promise<RoomProposal> {
     local(() => { object(params); if (!Array.isArray(params.edits) || params.edits.length < 1 || params.edits.length > 64) throw new SdkError('invalid_input', 'edits must be a list of 1 to 64 cells'); });
     return this.request('room.budget.propose', plain(params), request);
   }
-  /** Ask to raise this goal's limits by `delta` USD (this goal only); answer it with `decide`. Refused (`proposal_refused`) when the goal has no limit. Unreleased: needs the `budget` feature. */
+  /** Ask to raise this goal's limits by `delta` USD (this goal only); answer it with `decide`. Refused (`proposal_refused`) when the goal has no limit. Needs the `budget` feature. */
   async budgetGoal(params: { delta: number }, request?: RequestOptions): Promise<RoomProposal> {
     local(() => { object(params); if (typeof params.delta !== 'number' || !(params.delta > 0) || params.delta > 1_000_000) throw new SdkError('invalid_input', 'delta must be a number of USD above 0 and at most 1000000'); });
     return this.request('room.budget.goal', plain(params), request);
   }
-  /** Answer a proposal. Send `yes: true` only after the user confirmed it, with No as the default; a proposal answers once. Unreleased: needs the `proposals` feature. */
+  /** Answer a proposal. Send `yes: true` only after the user confirmed it, with No as the default; a proposal answers once. Needs the `proposals` feature. */
   async decide(params: RoomDecideParams, request?: RequestOptions): Promise<RoomDecideResult> {
     local(() => { object(params); string(params.id, true); string(params.base_revision); if (typeof params.yes !== 'boolean') throw new SdkError('invalid_input', 'yes must be a boolean'); });
     return this.request('room.decide', plain(params), request);

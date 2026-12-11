@@ -331,8 +331,8 @@ fn diff_changes(
             // Plan limit windows change once per CLI process or on a rate-limit
             // event: rare, so a full resync is the cheap-correct answer.
             || p.plan_limits != n.plan_limits
-            // The remembered ultra room and the Plan flag change on a discrete user action
-            // (dev gate only), so a full snapshot is the cheap-correct answer.
+            // The remembered ultra room and the Plan flag change on a discrete user action,
+            // so a full snapshot is the cheap-correct answer.
             || p.ultra != n.ultra
             || p.main_is_plan != n.main_is_plan
             || p.pending_steer != n.pending_steer

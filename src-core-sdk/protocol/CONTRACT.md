@@ -510,8 +510,8 @@ Reasons used by the room methods:
 | `missing_params` | `invalid_request` | not_sent | `room.models.set` | neither `model` nor `effort` was given |
 | `conflicting_params` | `invalid_request` | not_sent | `room.send`, `room.control`, `room.history` | params that exclude each other were combined |
 | `target_required` | `invalid_request` | not_sent | team writes | `target` is missing |
-| `target_refused` | `invalid_request` | not_sent | `room.target.set` | the room refused the target (unreleased, see Unreleased: presets) |
-| `proposal_refused` | `invalid_request` | not_sent | `room.budget.propose`, `room.budget.goal`, `room.budget.get` | the room refused the request, with its own text (unreleased, see Unreleased: room budget) |
+| `target_refused` | `invalid_request` | not_sent | `room.target.set` | the room refused the target (see Presets and the checklist) |
+| `proposal_refused` | `invalid_request` | not_sent | `room.budget.propose`, `room.budget.goal`, `room.budget.get` | the room refused the request, with its own text (see Room budget) |
 | `note_required` | `invalid_request` | not_sent | `room.control` | `redirect` without `note` |
 | `parent_is_room` | `invalid_request` | not_sent | `room.open` | the parent is itself a room |
 | `clerk_not_addressable` | `invalid_request` | not_sent | `room.send` | `to:"clerk"` |
@@ -1530,17 +1530,15 @@ SpendEntry = {calls: int, prompt_tokens: int, completion_tokens: int, cost: num}
 * Errors: `query_timeout`, `room_unreadable`, `io_error`.
 * Idempotency: read.
 
-## Unreleased: presets and the checklist
+## Presets and the checklist
 
-Everything in this section is **unreleased**. It exists only on an adapter whose
-coding daemon runs with the `/ultra` developer gate, and it is not part of
-protocol v1 until a release flips the gate and bumps the minor version once.
-Without the gate the adapter behaves exactly as described elsewhere in this
-document: `hello.methods` and `hello.features` list none of it, the methods
-below answer like any unknown method, rows carry no `preset`, and `room.open`
-refuses a `preset` param (`out_of_range`, "unknown parameter preset") instead of
-ignoring it, because ignoring it would open a different room than the one asked
-for. A client checks `hello.features` for `presets` and `checklist` before it
+These methods and fields belong to `/ultra`. An adapter that has them lists them in
+`hello.methods` and the features `presets` and `checklist` in `hello.features`;
+an older adapter lists none of it, answers the methods like any unknown method,
+its rows carry no `preset`, and its `room.open` refuses a `preset` param
+(`out_of_range`, "unknown parameter preset") instead of ignoring it, because
+ignoring it would open a different room than the one asked for. A client checks
+`hello.features` for `presets` and `checklist` before it
 relies on any of this. The method names keep the `room.` prefix.
 
 A coding session has one room at a time, and the room has a preset: `casual`,
@@ -2001,11 +1999,10 @@ These public DTOs deliberately do not serialize those private structs directly.
 Fixtures are representative wire lines, not executable scripts; JSON Schema
 alone cannot express byte budgets, method/result correlation or lifecycle rules.
 
-## Unreleased: room budget (/ultra, KOMA_ULTRA_DEV only)
+## Room budget (/ultra)
 
-Everything in this section is **unreleased**, gated exactly like "Unreleased: presets and the checklist" above: only an
-adapter whose coding daemon runs with the `/ultra` developer gate lists these methods in `hello.methods` and the features
-`budget` and `proposals` in `hello.features`; without the gate they answer like any unknown method. A client checks
+An adapter that has these lists the methods in `hello.methods` and the features
+`budget` and `proposals` in `hello.features`; an older adapter answers them like any unknown method. A client checks
 `hello.features` before it relies on them. All four are ROOM(live) methods and need a room that has a budget (a `casual`,
 `ultracode` or `security` room; a secure room refuses them with `proposal_refused`).
 

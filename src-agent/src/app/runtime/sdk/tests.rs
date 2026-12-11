@@ -412,6 +412,22 @@ const ROOM_SCOPED: [&str; 8] = [
     "room.spend",
 ];
 
+/// The `/ultra` room methods, in route-table order, after the rest.
+const ULTRA_METHODS: [&str; 7] = [
+    "room.retire",
+    "room.checklist",
+    "room.target.set",
+    "room.budget.get",
+    "room.budget.propose",
+    "room.budget.goal",
+    "room.decide",
+];
+
+/// What `hello.methods` lists: the routed table, then the `/ultra` methods.
+fn hello_methods() -> Vec<&'static str> {
+    all_methods().into_iter().chain(ULTRA_METHODS).collect()
+}
+
 fn all_methods() -> Vec<&'static str> {
     V1_METHODS
         .iter()
@@ -851,7 +867,7 @@ fn golden_hello() {
     validate(&published["$defs"]["hello"], &hello, &published["$defs"], "hello").unwrap();
 
     assert_eq!(hello["capabilities"], json!(V1_METHODS));
-    assert_eq!(hello["methods"], json!(all_methods()));
+    assert_eq!(hello["methods"], json!(hello_methods()));
     let mut golden = hello.clone();
     golden["binary"]["version"] = json!("<version>");
     assert_eq!(
@@ -862,7 +878,7 @@ fn golden_hello() {
             "binary": {"path": "/opt/koma/bin/koma", "version": "<version>"},
             "diagnostics": [],
             "capabilities": V1_METHODS,
-            "methods": all_methods(),
+            "methods": hello_methods(),
             "features": [
                 "errors.reason",
                 "state.session_info",
@@ -870,7 +886,11 @@ fn golden_hello() {
                 "create.name",
                 "bindings.room",
                 "events.room",
-                "room.template"
+                "room.template",
+                "presets",
+                "checklist",
+                "budget",
+                "proposals"
             ],
             "events": [
                 "state",

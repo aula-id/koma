@@ -698,10 +698,8 @@ pub fn all_tools() -> Vec<Box<dyn Tool>> {
         Box::new(sdlc::MissionIntegrate),
         Box::new(seqthink::SeqThink),
     ];
-    // The additive rename of `secure_shelf` (design section 13): present only under the `/ultra` dev gate.
-    if crate::room::ultra::entry::dev_gate() {
-        tools.push(Box::new(ultra_shelf::UltraShelf));
-    }
+    // The additive rename of `secure_shelf` (design section 13).
+    tools.push(Box::new(ultra_shelf::UltraShelf));
     tools
 }
 

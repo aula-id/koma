@@ -1,6 +1,6 @@
 # /ultra architecture
 
-Status: describes the code on the `/ultra` work branch. `/ultra` is hidden behind `KOMA_ULTRA_DEV=1` in the coding daemon's environment until the release flip (milestone R). The live `/security` room is unchanged and is described in [ARCH_SECURITY.md](ARCH_SECURITY.md). This file is not linked from ARCHITECTURE.md until R.
+Status: describes the shipped `/ultra` code. `/ultra` is available to everyone. The live `/security` room is unchanged and is described in [ARCH_SECURITY.md](ARCH_SECURITY.md).
 
 Section 7.5 (test gate, merge queue, conflicts, finish, land) and section 7.6 (`/tasks`) were checked against the code at M15. Where the code and the design differ, the code is right. Check them again before R.
 
@@ -16,11 +16,11 @@ Section 7.5 (test gate, merge queue, conflicts, finish, land) and section 7.6 (`
 
 The ids are compiled in (`room/ultra/entry.rs`, `PRESET_IDS`). `casual` is the default.
 
-## 2. Gate and entry
+## 2. Entry
 
-- `ultra::entry::dev_gate()` reads `KOMA_ULTRA_DEV` once per process. It decides whether `/ultra` parses to `Command::Ultra` (otherwise an ordinary unknown command with no hint), whether `ultra` and `ultra_presets` are filled in snapshots, and whether `koma ultra ...` and its help are available. The room daemon trusts its spawner and needs no gate.
+- `/ultra` is always on. It parses to `Command::Ultra`, `ultra` and `ultra_presets` are filled in snapshots, and `koma ultra ...` and its help are available. The room daemon trusts its spawner.
 - A chat remembers its room in `<chat>/ultra.toml` (`UltraMark{preset, room, since, wiping?, next?}`), written under `<chat>/ultra.lock`. One room per parent chat.
-- The coding daemon projects the mark as the session snapshot field `ultra`, and the picker rows as the global field `ultra_presets`. Both are absent from the wire without the gate. Clients (the web chip, the terminal) key off these fields.
+- The coding daemon projects the mark as the session snapshot field `ultra`, and the picker rows as the global field `ultra_presets`. Clients (the web chip, the terminal) key off these fields.
 - The spawner passes `--kind ultra --preset <p>` and `KOMA_ROOM_PARENT`. The room's session id is `uuid5("ultra:<preset>:<parent>")`.
 
 ## 3. Preset engine
@@ -57,7 +57,7 @@ The user's team for a preset lives outside any project, under `<data>/ultra/`:
 
 `proposer.rs` carries the chief's `propose_minion` and `propose_model`. A proposal is only a question: the one place that writes is the user's Decide on the room socket, and its default is No.
 
-`migrate.rs` moves the old `<data>/room` template into the security preset once, classifying every entry and recording the result in `migrations.toml`. Under the dev gate it copies; the release renames. `legacy.rs` moves a legacy secure room into `Ultra · Security` with idempotent, ordered steps. Its activation is wired in R.
+`migrate.rs` moves the old `<data>/room` template into the security preset once, classifying every entry and recording the result in `migrations.toml`. It copies (`Mode::Copy`); `Mode::Rename` also moves the old template aside. `legacy.rs` moves a legacy secure room into `Ultra · Security` with idempotent, ordered steps. Its activation is wired in R.
 
 ## 5. Admission and budgets
 
@@ -166,13 +166,13 @@ The global store (`<data>/ultra/`) is never touched by a wipe. Security and casu
   
   The agents box pins the four bots (chief, clerk, reviewer, tester) and scrolls only the coders. Each row shows spend. The changes rows come from the transcript's finished write, edit and delete calls, so the daemon sends nothing extra. `/tasks` (ultracode only) is the dashboard in section 7.6. See src-term/AGENTS.md ("/ultra").
 - **Web GUI.** Read-only. A chat whose snapshot has `ultra` shows an `Ultra · <preset>` chip, and `/ultra` typed in the composer replies "/ultra opens in the terminal (koma)." The coding daemon projects the preset through the shadow runtime into the GUI `Snapshot` envelope field `ultra`.
-- **Help and docs.** Help entry `tui-ultra` and the src-docs `/ultra` pages are unlinked until R.
+- **Help and docs.** Help entry `tui-ultra` and the src-docs `/ultra` pages are linked.
 
 ## 10. Where the code is
 
 | Area | Path |
 |---|---|
-| Entry, gate, remembered preset | `src-agent/src/room/ultra/entry.rs` |
+| Entry, remembered preset | `src-agent/src/room/ultra/entry.rs` |
 | Store, layers, budget, proposer | `src-agent/src/room/ultra/{preset_store,layer,budget,proposer}.rs` |
 | Policies | `src-agent/src/room/policy/` |
 | Checklist and goal gate | `src-agent/src/room/policy/{checklist,target,paths}.rs` |

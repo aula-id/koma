@@ -13,9 +13,9 @@
 //! Kept entries go through [`PresetStore::check`] and [`PresetStore::commit`], one by one. The
 //! result is recorded in `<data>/ultra/migrations.toml`, which makes a rerun a no-op.
 //!
-//! **Activation.** Before the release flip the shipping `/security` room still owns
-//! `<data>/room`, so a dev-gated `/ultra` migrates in [`Mode::Copy`]: the template is read and
-//! left where it is. [`Mode::Rename`] (the release) also moves it to
+//! **Activation.** The shipping `/security` room still owns
+//! `<data>/room`, so `/ultra` migrates in [`Mode::Copy`]: the template is read and
+//! left where it is. [`Mode::Rename`] also moves it to
 //! `<data>/ultra/room.migrated-<ts>/` and `<data>/room-screen` into the security preset.
 
 use std::path::Path;

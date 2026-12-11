@@ -1,7 +1,5 @@
-//! The `/ultra` fields of the snapshots (design §12.1). They are filled only when the coding
-//! daemon runs with `KOMA_ULTRA_DEV=1`; without it every function here returns the empty value, so
-//! the wire is byte-for-byte what it was. Snapshots are built often, so what touches the disk or
-//! spawns git is cached for a moment.
+//! The `/ultra` fields of the snapshots (design §12.1). Snapshots are built often, so what touches
+//! the disk or spawns git is cached for a moment.
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -29,9 +27,6 @@ fn cards_cache() -> &'static Mutex<CardCache> {
 
 /// `(ultra, main_is_plan)` of one session's snapshot.
 pub fn session_fields(rt: &SessionRuntime, config: &AppConfig) -> (Option<UltraMark>, bool) {
-    if !entry::dev_gate() {
-        return (None, false);
-    }
     let Some(session) = rt.session.as_ref() else { return (None, false) };
     let mark = {
         let mut cache = marks().lock().unwrap_or_else(|e| e.into_inner());
@@ -50,11 +45,8 @@ pub fn session_fields(rt: &SessionRuntime, config: &AppConfig) -> (Option<UltraM
     (mark, crate::service::claude_sub::main_is_plan(config, &session.settings))
 }
 
-/// The picker's rows for the foreground chat; empty without the gate.
+/// The picker's rows for the foreground chat.
 pub fn preset_cards(state: &AppState) -> Vec<PresetCard> {
-    if !entry::dev_gate() {
-        return Vec::new();
-    }
     let rt = state.rest.fg();
     let Some(session) = rt.session.as_ref() else { return Vec::new() };
     let cwd = rt.effective_cwd();

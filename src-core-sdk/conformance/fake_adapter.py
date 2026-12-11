@@ -28,17 +28,14 @@ ROOM_SOCKET_WRITES = ['room.send', 'room.interrupt', 'room.control']
 ROOM_OTHERS = ['room.close', 'room.status', 'room.history', 'room.shelf.list', 'room.item', 'room.trajectory',
                'room.reports', 'room.spend']
 TEAM_METHODS = ['room.team.get', 'room.models.set', 'room.avatars.upsert', 'room.avatars.remove']
-# The unreleased /ultra methods exist only when the peer runs with KOMA_FAKE_ULTRA=1, like the daemon's dev gate:
-# otherwise they are unknown methods, `room.open` refuses `preset`, and rows carry no `preset`.
-ULTRA = os.environ.get('KOMA_FAKE_ULTRA') == '1'
 ULTRA_METHODS = ['room.retire', 'room.checklist', 'room.target.set', 'room.budget.get', 'room.budget.propose',
-                 'room.budget.goal', 'room.decide'] if ULTRA else []
+                 'room.budget.goal', 'room.decide']
 BUDGET_METHODS = ('room.budget.get', 'room.budget.propose', 'room.budget.goal', 'room.decide')
 PRESETS = ['casual', 'ultracode', 'security']
 METHODS = (V1_METHODS + CONFIG_METHODS + SESSION_METHODS + ['usage.query'] + SKILL_METHODS + ['room.list']
            + ROOM_BINDERS + ['room.close'] + ROOM_SOCKET_WRITES + ROOM_OTHERS[1:] + TEAM_METHODS + ULTRA_METHODS)
 FEATURES = ['bindings.room', 'errors.reason', 'state.session_info', 'create.name', 'config.lock', 'events.room',
-            'room.template'] + (['presets', 'checklist', 'budget', 'proposals'] if ULTRA else [])
+            'room.template', 'presets', 'checklist', 'budget', 'proposals']
 EVENTS = ['state', 'output_append', 'turn', 'room.line', 'room.delta', 'room.status', 'room.notice', 'room.closed',
           'room.gap']
 LIMITS = dict(frame_bytes=MAX_LINE, request_ids=65536, text_bytes=2097152,
@@ -682,6 +679,9 @@ def room_session_id(parent, preset=None):
         return uuid.uuid5(uuid.NAMESPACE_OID, 'ultra:%s:%s' % (preset, parent)).hex
     return uuid.uuid5(uuid.NAMESPACE_OID, 'secure-room:' + parent).hex
 
+def casual_room_id(parent):
+    return room_session_id(parent, 'casual')
+
 def registry_row(sid, name, workdir, kind='coding', age=0, live=False, working=False, locked=False, parent=None,
                  registered=True, **flags):
     row = dict(id=sid, name=name, workdir=workdir, kind=kind, created=NOW - 30 * DAY if registered else None,
@@ -694,21 +694,22 @@ def seed_registry():
     if not WITH_WORLD:
         return []
     return [
-        registry_row('sess-coding-a', 'Alpha', '/fake/workspace', age=60, live=True, working=True, locked=True),
-        registry_row('sess-coding-b', 'Beta', '/fake/other', age=3600),
+        registry_row('sess-coding-a', 'Alpha', '/fake/workspace', age=60, live=True, working=True, locked=True,
+                     ultra='casual'),
+        registry_row('sess-coding-b', 'Beta', '/fake/other', age=3600, ultra='casual'),
         registry_row('sess-coding-c', 'sess-coding-c', '/fake/other', age=7200, main_ok=False),
         registry_row('sess-locked', 'Locked', '/fake/other', age=8000, locked=True),
         registry_row('sess-stuck', 'Stuck', '/fake/workspace', age=120, live=True, stuck=True),
         registry_row('sess-partial', 'Partial', '/fake/other', age=9000, partial=True),
         registry_row('sess-busy', 'Busy', '/fake/other', age=9500, busy=True),
         registry_row('sess-nostart', 'Nostart', '/fake/other', age=9800, no_start=True),
-        registry_row('sess-clash', 'Clash', '/fake/other', age=9900),
-        registry_row(room_session_id('sess-clash'), 'Clash victim', '/fake/other', age=9950),
+        registry_row('sess-clash', 'Clash', '/fake/other', age=9900, ultra='casual'),
+        registry_row(casual_room_id('sess-clash'), 'Clash victim', '/fake/other', age=9950),
         registry_row('sess-live-nr', None, None, live=True, registered=False),
-        registry_row(room_session_id('sess-coding-a'), 'Alpha room', '/fake/workspace', kind='room', age=30,
-                     live=True, locked=True, parent='sess-coding-a', modern=True),
-        registry_row(room_session_id('sess-coding-b'), 'Beta room', '/fake/other', kind='room', age=3000,
-                     parent='sess-coding-b', modern=False),
+        registry_row(casual_room_id('sess-coding-a'), 'Alpha room', '/fake/workspace', kind='room', age=30,
+                     live=True, locked=True, parent='sess-coding-a', modern=True, preset='casual'),
+        registry_row(casual_room_id('sess-coding-b'), 'Beta room', '/fake/other', kind='room', age=3000,
+                     parent='sess-coding-b', modern=False, preset='casual'),
     ]
 
 registry = seed_registry()
@@ -723,13 +724,13 @@ def is_bound(sid):
 
 def session_row(r):
     coding = r['kind'] == 'coding'
-    rid = room_session_id(r['id'], r.get('ultra') if ULTRA else None) if coding else None
+    rid = room_session_id(r['id'], r.get('ultra')) if coding else None
     room_row = find_row(rid) if coding else None
     row = dict(session_id=r['id'], name=r['name'], workdir=r['workdir'], kind=r['kind'], created_at=r['created'],
                updated_at=r['updated'], live=r['live'], working=r['working'] if coding else None,
                locked=r['locked'], bound=is_bound(r['id']), parent_session_id=None if coding else r['parent'],
                room_session_id=rid, room_live=bool(room_row and room_row['kind'] == 'room' and room_row['live']))
-    if ULTRA and not coding:
+    if not coding:
         row['preset'] = r.get('preset')
     return row
 
@@ -737,9 +738,7 @@ def room_info(r):
     parent = find_row(r['parent']) if r['parent'] else None
     info = dict(session_id=r['id'], parent_session_id=r['parent'], parent_name=parent['name'] if parent else None,
                 name=r['name'], workdir=r['workdir'], live=r['live'], locked=r['locked'], bound=is_bound(r['id']),
-                created_at=r['created'], updated_at=r['updated'])
-    if ULTRA:
-        info['preset'] = r.get('preset')
+                created_at=r['created'], updated_at=r['updated'], preset=r.get('preset'))
     return info
 
 def register_session(sid, name, workdir):
@@ -849,8 +848,8 @@ def sessions_delete(rid, params):
     registry.remove(row)
     orphan = None
     if row['kind'] == 'coding':
-        child = find_row(room_session_id(sid))
-        orphan = child['id'] if child is not None and child['kind'] == 'room' else None
+        children = [find_row(room_session_id(sid, p)) for p in PRESETS]
+        orphan = next((c['id'] for c in children if c is not None and c['kind'] == 'room'), None)
     return response(rid, dict(deleted=True, kind=row['kind'], orphaned_room_session_id=orphan))
 
 def sessions_stop(rid, params):
@@ -921,7 +920,7 @@ def sessions_call(rid, method, params):
 def seed_ledger():
     if not WITH_LEDGER:
         return []
-    a_id, b_id, room_id = 'sess-coding-a', 'sess-coding-b', room_session_id('sess-coding-a')
+    a_id, b_id, room_id = 'sess-coding-a', 'sess-coding-b', casual_room_id('sess-coding-a')
     return [
         (NOW - 40 * DAY, a_id, 'fake/main', 'main', 100, 0, 10, 0.001),
         (NOW - 3 * DAY + 3600, a_id, 'fake/main', 'main', 1000, 200, 300, 0.01),
@@ -1688,7 +1687,7 @@ def attach_room(row, started, tail, wait_ms):
     st = dict(row=row, modern=modern, features=['sdk_user', 'sdk_reload'] if modern else [], ring=[], next_seq=1,
               epoch=str(uuid.uuid5(uuid.NAMESPACE_OID, 'epoch-%d' % epoch_counter)), paused=set(),
               fresh=wait_ms > 0, layer=dict(avatars={}), frozen_template=layer_revision(template_layer) if modern else None)
-    if row['id'] == room_session_id('sess-coding-a'):
+    if row['id'] == casual_room_id('sess-coding-a'):
         st['layer'] = dict(avatars={'probe': dict(role='analyst', display='Probe', alias='PR',
                                                  lanes=dict(chat=dict(provider='prov-local', model='model-fast')))})
     bound_room = st
@@ -1766,16 +1765,11 @@ def room_open(rid, params):
         return failure(rid, 'not_found', 'not_found', 'no session ' + parent)
     if prow['kind'] == 'room':
         return invalid(rid, 'parent_is_room', 'the parent session is itself a room')
-    preset = None
-    if 'preset' in params:
-        if not ULTRA:
-            return invalid(rid, 'out_of_range', 'unknown parameter preset')
-        if params['preset'] not in PRESETS:
-            return invalid(rid, 'out_of_range', 'preset must be casual, ultracode or security')
-    if ULTRA:
-        preset = params.get('preset') or prow.get('ultra') or 'casual'
-        if prow.get('ultra') and prow['ultra'] != preset and find_row(room_session_id(parent, prow['ultra'])) is not None:
-            return failure(rid, 'invalid_state', 'exists', 'this chat already has a %s room; room.retire it first' % prow['ultra'])
+    if 'preset' in params and params['preset'] not in PRESETS:
+        return invalid(rid, 'out_of_range', 'preset must be casual, ultracode or security')
+    preset = params.get('preset') or prow.get('ultra') or 'casual'
+    if prow.get('ultra') and prow['ultra'] != preset and find_row(room_session_id(parent, prow['ultra'])) is not None:
+        return failure(rid, 'invalid_state', 'exists', 'this chat already has a %s room; room.retire it first' % prow['ultra'])
     room_id = room_session_id(parent, preset)
     row = find_row(room_id)
     if row is not None and row['kind'] == 'coding':
@@ -1793,9 +1787,8 @@ def room_open(rid, params):
             row['created'] = NOW
             registry.append(row)
         started = True
-    if ULTRA:
-        row['preset'] = preset
-        prow['ultra'] = preset
+    row['preset'] = preset
+    prow['ultra'] = preset
     row['updated'] = NOW
     result, follow = attach_room(row, started, tail, wait)
     return rebind_response(rid, result, follow)
@@ -2380,7 +2373,7 @@ def outcome(disposition, turn_id=None, code=None, replacement=False, interrupted
 
 if a.binding == 'room_closed':
     # The adapter starts holding a room whose connection already ended: the ring and epoch are kept.
-    attach_room(find_row(room_session_id('sess-coding-a')), False, 0, 0)
+    attach_room(find_row(casual_room_id('sess-coding-a')), False, 0, 0)
     binding = 'room_closed'
 
 while True:

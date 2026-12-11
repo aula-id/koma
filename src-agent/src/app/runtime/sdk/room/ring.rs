@@ -129,11 +129,11 @@ pub enum Wire {
     Notice(String),
     /// The room's checklist (`slots`), answering `room.checklist` and `room.target.set`.
     Checklist(Value),
-    /// The room's `budget` view, answering `room.budget.get` (unreleased).
+    /// The room's `budget` view, answering `room.budget.get`.
     Budget(Value),
-    /// A `proposal` waiting for a decision, answering `room.budget.propose` and `room.budget.goal` (unreleased).
+    /// A `proposal` waiting for a decision, answering `room.budget.propose` and `room.budget.goal`.
     Proposal(Value),
-    /// A `proposal_closed`, answering `room.decide` (unreleased).
+    /// A `proposal_closed`, answering `room.decide`.
     ProposalClosed(Value),
     /// Frames the adapter never asks for (`pasted`, `browse`, `item`) and kinds
     /// it does not know.

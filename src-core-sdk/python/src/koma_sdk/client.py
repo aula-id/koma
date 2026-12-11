@@ -486,7 +486,7 @@ class Client:
                         wait_ms: int | None = None, preset: str | None = None) -> Room:
         """Start (when needed) and attach the room of a coding session. `wait_ms` is 0 to 30000 (default 12000).
 
-        `preset` (`casual`, `ultracode` or `security`) is unreleased: an adapter without the `presets` feature
+        `preset` (`casual`, `ultracode` or `security`) needs the `presets` feature: an adapter without the `presets` feature
         refuses it. Without it, the chat's remembered preset opens (`casual` for a new chat).
 
         Takes the room's live view over from any other client. The returned `Room` owns its adapter.

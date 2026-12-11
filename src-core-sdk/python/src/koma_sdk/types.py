@@ -761,7 +761,7 @@ class SessionRow:
     room_session_id: str | None
     room_live: bool
     preset: str | None = None
-    """The `/ultra` preset of a room row. Present only when the adapter has the `presets` feature (unreleased)."""
+    """The `/ultra` preset of a room row. Present only when the adapter has the `presets` feature."""
     @classmethod
     def from_wire(cls, value: Any) -> SessionRow:
         d = _object(value, "session")

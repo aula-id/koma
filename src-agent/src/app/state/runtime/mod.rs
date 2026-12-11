@@ -468,7 +468,7 @@ pub struct SessionRuntime {
     /// Active mission phase for THIS session: assess | execute | integrate | done.
     pub sdlc_phase: Option<String>,
     /// The ultra room this chat remembers, mirrored from the snapshot for the thin-client shadow
-    /// (GUI chip). `None` unless the coding daemon runs under the `/ultra` dev gate.
+    /// (GUI chip). `None` for a chat without an ultra room.
     pub ultra: Option<crate::room::ultra::entry::UltraMark>,
     /// Mission branch (intent or bound) for header/projection. Transient — not serialised.
     pub sdlc_branch: Option<String>,

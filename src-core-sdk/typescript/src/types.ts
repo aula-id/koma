@@ -172,7 +172,7 @@ export interface SessionRow {
   session_id: string; name: string | null; workdir: string | null; kind: Open<'coding' | 'room'>;
   created_at: number | null; updated_at: number | null; live: boolean; working: boolean | null; locked: boolean; bound: boolean;
   parent_session_id: string | null; room_session_id: string | null; room_live: boolean;
-  /** The `/ultra` preset of a room row. Present only when the adapter has the `presets` feature (unreleased). */
+  /** The `/ultra` preset of a room row. Present only when the adapter has the `presets` feature. */
   preset?: string | null;
 }
 export interface SessionsListParams { kind?: 'coding' | 'room' | 'all'; live?: boolean; limit?: number; cursor?: string }
@@ -241,7 +241,7 @@ export type LineKind = Open<'chief' | 'lane_chat' | 'visible' | 'user' | 'shell'
 export interface RoomInfo {
   session_id: string; parent_session_id: string | null; parent_name: string | null; name: string | null; workdir: string | null;
   live: boolean; locked: boolean; bound: boolean; created_at: number | null; updated_at: number | null;
-  /** The `/ultra` preset the room runs. Present only when the adapter has the `presets` feature (unreleased). */
+  /** The `/ultra` preset the room runs. Present only when the adapter has the `presets` feature. */
   preset?: string | null;
 }
 export interface RoomLine {
@@ -270,27 +270,27 @@ export interface RoomsListParams { parent_session_id?: string; live?: boolean; l
 export interface RoomsListResult { rooms: RoomInfo[]; next_cursor: string | null }
 export const ROOM_PRESETS = ['casual', 'ultracode', 'security'] as const;
 export type RoomPreset = typeof ROOM_PRESETS[number];
-/** `preset` is unreleased: an adapter without the `presets` feature refuses it. Without it, the chat's remembered preset opens. */
+/** `preset` needs the `presets` feature: an adapter without the `presets` feature refuses it. Without it, the chat's remembered preset opens. */
 export interface RoomOpenParams { parent_session_id: string; tail?: number; wait_ms?: number; preset?: RoomPreset }
-/** Delete the `/ultra` room of a coding session for good. Ask the user first, with No as the default. Unreleased (`presets`). */
+/** Delete the `/ultra` room of a coding session for good. Ask the user first, with No as the default. Needs (`presets`). */
 export interface RoomRetireParams { parent_session_id: string; next_preset?: RoomPreset }
 export interface RoomRetireResult { retired: true; room_session_id: string; preset: string; next_preset: string | null }
 /** One checklist slot as the room sent it (`slot`, `hard`, `value`, `set_by`, `locked_by`). */
 export interface ChecklistSlot { slot: string; hard: boolean; value?: { kind: string; name?: string; from?: string } | null; set_by?: string | null; locked_by?: string | null }
 export interface RoomChecklist { slots: ChecklistSlot[] }
-/** The target-branch answer: `kind` is `branch`, `new` or `workspace`. Call only on the user's explicit choice, with No as the default. Unreleased (`checklist`). */
+/** The target-branch answer: `kind` is `branch`, `new` or `workspace`. Call only on the user's explicit choice, with No as the default. Needs (`checklist`). */
 export interface RoomTargetParams { target: { kind: 'branch' | 'new' | 'workspace'; name?: string; from?: string }; confirm_default_branch?: boolean }
-/** One cell of `room.budget.propose`: `kind` picks the table; a `null` value clears the cell. Unreleased (`budget`). */
+/** One cell of `room.budget.propose`: `kind` picks the table; a `null` value clears the cell. Needs (`budget`). */
 export type RoomBudgetEdit =
   | { kind: 'all'; field: 'soft' | 'hard'; value: number | null }
   | { kind: 'lane'; avatar: string; field: 'soft' | 'hard'; value: number | null }
   | { kind: 'live'; value: number | null }
   | { kind: 'parallel'; value: number | null };
-/** The room's limits, spend and concurrency, as the room sent them (`lanes` is windowed; `lanes_total` counts all). Unreleased (`budget`). */
+/** The room's limits, spend and concurrency, as the room sent them (`lanes` is windowed; `lanes_total` counts all). Needs (`budget`). */
 export interface RoomBudget { preset: string; preset_display: string; all: Record<string, unknown>; lanes: Record<string, unknown>[]; lanes_total: number; concurrency: Record<string, unknown>; goal_extra?: number; revision: string; banner?: Record<string, unknown> | null }
-/** A change waiting for a yes or no. Nothing is written until `decide` answers it with `yes: true`; send `base_revision` back unchanged. Unreleased (`budget`). */
+/** A change waiting for a yes or no. Nothing is written until `decide` answers it with `yes: true`; send `base_revision` back unchanged. Needs (`budget`). */
 export interface RoomProposal { id: string; what: string; title: string; body: string; draft?: unknown; warnings?: string[]; base_revision: string }
-/** Answer a proposal. Send `yes: true` only after the user confirmed, with No as the default. Unreleased (`proposals`). */
+/** Answer a proposal. Send `yes: true` only after the user confirmed, with No as the default. Needs (`proposals`). */
 export interface RoomDecideParams { id: string; yes: boolean; base_revision: string }
 /** `saved`, `discarded`, `conflict`, `expired`, `stale`, `replaced` or `failed`. */
 export interface RoomDecideResult { id: string; outcome: string }
