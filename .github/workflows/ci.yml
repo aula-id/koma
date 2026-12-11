@@ -2,8 +2,10 @@ name: ci
 
 # Runs the test suite across every OS/arch koma ships for, plus non-gating
 # formatting and lint checks and a Nix eval (no package build), on pull
-# requests only.
-# Pushes to main and release/tag workflows do not trigger these checks.
+# requests and on every push to main, so main is proven green on each OS.
+# A pull request branch is never main, so a PR run is the pull_request event
+# alone and a merge adds exactly one push run. Build and test only: the
+# release and tag workflows stay separate and do not run here.
 # Uses only standard GitHub-hosted runners, which are free and unmetered for
 # public repositories, so this does not touch the Actions minute allotment used
 # by the release workflow.
@@ -16,11 +18,15 @@ name: ci
 # A clippy or flake failure skips the later stages. rustfmt stays non-gating.
 on:
   pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
 
-# Cancel superseded runs on the same ref so we never pay for stale work.
+# A pull request cancels its own superseded runs. A push to main never cancels
+# another: each main commit keeps its own result.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name == 'pull_request' && github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -29,6 +35,35 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # The book's coverage check: every command, key, SDK method and grant has a page. It needs no install.
+  docs:
+    name: docs coverage
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Docs coverage
+        working-directory: src-docs
+        run: node scripts/check-coverage.mjs
+
+  # The web GUI's types: vite strips them without checking, so nothing else catches a drift.
+  webgui-types:
+    name: webgui types
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install web GUI dependencies
+        working-directory: src-webgui
+        run: npm ci
+      - name: Type check
+        working-directory: src-webgui
+        run: npm run typecheck
+
   sdk:
     name: SDK (${{ matrix.os }})
     needs: [lint, nix]
