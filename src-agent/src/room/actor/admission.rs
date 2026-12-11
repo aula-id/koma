@@ -9,6 +9,7 @@
 //! Everything here is pure: the actor counts what runs and asks.
 
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 
 use crate::room::lane::UserImage;
 use crate::room::registry::preset::{PresetMeta, LIVE_LANES_CEILING};
@@ -72,9 +73,11 @@ pub struct Running {
 }
 
 /// Why a request is not admitted yet.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Wait {
     Live { running: usize, limit: usize },
+    /// The last live slot is kept for review and test, so code waits though a slot looks free.
+    Reserved { running: usize, limit: usize },
     Coding { running: usize, limit: usize },
     Budget,
     /// The avatar's previous work lane is still live.
@@ -87,6 +90,7 @@ impl Wait {
     pub fn text(&self) -> String {
         match self {
             Wait::Live { running, limit } => format!("live lanes {running}/{limit}"),
+            Wait::Reserved { .. } => "live lane kept for review and test".to_string(),
             Wait::Coding { running, limit } => format!("coding lanes {running}/{limit}"),
             Wait::Budget => "budget".to_string(),
             Wait::Lane => "its previous lane".to_string(),
@@ -122,10 +126,81 @@ pub fn slot_wait(limits: &AdmissionLimits, running: Running, code: bool) -> Opti
             }
         }
         if limits.reserve_review && limits.live_lanes >= 2 && running.work >= limits.live_lanes - 1 {
-            return Some(Wait::Live { running: running.work, limit: limits.live_lanes });
+            return Some(Wait::Reserved { running: running.work, limit: limits.live_lanes });
         }
     }
     None
+}
+
+// ---- the shared gauge ----
+
+/// What the admission rules look like right now, published by the actor for readers that cannot
+/// ask it (the chief's `group_status` runs in the coordinator, which never sees the actor). It can
+/// lag the actor by one message; readers say "at this moment".
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AdmissionView {
+    /// Whether the actor has published at all; an unpublished view says nothing.
+    pub published: bool,
+    pub live_lanes: usize,
+    pub running_work: usize,
+    /// `None` is no extra limit on coding lanes.
+    pub parallel_code: Option<usize>,
+    pub running_code: usize,
+    /// Assignment id to the reason it has not started.
+    pub waiting: BTreeMap<String, Wait>,
+}
+
+/// The gauge the actor writes and the coordinator reads. Locked only to copy out or replace.
+pub type SharedAdmission = Arc<Mutex<AdmissionView>>;
+
+/// The limits and counts the terminal shows (`coding 1/1 · live 2/3`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AdmissionGauge {
+    pub live: usize,
+    pub running: usize,
+    /// `None` is no extra limit on coding lanes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coding: Option<usize>,
+    pub running_code: usize,
+}
+
+impl AdmissionGauge {
+    pub fn of(limits: &AdmissionLimits, running: Running) -> Self {
+        Self { live: limits.live_lanes, running: running.work, coding: limits.parallel_code, running_code: running.code }
+    }
+}
+
+impl AdmissionView {
+    pub fn new(limits: &AdmissionLimits, running: Running, waiting: BTreeMap<String, Wait>) -> Self {
+        Self { published: true, live_lanes: limits.live_lanes, running_work: running.work, parallel_code: limits.parallel_code, running_code: running.code, waiting }
+    }
+
+    /// One line for the terminal: `coding 1/1 · live 2/3`. Empty when coding has no limit.
+    pub fn line(&self) -> String {
+        match self.parallel_code {
+            Some(p) => format!("coding {}/{p} · live {}/{}", self.running_code, self.running_work, self.live_lanes),
+            None => format!("live {}/{}", self.running_work, self.live_lanes),
+        }
+    }
+}
+
+impl Wait {
+    /// A sentence for the chief: why this request waits and what clears it.
+    pub fn sentence(&self, view: &AdmissionView) -> String {
+        match self {
+            Wait::Coding { limit, .. } => format!(
+                "Waiting: only {limit} coding assignment{} run{} at once in this room and {} taken; this one starts when it ends. The user can raise coding lanes with /budget (coders edit the checked-out folder, so more than 1 needs owned_paths on each code assignment).",
+                if *limit == 1 { "" } else { "s" },
+                if *limit == 1 { "s" } else { "" },
+                if *limit == 1 { "it is" } else { "they are" },
+            ),
+            Wait::Live { limit, .. } => format!("Waiting for a free live lane ({}/{limit} running).", view.running_work),
+            Wait::Reserved { .. } => "Waiting: the last live lane is kept free for review and test; this code assignment starts when a lane ends.".to_string(),
+            Wait::Budget => "Waiting: the goal budget is reached; the user can raise it with /budget.".to_string(),
+            Wait::Held => "Held by the user.".to_string(),
+            Wait::Lane => "Waiting for its previous lane to finish.".to_string(),
+        }
+    }
 }
 
 // ---- spend limits ----
@@ -209,6 +284,10 @@ impl AdmissionQueue {
     /// The avatars with a request waiting, for the `busy` set.
     pub fn avatars(&self) -> impl Iterator<Item = &str> {
         self.items.iter().map(|q| q.assignment.avatar.as_str())
+    }
+
+    pub fn len(&self) -> usize {
+        self.items.len()
     }
 
     pub fn ids(&self) -> impl Iterator<Item = &str> {
@@ -387,5 +466,37 @@ mod tests {
         // An unpriced model reports no USD, so a limit cannot fire for it.
         let unpriced = SpendView::default();
         assert!(!hard.blocks(&unpriced, "a", true) && !soft.blocks(&unpriced, "a", true));
+    }
+
+    #[test]
+    fn a_wait_has_a_sentence_for_the_chief() {
+        let view = AdmissionView::new(&limits(3, Some(1), false), Running { work: 2, code: 1 }, BTreeMap::new());
+        let coding = Wait::Coding { running: 1, limit: 1 }.sentence(&view);
+        assert!(coding.contains("only 1 coding assignment runs at once") && coding.contains("/budget") && coding.contains("owned_paths"), "{coding}");
+        assert!(Wait::Coding { running: 2, limit: 2 }.sentence(&view).contains("only 2 coding assignments run at once"));
+        assert_eq!(Wait::Live { running: 2, limit: 3 }.sentence(&view), "Waiting for a free live lane (2/3 running).");
+        assert!(Wait::Budget.sentence(&view).contains("goal budget"));
+        assert_eq!(Wait::Held.sentence(&view), "Held by the user.");
+        assert_eq!(Wait::Lane.sentence(&view), "Waiting for its previous lane to finish.");
+        assert!(Wait::Reserved { running: 4, limit: 5 }.sentence(&view).contains("review and test"));
+    }
+
+    #[test]
+    fn the_review_slot_reserve_is_not_a_live_wait() {
+        let l = limits(5, None, true);
+        let w = slot_wait(&l, Running { work: 4, code: 1 }, true).unwrap();
+        assert_eq!(w, Wait::Reserved { running: 4, limit: 5 });
+        assert_eq!(w.text(), "live lane kept for review and test");
+        assert_eq!(slot_wait(&l, Running { work: 4, code: 0 }, false), None, "review and test still take it");
+    }
+
+    #[test]
+    fn the_view_is_built_from_limits_and_counts() {
+        let view = AdmissionView::new(&limits(3, Some(1), false), Running { work: 2, code: 1 }, [("a1".to_string(), Wait::Held)].into());
+        assert!(view.published);
+        assert_eq!((view.live_lanes, view.running_work, view.parallel_code, view.running_code), (3, 2, Some(1), 1));
+        assert_eq!(view.line(), "coding 1/1 \u{b7} live 2/3");
+        assert_eq!(AdmissionView::new(&limits(5, None, false), Running { work: 1, code: 0 }, BTreeMap::new()).line(), "live 1/5");
+        assert!(!AdmissionView::default().published);
     }
 }

@@ -899,3 +899,29 @@ async fn deleting_a_minion_hands_back_its_running_task_and_its_waiting_one_and_t
     assert!(chief_notes(&room).contains("p00 was removed"), "{}", chief_notes(&room));
     assert_eq!(room.stats.started.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn the_gauge_follows_the_limits_and_names_who_waits() {
+    let mut room = new_room(roster(4, 0, 4), RoomConfig::default(), policy(vec![]), None);
+    room.delegate("d1", "investigation", &names("r", 2)).await;
+    let _ = room.status().await;
+    room.handle.to_actor.send(ActorMsg::SetAdmission(AdmissionLimits { live_lanes: 2, ..AdmissionLimits::default() })).unwrap();
+    room.delegate("d2", "investigation", &["r02".to_string()]).await;
+    let s = room.status().await;
+    let waiting = work_rows(&s, "waiting").count();
+    assert_eq!(waiting, 1);
+    let view = room.coordinator.admission().lock().unwrap().clone();
+    assert!(view.published);
+    assert_eq!((view.live_lanes, view.running_work, view.parallel_code), (2, 2, None));
+    assert_eq!(view.waiting.len(), 1);
+    assert_eq!(view.waiting.values().next(), Some(&Wait::Live { running: 2, limit: 2 }));
+    assert_eq!(s.limits.as_ref().map(|l| (l.live, l.running, l.coding)), Some((2, 2, None)));
+    // Raising the limit starts it and clears the entry.
+    room.handle.to_actor.send(ActorMsg::SetAdmission(AdmissionLimits { live_lanes: 3, ..AdmissionLimits::default() })).unwrap();
+    let _ = room.status().await;
+    let view = room.coordinator.admission().lock().unwrap().clone();
+    assert!(view.waiting.is_empty(), "{view:?}");
+    assert_eq!(view.running_work, 3);
+    room.open_gate();
+    room.run_to_completion(3).await;
+}

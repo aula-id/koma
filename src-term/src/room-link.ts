@@ -13,7 +13,7 @@ export type RoomFrame =
   | { type: "lane"; avatar: string; text: string }
   | { type: "visible"; author: string; text: string; audience?: Audience }
   | { type: "part"; author: string; lane: string; part: LanePart; audience?: Audience }
-  | { type: "status"; digest: string; timeline: string; shelf: string; trajectory: string; open: number; verified: number; returned: number; reports: number; lanes: LaneInfo[]; events: EventInfo[]; now_ms: number; spend?: SpendInfo; swarm?: SwarmStatus; idle_more?: number }
+  | { type: "status"; digest: string; timeline: string; shelf: string; trajectory: string; open: number; verified: number; returned: number; reports: number; lanes: LaneInfo[]; events: EventInfo[]; now_ms: number; spend?: SpendInfo; swarm?: SwarmStatus; limits?: AdmissionGauge; idle_more?: number }
   | { type: "budget"; view: BudgetView }
   | { type: "draft_check"; ok: boolean; errors: FieldError[]; alias?: string; id?: string }
   | { type: "models"; choices: ModelChoice[]; lanes: LaneRow[] }
@@ -191,6 +191,14 @@ export type LandInfo = {
 }
 
 /** The swarm of a status frame with every field defaulted and every list cut to the wire's window. */
+/** The admission gauge of a status frame; undefined when the room sent none (an older daemon). */
+export function gaugeOf(v: unknown): AdmissionGauge | undefined {
+  if (!v || typeof v !== "object") return undefined
+  const g = v as Record<string, unknown>
+  if (typeof g.live !== "number") return undefined
+  return { live: g.live, running: num(g.running), ...(typeof g.coding === "number" ? { coding: g.coding } : {}), running_code: num(g.running_code) }
+}
+
 export function swarmOf(v: unknown): SwarmStatus | undefined {
   if (!v || typeof v !== "object") return undefined
   const r = v as Record<string, unknown>
@@ -337,6 +345,9 @@ export type LanePart =
   | { kind: "reasoning_delta"; text: string }
   | { kind: "tool_call"; id: string; name: string; args: string }
   | { kind: "tool_result"; id: string; ok: boolean; result: string }
+
+/** The room's admission limits and what runs against them. `coding` is absent when coding has no limit of its own. */
+export type AdmissionGauge = { live: number; running: number; coding?: number; running_code: number }
 
 /** One lane in the status table. */
 export type LaneInfo = {
@@ -560,6 +571,7 @@ export function parseRoomFrame(value: unknown): RoomFrame | null {
       now_ms: Number(status.now_ms ?? 0),
       ...(status.spend && typeof status.spend === "object" ? { spend: spendOf(status.spend as Record<string, unknown>) } : {}),
       ...(swarmOf(status.swarm) ? { swarm: swarmOf(status.swarm) } : {}),
+      ...(gaugeOf(status.limits) ? { limits: gaugeOf(status.limits) } : {}),
       ...(num(status.idle_more) > 0 ? { idle_more: num(status.idle_more) } : {}),
     }
   }

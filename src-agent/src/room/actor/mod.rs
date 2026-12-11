@@ -22,7 +22,7 @@
 //! A bare user line goes to the Chief. `@avatar` opens that specialist's chat
 //! lane. The clerk has no chat lane: it only speaks to the Chief.
 
-mod admission;
+pub(crate) mod admission;
 mod budget;
 mod goal;
 mod message;
@@ -45,7 +45,7 @@ use tokio::task::{AbortHandle, JoinHandle};
 
 #[allow(unused_imports)]
 pub use admission::wait_reason;
-pub use admission::{AdmissionLimits, AdmissionQueue, BudgetLimits, Queued, Running, SpendView, Wait};
+pub use admission::{AdmissionGauge, AdmissionLimits, AdmissionQueue, AdmissionView, BudgetLimits, Queued, Running, SpendView, Wait};
 #[allow(unused_imports)]
 pub use budget::{Banner, BudgetAll, BudgetApply, BudgetConcurrency, BudgetLane, BudgetView};
 pub use message::{ActorMsg, EventInfo, LaneInfo, LanePart, PhaseSpend, RoomEvent, SpendInfo, StatusSnapshot};
@@ -1165,8 +1165,30 @@ impl RoomActor {
         admission::wait_reason(&self.limits, running, q.code, held, over_budget, self.avatar_work_live(&q.assignment.avatar))
     }
 
-    /// Start every waiting lane a free slot allows, review and test before code.
+    /// Start every waiting lane a free slot allows, review and test before code. The gauge is
+    /// republished after every pass, so `group_status` never reads older state than the panel.
     fn admit(&mut self) {
+        self.admit_waiting();
+        self.publish_admission();
+    }
+
+    /// Write the admission limits, what runs and why each waiting request waits to the gauge the
+    /// coordinator reads. Copies out under a short lock; never held across anything else.
+    fn publish_admission(&self) {
+        let running = self.running_counts();
+        let spend = (!self.budget.is_empty()).then(|| self.spend_peek());
+        let mut waiting = BTreeMap::new();
+        for index in 0..self.admission.len() {
+            let q = self.admission.get(index);
+            if let Some(wait) = self.wait_for(q, running, spend.as_ref()) {
+                waiting.insert(q.assignment.id.clone(), wait);
+            }
+        }
+        let view = AdmissionView::new(&self.limits, running, waiting);
+        *self.coordinator.admission().lock().unwrap_or_else(|e| e.into_inner()) = view;
+    }
+
+    fn admit_waiting(&mut self) {
         if self.new_goal.is_some() {
             return;
         }
@@ -1494,6 +1516,7 @@ impl RoomActor {
     }
 
     fn emit_status(&self) {
+        self.publish_admission();
         let items = self.shelf.list_items(&[], true, 40).unwrap_or_default();
         let counts = self.coordinator.policy().gate_counts(&self.shelf.list_items(&[], true, 400).unwrap_or_default());
         let shelf = items.iter().map(|item| item.key.as_str()).collect::<Vec<_>>().join("\n");
@@ -1524,6 +1547,7 @@ impl RoomActor {
                 spend
             },
             swarm: self.swarm_with_spend(),
+            limits: Some(AdmissionGauge::of(&self.limits, self.running_counts())),
         }));
     }
 
@@ -1561,10 +1585,7 @@ impl RoomActor {
             None => crate::room::ledger::load(&self.shelf, &goal),
         });
         let running = self.running_counts();
-        let spend = (!self.budget.is_empty()).then(|| {
-            let total_usd = book.as_ref().map_or(0.0, |b| b.total().cost);
-            SpendView { total_usd, by_avatar: book.iter().flat_map(|b| b.by_avatar.iter().map(|(k, e)| (k.clone(), e.cost))).collect() }
-        });
+        let spend = (!self.budget.is_empty()).then(|| self.spend_peek());
         for avatar in registry.all_avatars() {
             let own = book.as_ref().and_then(|b| b.by_avatar.get(&avatar.id)).copied().unwrap_or_default();
             let limit = if self.budget.lane_hard.get(&avatar.id).is_some_and(|h| own.cost >= *h) && avatar.id != "chief" {

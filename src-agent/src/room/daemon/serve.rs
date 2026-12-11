@@ -593,6 +593,7 @@ mod tests {
             now_ms: 0,
             spend: Default::default(),
             swarm: None,
+            limits: None,
             idle_more: 0,
         }
     }

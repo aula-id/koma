@@ -303,3 +303,14 @@ test("a coder with a task keeps its second line under the name", async () => {
   expect(rows[alice + 1]).toContain("fix the login form")
   expect(rows.findIndex((l) => /· bob /.test(l))).toBe(alice + 2)
 })
+
+test("the chat status line explains the limits while a coder waits", async () => {
+  const rows = [lane("coder", "running", "code: a"), lane("coder-bob", "waiting", "code: b", { waiting: "coding lanes 1/1" })]
+  const limits = { live: 3, running: 2, coding: 1, running_code: 1 }
+  const view = await mount({ hello: casual, panes: { ...panes, table: rows, events: [], nowMs: 0, limits } })
+  expect(await shot(view)).toContain("coding 1/1 · live 2/3")
+  await end(view)
+  const quiet = await mount({ hello: casual, panes: { ...panes, table: [lane("coder", "running", "code: a")], events: [], nowMs: 0, limits: { ...limits, running_code: 0 } } })
+  expect(await shot(quiet)).not.toContain("coding 0/1")
+  await end(quiet)
+})

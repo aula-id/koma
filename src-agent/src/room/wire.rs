@@ -359,6 +359,9 @@ pub enum RoomServer {
         /// The swarm (ultracode only).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         swarm: Option<Box<crate::room::ultra::swarm::SwarmStatus>>,
+        /// The admission limits and what runs against them (`coding 1/1 · live 2/3`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limits: Option<crate::room::actor::admission::AdmissionGauge>,
         /// Idle lanes left out of `lanes` (it holds at most [`LANE_WINDOW`] rows).
         #[serde(default, skip_serializing_if = "is_zero")]
         idle_more: usize,
@@ -746,6 +749,7 @@ impl RoomServer {
             now_ms: status.now_ms,
             spend: status.spend,
             swarm: status.swarm,
+            limits: status.limits,
             idle_more,
         }
     }

@@ -66,6 +66,8 @@ Defined lanes are unlimited. Running work lanes are bounded, by a queue and neve
 
 A waiting request is a state: `assignment_lane` is inserted only on admission, `Observation::queued` keeps the reconciler from reading a missing lane as an ended one, and queued avatars count as busy so nothing is dispatched twice. The queue is in memory and is rebuilt through the resume path after a restart. Admission re-checks the target slot and the spend limits when a request is admitted.
 
+The actor publishes an `AdmissionView` (the limits, what runs, and a `Wait` for every queued assignment) to a shared gauge on the coordinator after every admission pass and status frame. The chief's `group_status` reads it, so it says at this moment why an assignment waits (`waiting`, `waiting_why`, a `limits` block, and a `note` on queued ultracode tasks); it never asks the actor. `Wait::Reserved` is the live slot kept for review and test. The status frame carries the same limits to the terminal (`coding 1/1 · live 2/3`) and every waiting lane row names its wait in full.
+
 Defaults come from the manifest (`max_live_lanes`: casual 3, ultracode 5, security 16; `max_parallel_code`: casual 1, ultracode 3). `/budget` can tune `live_lanes` within 1-16 (`LIVE_LANES_CEILING`) and `parallel_code` within 1-`live_lanes`.
 
 `room/ultra/budget.rs` owns `<data>/ultra/budget.toml`. Nothing in it has a default: an absent file, table or key means no spend limit. Edits go through the same store lock and revision check, are checked on every edit set and again at commit, and apply only after the user's yes on a proposal whose default is No. Soft limits warn and pause new code; hard limits stop new lanes. The chief is never blocked by a limit.

@@ -1,7 +1,7 @@
 [[tool]]
 name = "group_delegate"
 handler = "group_delegate"
-description = "Hand a goal to your coders by avatar id. kind is code (change files) or investigation (read-only: look around, explain, scan). One assignment per coder per batch; reuse goal_key for later rounds of the same goal. When coders run side by side, give each code assignment disjoint owned_paths."
+description = "Hand a goal to your coders by avatar id. kind is code (change files) or investigation (read-only: look around, explain, scan). One assignment per coder per batch; reuse goal_key for later rounds of the same goal. A second code assignment queues while one codes (group_status says why); investigations run beside it. If the user raised coding lanes above 1, give each code assignment disjoint owned_paths."
 [tool.schema]
 type = "object"
 required = ["goal_key", "goal", "dispatch_key", "assignments"]

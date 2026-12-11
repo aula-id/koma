@@ -17,7 +17,9 @@ import { AgentsBox, ChangesBox, GoalBox, SmallNote } from "./room-agents.tsx"
  * stay above the composer, full width. Memory rules (§11.5): every box is plain text rows, the one
  * spinner tick comes from the room, and the boxes are built from stable arrays (`useMemo`).
  */
-export function SwarmBody({ transcript, table, swarm, lineup, spend, changes, tick, strip, banner = null, theme }: {
+export function SwarmBody({ transcript, table, swarm, lineup, spend, changes, tick, strip, banner = null, theme, limits = "" }: {
+  /** The `coding 1/1 · live 2/3` line, or empty. */
+  limits?: string
   transcript: ReactNode; table: LaneInfo[]; swarm?: SwarmStatus; lineup?: LineupMember[]; spend?: SpendInfo | null; changes: ChangeRow[]; tick: number
   strip: string | null; banner?: { tone: "soft" | "hard"; text: string } | null; theme: Theme
 }) {
@@ -26,7 +28,7 @@ export function SwarmBody({ transcript, table, swarm, lineup, spend, changes, ti
   const w = swarmWidths(width)
   const rows = useMemo(() => agentRows(table, lineup, swarm, true), [table, lineup, swarm])
   const limit = useMemo(() => limitLine(spend), [spend])
-  const goal = useMemo(() => goalRows(swarm, Math.max(8, w.goal - 3)), [swarm, w.goal])
+  const goal = useMemo(() => goalRows(swarm, Math.max(8, w.goal - 3), limits), [swarm, w.goal, limits])
   return (
     <box flexDirection="column" flexGrow={1} flexBasis={0} minHeight={0} overflow="hidden">
       {small ? <SmallNote theme={theme} /> : (
@@ -56,7 +58,7 @@ export function LaneView({ tile, transcript, theme, onBack }: { tile: LaneCard |
   return (
     <box flexDirection="column" flexGrow={1} backgroundColor={theme.bg} paddingTop={1}>
       <box flexDirection="column" flexGrow={1} flexBasis={0} minHeight={0} border borderStyle="rounded" borderColor={theme.dim} title={` ${tile ? tile.name : "lane"} `} titleColor={theme.accent} paddingLeft={1} paddingRight={1}>
-        <text fg={theme.dim} wrapMode="none">{tile ? `${tile.mark} ${tile.status} · ${tile.task} · ${tile.stats}` : "No such lane."}</text>
+        <text fg={theme.dim} wrapMode="none">{tile ? `${tile.mark} ${tile.status} · ${tile.task} · ${tile.stats}${tile.waits ? ` · waits: ${tile.waits}` : ""}` : "No such lane."}</text>
         <box flexDirection="column" flexGrow={1} flexBasis={0} minHeight={0} overflow="hidden">{transcript}</box>
         <text fg={theme.dim} wrapMode="none">Esc back</text>
       </box>

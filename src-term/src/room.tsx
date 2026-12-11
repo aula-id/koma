@@ -10,7 +10,7 @@ import { syntaxStyles } from "./syntax.ts"
 import { capLines, forSide, mountedFrom, reduceLines, say, teamCount, userCount, type Item, type Line, type Screen } from "./room-turns.ts"
 import { saveScreen, savedScreen, splitLayout } from "./room-screen.ts"
 import { RoomLink, type BudgetEdit, type BudgetView, type FieldError, type SpendInfo, type ChecklistSlot, type DraftError, type DraftResult, type EventInfo, type HelloInfo, type LaneInfo, type LandDryRun, type LaneRow, type MinionBrief, type MinionDraft, type MinionsPage, type ModelChoice, type NoteRow, type Proposal, type RoomFrame, type SwarmStatus, type GitInitAsk, type GoalPreview, type TaskAction, type TaskDiff, type TaskWhy } from "./room-link.ts"
-import { busySummary, clip, eventCells, laneCells, laneHeader, phaseMark, standing } from "./room-status.ts"
+import { busySummary, clip, eventCells, gaugeLine, laneCells, laneHeader, phaseMark, standing } from "./room-status.ts"
 import { classify } from "./room-suggest.ts"
 import { paletteWindowRows } from "./palette.ts"
 import { ModelPicker } from "./room-model.tsx"
@@ -24,7 +24,7 @@ import { openRoom, openUltraRoom, retireUltraRoom, roomRunning, stopRoom, stopUl
 import type { UltraCard } from "./protocol.ts"
 import { EMPTY_SHELF, FALLBACK_CARDS, LEGACY_SPLASH, clearSpec, escBacksOut, wipeFailure, wipeSplash } from "./ultra-pick.ts"
 import { LegacyStop, PresetPicker } from "./ultra-pick.tsx"
-import type { WipeInfo } from "./room-link.ts"
+import type { AdmissionGauge, WipeInfo } from "./room-link.ts"
 import { LaneView, LandOverlay, SwarmBody } from "./room-swarm.tsx"
 import { GoalOverlay } from "./room-goal.tsx"
 import { answerGoal, gitInitSpec } from "./room-goal.ts"
@@ -455,7 +455,7 @@ export function RoomScreen({
 export type Inserted = { id: number; text: string }
 let insertSeq = 0
 
-export type Roster = { table: LaneInfo[]; events: EventInfo[]; nowMs: number }
+export type Roster = { table: LaneInfo[]; events: EventInfo[]; nowMs: number; limits?: AdmissionGauge }
 export type Panes = { lanes: string; swim: string; shelf: string; map: string } & Partial<Roster>
 
 /** The room, drawn from plain data. The screen above owns the link; this owns the layout. */
@@ -563,6 +563,8 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   const swarmLayout = vocab.layout === "swarm"
   // Both layouts of the code presets have a target slot and a checklist.
   const coded = chat || swarmLayout
+  // `coding 1/1 · live 2/3`, while a lane waits or coding is full: the swarm's goal box and the chat's status line show it.
+  const limitsText = gaugeLine(panes.limits, panes.table ?? [])
   const renderer = useRenderer()
   const { width, height } = useTerminalDimensions()
   // The mounted transcript scrollboxes, so paging keys reach them while the composer holds focus.
@@ -786,6 +788,7 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   const headSpend = ultra ? spendLabel(spend) : ""
   const banner = ultra ? spend?.banner ?? null : null
   const spendInk = banner?.tone === "hard" ? theme.error : banner?.tone === "soft" ? theme.warn : theme.dim
+  const withLimits = (status: { text: string; color: string }) => chat && limitsText ? { text: [status.text, limitsText].filter(Boolean).join(" · "), color: status.color } : status
   const withSpend = (status: { text: string; color: string }) => headSpend ? { text: [status.text, headSpend].filter(Boolean).join(" · "), color: banner ? spendInk : status.color } : status
   const view = full
   if (view === "budget") {
@@ -867,6 +870,7 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
             tick={tick}
             strip={targetStrip(checklist, repos, noRepo)}
             banner={banner}
+            limits={limitsText}
             transcript={<RoomBody screen={screen} lines={lines} theme={theme} syntaxStyle={ownStyle} reduced={pressure.reduced} scrollers={scrollers.current} empty={vocab.empty} ink={vocab.ink} columns={(w) => w - swarmWidths(w).agents - swarmWidths(w).goal} />}
           />
         ) : chat ? (
@@ -920,7 +924,7 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
           </box>
         }
         hint={hint ? { text: hint, color: theme.warn } : flash ? { text: flash, color: theme.warn } : banner && !coded ? { text: banner.text, color: spendInk } : null}
-        status={escNotice ? { text: "Esc again clears the draft", color: theme.warn } : ready ? withSpend(coded ? chatStatus(checklist, theme) : { text: `${tally(counts, width - 4 >= 70)}${mark}`, color: theme.success }) : { text: phase, color: phase === "the room closed" ? theme.warn : theme.dim }}
+        status={escNotice ? { text: "Esc again clears the draft", color: theme.warn } : ready ? withSpend(coded ? withLimits(chatStatus(checklist, theme)) : { text: `${tally(counts, width - 4 >= 70)}${mark}`, color: theme.success }) : { text: phase, color: phase === "the room closed" ? theme.warn : theme.dim }}
         popupOpen={options.open && !overlayNode}
         popup={options.open && !overlayNode ? (
           <SuggestPopup
@@ -1330,7 +1334,7 @@ function applyFrame(
       setSwim(frame.timeline)
       setShelf(frame.shelf)
       setMap(frame.trajectory)
-      setRoster({ table: frame.lanes, events: frame.events, nowMs: frame.now_ms })
+      setRoster({ table: frame.lanes, events: frame.events, nowMs: frame.now_ms, ...(frame.limits ? { limits: frame.limits } : {}) })
       setCounts({ open: frame.open, verified: frame.verified, returned: frame.returned, reports: frame.reports })
       break
     case "models":

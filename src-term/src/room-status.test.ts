@@ -59,3 +59,19 @@ test("a minion is its short tag, and only the busy one spins", () => {
   const result = standing([row("chief", "CF", "running"), row("red", "LR", "idle"), row("researcher", "RS", "idle"), row("reporter", "RR", "idle"), row("x", "", "idle")])
   expect(result.map((s) => `${s.alias}:${s.spinning}`)).toEqual(["CF:true", "LR:false", "RS:false", "RR:false", "X:false"])
 })
+
+test("the limits line shows only while a lane waits or coding is full", async () => {
+  const { gaugeLine } = await import("./room-status.ts")
+  const open = { live: 3, running: 2, coding: 1, running_code: 0 }
+  expect(gaugeLine(open, [lane({})])).toBe("")
+  expect(gaugeLine({ ...open, running_code: 1 }, [lane({})])).toBe("coding 1/1 · live 2/3")
+  expect(gaugeLine(open, [lane({ phase: "waiting", waiting: "live lanes 2/3" })])).toBe("coding 0/1 · live 2/3")
+  expect(gaugeLine({ live: 16, running: 16, running_code: 0 }, [lane({ phase: "waiting", waiting: "live lanes 16/16" })])).toBe("live 16/16")
+  expect(gaugeLine(undefined, [lane({ phase: "waiting" })])).toBe("")
+})
+
+test("a waiting lane says why in full ahead of its task", () => {
+  const cells = laneCells(lane({ phase: "waiting", waiting: "coding lanes 1/1", task: "code: fix the login form" }), 0, 120)
+  expect(cells.task.startsWith("waits: coding lanes 1/1 · code: fix")).toBe(true)
+  expect(laneCells(lane({ task: "code: x" }), 0, 120).task.trim()).toBe("code: x")
+})

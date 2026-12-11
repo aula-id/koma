@@ -319,3 +319,15 @@ test("land_offer and land_offer_closed parse with every field defaulted", () => 
   expect(parseRoomFrame({ land_offer: {} })).toEqual({ type: "land_offer", summary: "", token: "" })
   expect(parseRoomFrame({ land_offer_closed: { token: "l1" } })).toEqual({ type: "land_offer_closed", token: "l1" })
 })
+
+test("a status frame carries the admission gauge, and an older daemon's has none", () => {
+  const base = { digest: "", timeline: "", shelf: "", trajectory: "", open: 0, verified: 0, returned: 0, reports: 0 }
+  const frame = parseRoomFrame({ status: { ...base, limits: { live: 3, running: 2, coding: 1, running_code: 1 }, lanes: [{ avatar: "coder", phase: "waiting", waiting: "coding lanes 1/1" }] } })
+  if (!frame || frame.type !== "status") throw new Error("not a status frame")
+  expect(frame.limits).toEqual({ live: 3, running: 2, coding: 1, running_code: 1 })
+  expect(frame.lanes[0]!.waiting).toBe("coding lanes 1/1")
+  const open = parseRoomFrame({ status: { ...base, limits: { live: 16, running: 1, running_code: 0 } } })
+  expect(open && open.type === "status" && open.limits).toEqual({ live: 16, running: 1, running_code: 0 })
+  const old = parseRoomFrame({ status: base })
+  expect(old && old.type === "status" && "limits" in old).toBe(false)
+})

@@ -170,10 +170,10 @@ function taskLine(task: SwarmTask, inner: number, ownerW: number): GoalRow {
  * Everything the goal box scrolls: the phases, a blank row, then one `tasks` list in plan order with
  * every task's state (dropped tasks are left out). At most one row per task of the window.
  */
-export function goalRows(swarm: SwarmStatus | undefined, inner = 21): GoalRow[] {
+export function goalRows(swarm: SwarmStatus | undefined, inner = 21, limits = ""): GoalRow[] {
   const pad = (a: string, b: string) => `${a.padEnd(10)}${b}`
   const load = loadRow(swarm, inner)
-  const counts = [...countRows(swarm, inner), ...(load ? [load] : [])]
+  const counts = [...countRows(swarm, inner), ...(load ? [load] : []), ...(limits ? [{ text: clipText(limits, inner), tone: "dim" as const }] : [])]
   const rows: GoalRow[] = counts.length ? [...counts, { text: "", tone: "dim" }] : []
   rows.push(...phaseRows(swarm).map((p): GoalRow => ({ text: pad(p.label, p.value), tone: p.tone === "fg" ? "fg" : p.tone })))
   if (!swarm) return rows

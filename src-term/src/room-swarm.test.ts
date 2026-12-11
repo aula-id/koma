@@ -208,3 +208,12 @@ test("a land-offer frame opens the offer, a resend keeps it, a close of another 
   expect(landOfferStep("a", { type: "land_offer_closed", token: "a" })).toBe("close")
   expect(landOfferStep("", { type: "land_offer_closed", token: "a" })).toBe("ignore")
 })
+
+test("the goal box prints the limits line under the load line", () => {
+  const s = swarm([task("t1", "coding", "coder-a")], { counts: counts({ total: 1, coding: 1 }), resources: { slots: 2, busy: 1, waiting: 0, mem_available_gb: 3, low: false } })
+  const rows = goalRows(s, 40, "coding 3/3 · live 4/5").map((r) => r.text)
+  const at = rows.findIndex((r) => r.startsWith("load"))
+  expect(at).toBeGreaterThan(-1)
+  expect(rows[at + 1]).toBe("coding 3/3 · live 4/5")
+  expect(goalRows(s, 40).map((r) => r.text)).not.toContain("coding 3/3 · live 4/5")
+})
