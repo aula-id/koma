@@ -6,6 +6,7 @@ import { say } from "./room-turns.ts"
 import type { ChecklistSlot, HelloInfo, LandDryRun, LaneInfo, SwarmStatus, SwarmTask, TaskAction, TaskDiff, TaskWhy } from "./room-link.ts"
 import type { TasksData, TasksIo } from "./room-tasks.tsx"
 import { themeFor } from "./theme.ts"
+import { settledFrame } from "../test-preload.ts"
 
 const theme = themeFor("dark")
 const hello: HelloInfo = {
@@ -65,15 +66,15 @@ async function open(initial: string, data: Partial<TasksData> = {}, calls: Call[
   await settle()
   const shows = async (text: string) => {
     const end = Date.now() + 3000
-    while (!view.captureCharFrame().includes(text) && Date.now() < end) await settle()
-    return view.captureCharFrame()
+    while (!(await settledFrame(view)).includes(text) && Date.now() < end) await settle()
+    return await settledFrame(view)
   }
   const press = async (fn: () => unknown) => { await act(async () => { await fn() }); await settle() }
   const enter = () => press(() => view.mockInput.pressEnter())
   const down = (n = 1) => (async () => { for (let i = 0; i < n; i++) await press(() => view.mockInput.pressArrow("down")) })()
   const key = (k: string) => press(() => view.mockInput.pressKeys([k]))
   const esc = () => press(() => view.mockInput.pressEscape())
-  return { view, settle, shows, press, enter, down, key, esc, frame: () => view.captureCharFrame(), close: () => act(async () => { await view.dispose() }) }
+  return { view, settle, shows, press, enter, down, key, esc, frame: () => view.captureCharFrame(), settled: () => settledFrame(view), close: () => act(async () => { await view.dispose() }) }
 }
 
 /** `/tasks` typed and entered. */
