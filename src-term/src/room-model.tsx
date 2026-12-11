@@ -44,6 +44,8 @@ export function ModelPicker({ theme, choices, lanes, notice, onSet, onBack, ultr
   const [skipped, setSkipped] = useState(0)
   const [waiting, setWaiting] = useState(false)
   const seen = useRef<Proposal | null>(null)
+  // Whether the save was agreed to; a declined card ends the lane's turn but leaves the lane held.
+  const agreed = useRef(false)
   const [pickedWho, setWho] = useState("")
   const [pickedLane, setLane] = useState("")
   const walking = guided?.lanes[walk]
@@ -95,10 +97,15 @@ export function ModelPicker({ theme, choices, lanes, notice, onSet, onBack, ultr
     if (guided && walk + 1 < guided.lanes.length) setWalk(walk + 1)
     else guided?.onDone(a, k)
   }
-  // A proposal that closes ends the lane's turn in the walk, saved or not.
+  // A proposal that closes ends the lane's turn in the walk; it counts as answered only when it was saved.
   useEffect(() => {
     if (proposal) seen.current = proposal
-    else if (waiting && seen.current) { seen.current = null; advance(true) }
+    else if (waiting && seen.current) {
+      seen.current = null
+      const saved = agreed.current
+      agreed.current = false
+      advance(saved)
+    }
   }, [proposal])
 
   const back = () => {
@@ -167,7 +174,7 @@ export function ModelPicker({ theme, choices, lanes, notice, onSet, onBack, ultr
   const place = rows.length > visible ? ` · ${start + 1}-${start + shown.length} of ${rows.length}` : ""
   const status = step === "model" ? `now: ${current}${place}` : (notice || done || place.slice(3)) || undefined
 
-  if (ultra && proposal) return <PanelOverlay theme={theme}><SaveOverlay theme={theme} proposal={proposal} onAnswer={onDecide} /></PanelOverlay>
+  if (ultra && proposal) return <PanelOverlay theme={theme}><SaveOverlay theme={theme} proposal={proposal} onAnswer={(yes) => { agreed.current = yes; onDecide(yes) }} /></PanelOverlay>
   const note = step === "model" ? disabledNote(choices) : ""
 
   return (

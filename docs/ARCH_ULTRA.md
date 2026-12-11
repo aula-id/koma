@@ -146,6 +146,15 @@ A `code-reviewer` who is not the author gets a read-only `review` assignment roo
 
 A room may open in a folder that is not a repo. Repos below it are found up to 3 levels deep (skipping `node_modules`, `target`, `dist`, `build`, `vendor` and anything inside a found repo). A goal has a scope (a set of repos) and one branch name for all of them; only the user's yes fills the slot. Each repo in scope has its own integration branch, test lease, merge queue and worktrees. `/land` is all-or-nothing: every touched repo is checked first (clean tree, fresh tests, fast-forward possible), one failing repo stops all, and a single journaled op moves every repo, so a crash between two fast-forwards finishes the rest once on restart. Nothing is cleaned when a goal ends; starting the next goal lists and does the cleanup after one yes. The end-to-end tests are in `room/ultra/multi_repo_e2e_tests.rs`, and `--daemon-selftest` for ultracode also runs a two-repo pass.
 
+## 8a. A lane whose model cannot be used
+
+A lane never runs on the free model (`koma/apple`) without the user's say-so. Two things hold it:
+
+- Before a call, the lane's connection and model are checked against the config (provider removed, model removed, no key, not signed in).
+- After a call, a provider reply of 401, 403 or an unknown model (404 naming the model) is treated the same way, as `key_rejected`. An expired or revoked key passes the first check and fails here.
+
+A held lane sends nothing. The terminal asks: Enter picks another model (a guided walk over the held lanes), `y` then Enter keeps the free model for this room session only, Esc asks later. A skipped lane stays held and is asked about again after a while. A keep covers only the lanes the prompt showed (`fallback_ack` carries them as `lanes`). A client that never sends `fallback_ready`, such as the SDK or `koma room attach`, cannot answer, so the lane stops with an error that says nothing was sent to the free model. There is no programmatic opt-in to the free model.
+
 ## 8. Wipe
 
 `/clear` deletes the current room and is truly destructive: unmerged ultracode work is destroyed and no backup or recovery ref is kept. The confirm says so and its default is No.

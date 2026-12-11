@@ -51,7 +51,7 @@ test("the minion requests send their frames, queued until the daemon connects", 
   link.close()
   server.close()
   expect(got).toEqual([
-    "hello",
+    "hello", "fallback_ready",
     { list_minions: { offset: 48 } },
     { get_minion: { id: "coder-dana" } },
     { minion_draft: { draft: { id: "coder-mia", kind: "coder" } } },

@@ -173,6 +173,26 @@ test("landPreview and land send their frames", async () => {
   expect(got).toEqual(["hello", "fallback_ready", "land_preview", { land: { token: "l1-2" } }])
 })
 
+test("a keep names the lanes the prompt showed", async () => {
+  const sock = process.platform === "win32" ? String.raw`\\.\pipe\koma-link-ack-${process.pid}-${Date.now()}` : `${mkdtempSync("/tmp/koma-link-")}/s.sock`
+  const got: unknown[] = []
+  const server = createServer((c) => {
+    const reader = new FrameReader()
+    c.on("data", (d: Buffer) => { for (const f of reader.push(d)) got.push(f) })
+  })
+  await new Promise<void>((r) => server.listen(sock, () => r()))
+  const link = new RoomLink(() => {}, () => {})
+  link.fallbackAck(true, [{ avatar: "red", lane: "work", extra: "x" } as { avatar: string; lane: string }])
+  link.fallbackAck(false)
+  const socket = createConnection({ path: sock })
+  await new Promise<void>((r) => socket.once("connect", () => r()))
+  link.attach(socket)
+  await Bun.sleep(60)
+  link.close()
+  server.close()
+  expect(got).toEqual(["hello", "fallback_ready", { fallback_ack: { keep: true, lanes: [{ avatar: "red", lane: "work" }] } }, { fallback_ack: { keep: false, lanes: [] } }])
+})
+
 test("the /tasks user frames send exactly the shapes the daemon reads", async () => {
   const sock = process.platform === "win32" ? String.raw`\\.\pipe\koma-link-tasks-${process.pid}-${Date.now()}` : `${mkdtempSync("/tmp/koma-link-")}/s.sock`
   const got: unknown[] = []

@@ -16,7 +16,7 @@ use crate::app::resolve::{is_lane_connection, is_lane_plan_connection, resolve_l
 use crate::model::app_config::AppConfig;
 use crate::model::settings::Settings;
 use crate::room::registry::{LaneKind, LaneModel, Registry, RegistryHandle};
-use crate::room::wire::FallbackLane;
+use crate::room::wire::{FallbackLane, FallbackLaneRef};
 use crate::service::koma_free::KOMA_FREE_MODEL;
 
 /// Why a lane's model cannot be used.
@@ -26,6 +26,8 @@ pub enum FallbackReason {
     ModelRemoved,
     NoKey,
     NotSignedIn,
+    /// The provider answered a call with 401, 403 or an unknown model.
+    KeyRejected,
 }
 
 impl FallbackReason {
@@ -35,6 +37,7 @@ impl FallbackReason {
             Self::ModelRemoved => "model_removed",
             Self::NoKey => "no_key",
             Self::NotSignedIn => "not_signed_in",
+            Self::KeyRejected => "key_rejected",
         }
     }
 
@@ -44,6 +47,7 @@ impl FallbackReason {
             Self::ModelRemoved => "the model is no longer on its provider",
             Self::NoKey => "no API key",
             Self::NotSignedIn => "not signed in",
+            Self::KeyRejected => "the provider turned away its key or model",
         }
     }
 }
@@ -250,22 +254,47 @@ impl FallbackGate {
         out
     }
 
-    /// The user keeps the free model for every lane in [`FallbackGate::lanes`], for this room session.
-    pub fn keep_all(&self) {
+    /// The user keeps the free model for the lanes the prompt showed, for this room session. A lane
+    /// that is held now but was not on screen stays held and is asked about again.
+    pub fn keep_shown(&self, shown: &[FallbackLaneRef]) {
         let config = (self.load)();
+        let on_screen = |avatar: &str, kind: LaneKind| shown.iter().any(|s| s.avatar == avatar && s.lane == lane_word(kind));
         {
             let mut state = self.state();
             if let Some(reg) = self.registry.get().map(|handle| handle.current()) {
                 for (avatar, kind, model, reason) in lane_fallbacks(&reg, &config, &self.settings) {
-                    state.kept.insert((avatar, kind), fingerprint(&model, reason));
+                    if on_screen(&avatar, kind) {
+                        state.kept.insert((avatar, kind), fingerprint(&model, reason));
+                    }
                 }
             }
-            let pending: Vec<(Key, String)> =
-                state.pending.iter().map(|(k, p)| (k.clone(), fingerprint(&p.model, p.reason))).collect();
+            let pending: Vec<(Key, String)> = state
+                .pending
+                .iter()
+                .filter(|(k, _)| on_screen(&k.0, k.1))
+                .map(|(k, p)| (k.clone(), fingerprint(&p.model, p.reason)))
+                .collect();
             state.kept.extend(pending);
         }
         self.wake.notify_waiters();
         self.bump();
+    }
+
+    /// [`FallbackGate::lanes`] off the async threads: it reads the config from disk.
+    pub async fn lanes_blocking(self: &Arc<Self>) -> Vec<FallbackLane> {
+        let gate = Arc::clone(self);
+        tokio::task::spawn_blocking(move || gate.lanes()).await.unwrap_or_default()
+    }
+
+    /// [`FallbackGate::keep_shown`] off the async threads.
+    pub async fn keep_shown_blocking(self: &Arc<Self>, shown: Vec<FallbackLaneRef>) {
+        let gate = Arc::clone(self);
+        let _ = tokio::task::spawn_blocking(move || gate.keep_shown(&shown)).await;
+    }
+
+    /// Whether the user kept the free model for this lane's model and reason.
+    pub fn is_kept_for(&self, avatar: &str, lane: LaneKind, model: &LaneModel, reason: FallbackReason) -> bool {
+        self.is_kept(&(avatar.to_string(), lane), model, reason)
     }
 
     fn is_kept(&self, key: &Key, model: &LaneModel, reason: FallbackReason) -> bool {

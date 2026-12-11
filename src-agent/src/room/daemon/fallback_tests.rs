@@ -102,7 +102,11 @@ async fn a_held_call_waits_for_the_keep_and_the_keep_is_for_that_failure_only() 
     assert_eq!(pending.len(), 1);
     assert_eq!((pending[0].avatar.as_str(), pending[0].lane.as_str(), pending[0].was.as_str(), pending[0].reason.as_str()), ("red", "work", "Fast", "no_key"));
     assert_eq!(pending[0].now, "koma/apple");
-    g.keep_all();
+    // A keep for a lane that was not on screen changes nothing.
+    g.keep_shown(&[shown("blue", "work")]);
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert!(!waiting.is_finished(), "a lane that was not shown is not kept");
+    g.keep_shown(&[shown("red", "work")]);
     assert_eq!(waiting.await.unwrap(), Held::Keep);
     assert!(g.lanes().is_empty(), "nothing left to ask");
     // The keep is remembered for the room, but only for the same failure.
@@ -173,4 +177,8 @@ async fn the_last_client_leaving_ends_the_wait_without_sending_anything() {
     tokio::time::sleep(Duration::from_millis(30)).await;
     drop(asker);
     assert!(matches!(waiting.await.unwrap(), Held::Refused(_)));
+}
+
+fn shown(avatar: &str, lane: &str) -> crate::room::wire::FallbackLaneRef {
+    crate::room::wire::FallbackLaneRef { avatar: avatar.into(), lane: lane.into() }
 }

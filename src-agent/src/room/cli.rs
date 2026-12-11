@@ -414,7 +414,7 @@ mod attach {
             RoomServer::Models { .. } => {}
             RoomServer::Fallback { lanes } => {
                 for l in lanes {
-                    let _ = writeln!(out, "room: {} ({}) can't use {} and waits for your choice before using {}", l.display, l.lane, l.was, l.now);
+                    let _ = writeln!(out, "room: {} ({}) can't use {}. It is stopped and nothing was sent to {}; answer from the terminal UI (koma) to keep it or pick another model.", l.display, l.lane, l.was, l.now);
                 }
             }
             RoomServer::Notice { text } => { let _ = writeln!(out, "room: {text}"); }

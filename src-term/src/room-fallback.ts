@@ -8,6 +8,7 @@ export function reasonWords(reason: string): string {
     case "model_removed": return "model no longer on its provider"
     case "no_key": return "no API key"
     case "not_signed_in": return "not signed in"
+    case "key_rejected": return "key or model rejected by the provider"
     default: return "unavailable"
   }
 }
@@ -33,7 +34,7 @@ export function fallbackSpec(lanes: FallbackLane[]): OverlaySpec {
     ],
     no: "Pick another model",
     yes: "Keep free model",
-    keys: "Enter = pick another · y = keep the free model · Esc = ask later",
+    keys: "Enter = pick another · y or Tab, then Enter = keep the free model · Esc = ask later",
   }
 }
 

@@ -72,10 +72,15 @@ pub enum RoomClient {
     /// after the hello; a client that never sends it (the SDK) gets an error for such a lane instead
     /// of a wait. Lasts as long as the connection.
     FallbackReady,
-    /// The answer to a [`RoomServer::Fallback`]. `keep: true` lets the lanes it lists run on the free
-    /// model for this room session only; `keep: false` asks again later and changes nothing. Picking
-    /// another model needs no frame of its own: it is the `/model` flow.
-    FallbackAck { keep: bool },
+    /// The answer to a [`RoomServer::Fallback`]. `keep: true` lets the lanes it names in `lanes` (the
+    /// ones the prompt showed) run on the free model for this room session only; a lane that is not
+    /// named stays held and is asked about again. `keep: false` asks again later and changes nothing.
+    /// Picking another model needs no frame of its own: it is the `/model` flow.
+    FallbackAck {
+        keep: bool,
+        #[serde(default)]
+        lanes: Vec<FallbackLaneRef>,
+    },
     GetChecklist,
     /// `room.checklist` of the SDK: like `GetChecklist`, but a room with no checklist (security) answers
     /// with an empty one instead of staying silent, so the adapter never waits for nothing.
@@ -272,6 +277,13 @@ fn is_true(value: &bool) -> bool {
     *value
 }
 
+/// A lane named by its avatar and `chat` or `work`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FallbackLaneRef {
+    pub avatar: String,
+    pub lane: String,
+}
+
 /// One lane whose configured model cannot be used and that would run on the free model if the user agreed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FallbackLane {
@@ -281,7 +293,7 @@ pub struct FallbackLane {
     pub lane: String,
     /// The model the lane was set to.
     pub was: String,
-    /// `provider_removed`, `model_removed`, `no_key` or `not_signed_in`.
+    /// `provider_removed`, `model_removed`, `no_key`, `not_signed_in` or `key_rejected`.
     pub reason: String,
     /// The model it would run on.
     pub now: String,

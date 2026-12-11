@@ -704,9 +704,9 @@ async fn a_lane_that_would_fall_back_is_shown_held_and_a_keep_clears_it() {
     assert_eq!(lanes.len(), 1);
     assert_eq!((lanes[0].avatar.as_str(), lanes[0].lane.as_str(), lanes[0].reason.as_str(), lanes[0].now.as_str()), ("red", "work", "provider_removed", "koma/apple"));
     // Ask later changes nothing; a keep answers it for this room.
-    write(&mut w, &RoomClient::FallbackAck { keep: false }).await;
+    write(&mut w, &RoomClient::FallbackAck { keep: false, lanes: Vec::new() }).await;
     write(&mut w, &RoomClient::FallbackReady).await;
-    write(&mut w, &RoomClient::FallbackAck { keep: true }).await;
+    write(&mut w, &RoomClient::FallbackAck { keep: true, lanes: lanes.iter().map(|l| crate::room::wire::FallbackLaneRef { avatar: l.avatar.clone(), lane: l.lane.clone() }).collect() }).await;
     let cleared = loop {
         let RoomServer::Fallback { lanes } = next_matching(&mut r, &mut reader, |f| matches!(f, RoomServer::Fallback { .. })).await else { unreachable!() };
         if lanes.is_empty() {

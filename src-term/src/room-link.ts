@@ -819,8 +819,9 @@ export class RoomLink {
   }
 
   /** `keep` true: the listed lanes run on the free model for this room session. False asks again later. */
-  fallbackAck(keep: boolean): void {
-    this.send({ fallback_ack: { keep } })
+  /** `lanes` are the ones the prompt showed: a keep covers only those. */
+  fallbackAck(keep: boolean, lanes: { avatar: string; lane: string }[] = []): void {
+    this.send({ fallback_ack: { keep, lanes: lanes.map(({ avatar, lane }) => ({ avatar, lane })) } })
   }
 
   requestModels(): void {

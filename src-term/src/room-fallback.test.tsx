@@ -5,6 +5,7 @@ import { RoomView } from "./room.tsx"
 import { themeFor } from "./theme.ts"
 import { say } from "./room-turns.ts"
 import { parseRoomFrame, type FallbackLane } from "./room-link.ts"
+import { GUARD_MS } from "./room-overlay.tsx"
 import { fallbackChip, fallbackLine, fallbackSpec, guidedSummary, guidedTitle, guidedLanes, reasonWords } from "./room-fallback.ts"
 
 const theme = themeFor("dark")
@@ -45,6 +46,7 @@ test("the prompt names every lane, warns about the free gateway and makes the sa
   expect(spec.keys).toContain("Esc = ask later")
   expect(JSON.stringify(spec)).not.toContain("Claude Code")
   expect(reasonWords("not_signed_in")).toBe("not signed in")
+  expect(reasonWords("key_rejected")).toBe("key or model rejected by the provider")
   expect(fallbackChip([])).toBe("")
   expect(fallbackChip(lanes.slice(0, 1))).toBe("1 lane waiting for your choice")
   expect(guidedTitle(guidedLanes(lanes), 1)).toBe("model · lane 2 of 2 · Scout · chat (was GPT-5)")
@@ -82,9 +84,17 @@ test("the prompt holds the lanes: Esc asks later and keeps nothing, only y keeps
   expect(shown).toContain("Scout · chat")
   expect(shown).toContain("Keep free model")
   expect(shown).toContain("waiting for your choice")
+  // The prompt opens on its own: keys typed in its first moments (a stray y) do nothing.
+  await press(view, () => view.mockInput.pressKey("y"))
+  await press(view, () => view.mockInput.pressEnter())
+  expect(calls).toMatchObject({ keep: 0, later: 0, models: 0 })
+  await Bun.sleep(GUARD_MS + 50)
   await press(view, () => view.mockInput.pressEscape())
   expect(calls).toMatchObject({ keep: 0, later: 1 })
+  // Armed: y alone only highlights Keep, Enter then keeps.
   await press(view, () => view.mockInput.pressKey("y"))
+  expect(calls.keep).toBe(0)
+  await press(view, () => view.mockInput.pressEnter())
   expect(calls.keep).toBe(1)
   view.renderer.destroy()
 })
@@ -93,6 +103,7 @@ test("Enter picks another model: the walk lists only usable models, lane by lane
   const calls = fresh()
   const view = await mount(calls)
   await frame(view)
+  await Bun.sleep(GUARD_MS + 50)
   await press(view, () => view.mockInput.pressEnter())
   expect(calls.keep).toBe(0)
   expect(calls.models).toBe(1)

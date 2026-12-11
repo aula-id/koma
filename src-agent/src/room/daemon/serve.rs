@@ -261,7 +261,7 @@ async fn handle_conn(
     let mut asker: Option<super::fallback::AskerGuard> = None;
     let mut shown = false;
     if let Some(gate) = &gate {
-        let lanes = gate.lanes();
+        let lanes = gate.lanes_blocking().await;
         if !lanes.is_empty() {
             shown = true;
             write_json(&mut write, &RoomServer::Fallback { lanes }).await?;
@@ -278,7 +278,7 @@ async fn handle_conn(
                 if !changed {
                     watcher = None;
                 } else if let Some(gate) = &gate {
-                    let lanes = gate.lanes();
+                    let lanes = gate.lanes_blocking().await;
                     if !lanes.is_empty() || shown {
                         shown = !lanes.is_empty();
                         write_json(&mut write, &RoomServer::Fallback { lanes }).await?;
@@ -341,9 +341,9 @@ async fn handle_conn(
                             asker = gate.as_ref().map(|g| g.asker());
                         }
                     }
-                    RoomClient::FallbackAck { keep } => {
+                    RoomClient::FallbackAck { keep, lanes } => {
                         if let (true, Some(gate)) = (keep, &gate) {
-                            gate.keep_all();
+                            gate.keep_shown_blocking(lanes).await;
                         }
                     }
                     RoomClient::Models => {

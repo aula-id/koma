@@ -375,9 +375,13 @@ export function RoomScreen({
       fallback={waiting.length > 0 ? {
         lanes: waiting,
         asking: !later,
-        onKeep: () => { setLater(true); link.current?.fallbackAck(true) },
+        onKeep: () => { setLater(true); link.current?.fallbackAck(true, waiting) },
         onLater: () => { setLater(true); link.current?.fallbackAck(false) },
-        onDone: (answered, skipped) => { setNotice(guidedSummary(answered, skipped)); setFlash(guidedSummary(answered, skipped)) },
+        onDone: (answered, skipped) => {
+          setNotice(guidedSummary(answered, skipped)); setFlash(guidedSummary(answered, skipped))
+          // A walk that leaves lanes held asks later, so the same prompt does not come straight back.
+          if (skipped > 0) { setLater(true); link.current?.fallbackAck(false) }
+        },
       } : null}
       onOpenModels={() => link.current?.requestModels()}
       onSetModel={(avatar, lane, model) => { setNotice(""); link.current?.setModel(avatar, lane, model) }}
@@ -618,7 +622,7 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
     : gitInit && swarmLayout ? <ConfirmOverlay theme={theme} spec={gitInitSpec(gitInit.ask)} onAnswer={gitInit.onAnswer} />
     : saveOpen ? <SaveOverlay theme={theme} proposal={proposal!} onAnswer={onDecide} onEdit={minion ? editProposal : undefined} />
     : landOpen ? <LandOverlay dry={dry!} theme={theme} onAnswer={onLandAnswer} summary={landSummary} />
-    : fallbackOpen ? <ConfirmOverlay theme={theme} tone="warn" spec={fallbackSpec(fallback!.lanes)} onDismiss={fallback!.onLater} onAnswer={(keep) => {
+    : fallbackOpen ? <ConfirmOverlay theme={theme} tone="warn" guarded spec={fallbackSpec(fallback!.lanes)} onDismiss={fallback!.onLater} onAnswer={(keep) => {
         if (keep) return fallback!.onKeep()
         setWalk(guidedLanes(fallback!.lanes))
         onOpenModels()
