@@ -701,7 +701,7 @@ export function PaintRow({ label, value, mixed, fallback, resolved, tokens, weig
   return (
     <div className="flex flex-col gap-1">
       <ColorRow
-        doc={doc ?? { version: 2, modes: ['light'], mode: 'light', grid: 8, tokens: [], screens: [], components: [] }}
+        doc={doc ?? { version: 2, modes: ['light'], mode: 'light', snap: false, grid: 8, tokens: [], screens: [], components: [] }}
         paint={value === 'none' ? solidPaint('none') : paint}
         fallback={resolved?.startsWith('#') ? resolved : fallback}
         tokens={tokens}

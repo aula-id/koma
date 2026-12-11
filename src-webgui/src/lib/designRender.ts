@@ -50,8 +50,8 @@ function canvasPaint(ctx: CanvasRenderingContext2D, doc: DesignDoc, paint: Desig
     }
     return gradient
   }
-  if (paint.type === 'image') return hexOf(doc, paint.color, fallback) || fallback
-  return hexOf(doc, paint.color, fallback) || fallback
+  const color = paint.color ?? fallback
+  return hexOf(doc, color, fallback) || fallback
 }
 
 function paintFill(doc: DesignDoc, node: DesignNode): string {

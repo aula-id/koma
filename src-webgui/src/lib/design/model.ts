@@ -8,19 +8,14 @@ import {
   type DesignComponent,
   type DesignDoc,
   type DesignDrawKind,
-  type DesignHandle,
   type DesignKind,
   type DesignLayout,
-  type DesignMeasure,
   type DesignNode,
   type DesignOrder,
   type DesignOverride,
   type DesignPenPoint,
-  type DesignRect,
   type DesignRef,
   type DesignSize,
-  type DesignSnap,
-  type DesignStyle,
   type DesignTextRun,
   type DesignTextAlign,
   type DesignTextHug,
@@ -77,7 +72,8 @@ export function createNode(kind: DesignDrawKind, id: string, x: number, y: numbe
     return { id, kind, name: 'Vector', x, y, w: 1, h: 1, fill: 'none', stroke: '#1c1c1c', strokeWidth: 2, vector: { vertices: [{ x: 0, y: 0 }], segments: [], regions: [] } }
   }
   // Click-create matches Figma: a sharp 100×100 gray square with no stroke.
-  return { id, kind, name: 'Rectangle', x, y, w: 100, h: 100, fill: '#d9d9d9', stroke: 'none' }
+  // Polygon and star are shaped from a rectangle by the caller.
+  return { id, kind: kind === 'polygon' || kind === 'star' ? 'rect' : kind, name: 'Rectangle', x, y, w: 100, h: 100, fill: '#d9d9d9', stroke: 'none' }
 }
 
 export function createSectionNode(id: string, x: number, y: number): DesignNode {
@@ -2491,7 +2487,8 @@ function boxInside(inner: { x: number; y: number; w: number; h: number }, outer:
 
 export type DesignRect = { x: number; y: number; w: number; h: number }
 
-export type DesignGuide = { axis: 'x' | 'y'; at: number; from: number; to: number }
+/** A snap guide as drawn: the line's axis and position and the span it covers. */
+export type DesignSnapGuide = { axis: 'x' | 'y'; at: number; from: number; to: number }
 
 export type DesignMeasure = { axis: 'x' | 'y'; x: number; y: number; length: number; label: string }
 
@@ -2500,7 +2497,7 @@ export type DesignSnap = {
   dy: number
   snappedX: boolean
   snappedY: boolean
-  guides: DesignGuide[]
+  guides: DesignSnapGuide[]
   measures: DesignMeasure[]
 }
 
@@ -2608,7 +2605,7 @@ export function designObjectSnap(moving: DesignRect, targets: DesignRect[], dx: 
     w: proposed.w,
     h: proposed.h,
   }
-  const guides: DesignGuide[] = []
+  const guides: DesignSnapGuide[] = []
   if (xSnap) guides.push({ axis: 'x', at: xSnap.at, ...guideSpan(xSnap.at, 'x', landed, targets) })
   if (ySnap) guides.push({ axis: 'y', at: ySnap.at, ...guideSpan(ySnap.at, 'y', landed, targets) })
   return {
@@ -2653,7 +2650,7 @@ export function designResizeSnap(
       next.h = Math.max(1, bottom - next.y)
     }
   }
-  const guides: DesignGuide[] = []
+  const guides: DesignSnapGuide[] = []
   if (xSnap) guides.push({ axis: 'x', at: xSnap.at, ...guideSpan(xSnap.at, 'x', next, targets) })
   if (ySnap) guides.push({ axis: 'y', at: ySnap.at, ...guideSpan(ySnap.at, 'y', next, targets) })
   return {

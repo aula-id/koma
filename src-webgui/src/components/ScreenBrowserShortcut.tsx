@@ -16,12 +16,12 @@ export function ScreenBrowserShortcut() {
   const enabled = !!status?.enabled && (!status.session || status.session === session)
   if (!session || ['ready', 'connected', 'connecting'].includes(remote)) return null
 
-  const waiting = enabled && status.waiting_human
-  const busy = enabled && status.busy && !waiting
+  const waiting = enabled && !!status?.waiting_human
+  const busy = enabled && !!status?.busy && !waiting
   const place = !enabled ? 'off' : waiting ? 'waiting' : busy ? 'busy' : 'ready'
   const label =
     place === 'off' ? 'Start on-screen browser'
-    : place === 'waiting' ? (status.waiting_message || 'Waiting for you')
+    : place === 'waiting' ? (status?.waiting_message || 'Waiting for you')
     : place === 'busy' ? 'Browser busy — click to show window'
     : 'Show on-screen browser'
   const Icon =

@@ -12,7 +12,8 @@ export function pushSkills(set: StoreSet, get: StoreGet, env: PushEnvelope): boo
           ? env.skills.find((skill) => skill.name === op.outcomes[0]?.name)
           : undefined
         const currentTabs = get().ui.tabs
-        let retarget: { tabId: string; skillId: string; generation: string } | null = null
+        // Assigned inside the map below; the cast keeps TS from narrowing it to null.
+        let retarget = null as { tabId: string; skillId: string; generation: string } | null
         const nextTabs = renamed && op
           ? currentTabs.map((tab) => {
               if (tab.id !== op.tabId || tab.kind !== 'skill' || !tab.skillId || tab.skillId === renamed.skillId) return tab
