@@ -17,9 +17,12 @@
 //! `ps`). Windows has no reader yet: total and available memory are unknown, so the machine is never
 //! "low", slots follow the core count, and the watchdog never fires (the process table cannot be
 //! measured; one line is logged). Slot locks still work there; commands run un-niced. A Windows
-//! reader (Job Object accounting) and a cgroup limit for containers are follow-ups.
+//! command is contained by a Job Object instead of a recorded process group (see `job`). A Windows
+//! memory reader (Job Object accounting) and a cgroup limit for containers are follow-ups.
 
 pub mod classify;
+#[cfg(windows)]
+pub mod job;
 pub mod mem;
 pub mod slots;
 

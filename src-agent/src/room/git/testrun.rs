@@ -126,6 +126,10 @@ fn run_inner(command: &str, dir: &Path, timeout: Duration, guard: Option<&crate:
         // The command leads its own process group (unix): note it in the slot for a crash to find.
         guard.record_group(pid);
     }
+    #[cfg(windows)]
+    if let Some(job) = crate::room::heavy::job::Job::contain(&child) {
+        jobs().lock().unwrap_or_else(|e| e.into_inner()).insert(pid, Arc::new(job));
+    }
     running().lock().unwrap_or_else(|e| e.into_inner()).push((pid, dir.to_path_buf()));
     let sink: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
     let mut readers = Vec::new();
@@ -155,6 +159,9 @@ fn run_inner(command: &str, dir: &Path, timeout: Duration, guard: Option<&crate:
         }
     };
     running().lock().unwrap_or_else(|e| e.into_inner()).retain(|(p, _)| *p != pid);
+    // Closing the job also kills any straggler still inside it.
+    #[cfg(windows)]
+    jobs().lock().unwrap_or_else(|e| e.into_inner()).remove(&pid);
     // A grandchild that outlived a killed parent can hold the pipe open: do not wait on it forever.
     let deadline = Instant::now() + Duration::from_secs(5);
     for r in readers {
@@ -218,6 +225,14 @@ fn running() -> &'static Mutex<Vec<(u32, std::path::PathBuf)>> {
     RUNNING.get_or_init(Default::default)
 }
 
+/// Windows: the job each running command is contained in, by root pid. A command without one (the
+/// job could not be made) is stopped with `taskkill`.
+#[cfg(windows)]
+fn jobs() -> &'static Mutex<std::collections::HashMap<u32, Arc<crate::room::heavy::job::Job>>> {
+    static JOBS: std::sync::OnceLock<Mutex<std::collections::HashMap<u32, Arc<crate::room::heavy::job::Job>>>> = std::sync::OnceLock::new();
+    JOBS.get_or_init(Default::default)
+}
+
 fn kill_pid_tree(pid: u32) {
     #[cfg(unix)]
     {
@@ -229,6 +244,11 @@ fn kill_pid_tree(pid: u32) {
     }
     #[cfg(windows)]
     {
+        let job = jobs().lock().unwrap_or_else(|e| e.into_inner()).get(&pid).cloned();
+        if let Some(job) = job {
+            job.kill();
+            return;
+        }
         let mut kill = std::process::Command::new("taskkill");
         kill.args(["/PID", &pid.to_string(), "/T", "/F"]).stdout(Stdio::null()).stderr(Stdio::null());
         crate::tool::shell::no_console_window(&mut kill);
