@@ -155,7 +155,13 @@ fn run_inner(command: &str, dir: &Path, timeout: Duration, guard: Option<&crate:
                 }
                 std::thread::sleep(Duration::from_millis(15));
             }
-            Err(e) => return Err(format!("the test command could not be waited for: {e}")),
+            Err(e) => {
+                kill_tree(&mut child);
+                running().lock().unwrap_or_else(|e| e.into_inner()).retain(|(p, _)| *p != pid);
+                #[cfg(windows)]
+                jobs().lock().unwrap_or_else(|e| e.into_inner()).remove(&pid);
+                return Err(format!("the test command could not be waited for: {e}"));
+            }
         }
     };
     running().lock().unwrap_or_else(|e| e.into_inner()).retain(|(p, _)| *p != pid);
@@ -370,5 +376,13 @@ mod tests {
         assert!(ran.timed_out, "{ran:?}");
         assert!(!ran.output.contains("unreachable"));
         assert!(started.elapsed() < Duration::from_secs(10), "the tree was killed, not waited for: {:?}", started.elapsed());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_timed_out_command_leaves_no_job_behind() {
+        let ran = run_command("ping -n 60 127.0.0.1", &std::env::temp_dir(), Duration::from_millis(500)).expect("run");
+        assert!(ran.timed_out, "{ran:?}");
+        assert!(jobs().lock().unwrap_or_else(|e| e.into_inner()).is_empty(), "a job outlived its command");
     }
 }

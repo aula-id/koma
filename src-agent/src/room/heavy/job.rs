@@ -124,4 +124,35 @@ mod tests {
         drop(job);
         assert!(wait_gone(&mut child), "the command outlived its closed job");
     }
+
+    #[test]
+    fn killing_the_job_ends_a_grandchild_too() {
+        // A uniquely named copy of ping, so the count is not disturbed by the other tests' pings.
+        let exe = std::env::temp_dir().join(format!("koma_gc_{}.exe", std::process::id()));
+        let system = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+        std::fs::copy(std::path::Path::new(&system).join("System32").join("PING.EXE"), &exe).expect("copy ping");
+        let name = exe.file_name().unwrap().to_string_lossy().to_string();
+        let count = |name: &str| {
+            let out = Command::new("tasklist").args(["/FI", &format!("IMAGENAME eq {name}"), "/FO", "CSV", "/NH"]).output().expect("tasklist");
+            String::from_utf8_lossy(&out.stdout).lines().filter(|l| l.contains(name)).count()
+        };
+        // cmd starts a detached grandchild, then waits on a second one.
+        let line = format!("start /b \"\" \"{p}\" -n 60 127.0.0.1 >nul & \"{p}\" -n 60 127.0.0.1 >nul", p = exe.display());
+        let mut shell = Command::new("cmd").args(["/c", &line]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("spawn cmd");
+        let job = Job::contain(&shell).expect("a job for the command");
+        let until = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < until && count(&name) < 2 {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(count(&name) >= 2, "the shell did not start its descendants");
+        job.kill();
+        assert!(wait_gone(&mut shell), "the shell outlived its job");
+        let until = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < until && count(&name) > 0 {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let left = count(&name);
+        let _ = std::fs::remove_file(&exe);
+        assert_eq!(left, 0, "a descendant outlived the killed job");
+    }
 }
