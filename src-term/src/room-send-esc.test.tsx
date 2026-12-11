@@ -100,3 +100,34 @@ test("Esc on the slash list after a popup command ran does not bring back the la
   await act(async () => { await view.dispose() })
   expect(after).not.toContain("hello")
 })
+
+test("Esc twice empties the box after the draft was once emptied by backspace", async () => {
+  const view = await mount([])
+  await act(async () => {
+    await view.mockInput.typeText("a")
+    view.mockInput.pressBackspace()
+    await view.mockInput.typeText("keepme")
+    await Bun.sleep(30)
+  })
+  await key(() => view.mockInput.pressEscape())
+  await key(() => view.mockInput.pressEscape())
+  const text = await frame(view)
+  await act(async () => { await view.dispose() })
+  expect(composerLine(text)).not.toContain("keepme")
+})
+
+test("Up on the empty box after a send does not bring back an older cleared draft", async () => {
+  const sent: string[] = []
+  const view = await mount(sent)
+  await type(view, "older")
+  await key(() => view.mockInput.pressEscape())
+  await key(() => view.mockInput.pressEscape())
+  await type(view, "newer")
+  await key(() => view.mockInput.pressEnter())
+  await key(() => view.mockInput.pressArrow("up"))
+  const text = await frame(view)
+  await act(async () => { await view.dispose() })
+  expect(sent).toEqual(["newer"])
+  expect(composerLine(text)).not.toContain("older")
+  expect(composerLine(text)).not.toContain("newer")
+})

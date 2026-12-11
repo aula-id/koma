@@ -369,6 +369,7 @@ export function RoomScreen({
       notice={notice}
       flash={flash}
       inserted={inserted}
+      onInserted={() => setInserted(null)}
       onPaste={(text) => link.current?.paste(text)}
       onPasteImage={() => link.current?.pasteImage()}
       onInterrupt={() => link.current?.interrupt()}
@@ -459,7 +460,7 @@ export type Roster = { table: LaneInfo[]; events: EventInfo[]; nowMs: number; li
 export type Panes = { lanes: string; swim: string; shelf: string; map: string } & Partial<Roster>
 
 /** The room, drawn from plain data. The screen above owns the link; this owns the layout. */
-export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScreen = () => {}, panes, counts, phase, draft, onDraft, onSend, models = { choices: [], lanes: [] }, notice = "", flash = "", inserted = null, onPaste = () => {}, onPasteImage = () => {}, onInterrupt = () => {}, onStop = () => {}, browse = null, item = null, notes, onBrowse = () => {}, onOpenItem = () => {}, onOpenModels = () => {}, onSetModel = () => {}, hello = null, checklist = [], goal = null, gitInit = null, repos = 0, noRepo = false, onAskTarget = () => {}, onGetChecklist = () => {}, ultra = false, proposal = null, onPropose = () => {}, onDecide = () => {}, onClear, budget = null, budgetCheck = null, spend = null, onOpenBudget = () => {}, onBudgetDraft = () => {}, onProposeBudget = () => {}, onGoalBudget = () => {}, minion = null, swarm, dry = null, onLandDry = () => {}, onLandAnswer = () => {}, landSummary = "", tasks, overlay = null }: {
+export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScreen = () => {}, panes, counts, phase, draft, onDraft, onSend, models = { choices: [], lanes: [] }, notice = "", flash = "", inserted = null, onInserted = () => {}, onPaste = () => {}, onPasteImage = () => {}, onInterrupt = () => {}, onStop = () => {}, browse = null, item = null, notes, onBrowse = () => {}, onOpenItem = () => {}, onOpenModels = () => {}, onSetModel = () => {}, hello = null, checklist = [], goal = null, gitInit = null, repos = 0, noRepo = false, onAskTarget = () => {}, onGetChecklist = () => {}, ultra = false, proposal = null, onPropose = () => {}, onDecide = () => {}, onClear, budget = null, budgetCheck = null, spend = null, onOpenBudget = () => {}, onBudgetDraft = () => {}, onProposeBudget = () => {}, onGoalBudget = () => {}, minion = null, swarm, dry = null, onLandDry = () => {}, onLandAnswer = () => {}, landSummary = "", tasks, overlay = null }: {
   theme: Theme
   syntaxStyle?: SyntaxStyle
   lines: Line[]
@@ -478,6 +479,8 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   flash?: string
   /** Text the daemon says to put at the caret (a pasted marker). */
   inserted?: Inserted | null
+  /** The paste text is in the box: drop it so a remount does not put it in again. */
+  onInserted?: () => void
   onPaste?: (text: string) => void
   onPasteImage?: () => void
   /** Esc: stop what the Chief and the specialists are saying. */
@@ -678,6 +681,8 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
     return () => clearTimeout(timer)
   }, [hint])
   const run = (text: string) => {
+    // Anything sent or run is a new start: an older Esc Esc must not come back on Up.
+    cleared.current = ""
     if (ultra && isTipsCommand(text)) {
       setHint(tipsNotice(toggleTips()))
       onDraft("")
@@ -910,6 +915,7 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
         focused={!overlayNode}
         ready={ready}
         inserted={inserted}
+        onInserted={onInserted}
         onPaste={onPaste}
         onPasteImage={onPasteImage}
         head={vocab.head}

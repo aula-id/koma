@@ -48,6 +48,7 @@ export function RoomComposer({
   popupOpen,
   placeholder,
   inserted = null,
+  onInserted = () => {},
   onPaste = () => {},
   onPasteImage = () => {},
   footer = null,
@@ -69,6 +70,8 @@ export function RoomComposer({
   placeholder: string
   /** Text the daemon says to put at the caret: a marker for a pasted image or a long paste. */
   inserted?: { id: number; text: string } | null
+  /** Called once the text is in the box, so the owner can drop it and a remount never inserts it again. */
+  onInserted?: (id: number) => void
   onPaste?: (text: string) => void
   onPasteImage?: () => void
   /** One row under the box, such as who is thinking. */
@@ -93,9 +96,9 @@ export function RoomComposer({
   const innerCap = Math.max(1, Math.floor(height / 2) - 2)
   const boxHeight = Math.min(innerCap, Math.max(1, lines, wrapped)) + 2
 
-  // The screen owns the draft. When it changes the text (a completion, a send), show it.
-  // A draft that is just an older echo of what was typed is not a change: fast typing
-  // would otherwise be overwritten by the screen's stale copy.
+  // The screen owns the draft. When it differs from the box (a completion, a send, Esc Esc),
+  // show it: an empty draft after a send always clears the box. While typing the box is the
+  // source (onContentChange -> onDraft), so the effect sees the same text and does nothing.
   // The textarea keeps the handlers it was first given, so they reach the latest props by ref.
   const submitRef = useRef(onSubmit)
   submitRef.current = onSubmit
@@ -103,13 +106,15 @@ export function RoomComposer({
   draftRef.current = onDraft
   const pasteRef = useRef(onPaste)
   pasteRef.current = onPaste
-  const emitted = useRef<string[]>([])
   // The daemon decides what a paste becomes; the marker or text lands where the caret is.
   const lastInserted = useRef(0)
+  const insertedRef = useRef(onInserted)
+  insertedRef.current = onInserted
   useEffect(() => {
     if (!inserted || inserted.id === lastInserted.current) return
     lastInserted.current = inserted.id
     area.current?.insertText(inserted.text)
+    insertedRef.current(inserted.id)
   }, [inserted])
   useKeyboard((key) => {
     if (key.eventType === "release" || !focused) return
@@ -121,12 +126,6 @@ export function RoomComposer({
   const chips = attachmentsIn(draft)
   useEffect(() => {
     const current = area.current
-    const echo = emitted.current.indexOf(draft)
-    if (echo >= 0) {
-      emitted.current = emitted.current.slice(echo + 1)
-      return
-    }
-    emitted.current = []
     if (!current || current.plainText === draft) return
     current.setText(draft)
     setCaretChar(current, Infinity)
@@ -198,7 +197,6 @@ export function RoomComposer({
             keyBindings={keys}
             onContentChange={() => {
               const text = area.current?.plainText ?? ""
-              emitted.current = [...emitted.current.slice(-50), text]
               draftRef.current(text)
             }}
             onPaste={(event) => {
@@ -207,9 +205,6 @@ export function RoomComposer({
               pasteRef.current(new TextDecoder().decode(event.bytes))
             }}
             onSubmit={() => {
-              // A send empties the draft. Whatever was typed before it is history, never an echo
-              // to wave through: the emptied draft must reach the box even if "" was emitted before.
-              emitted.current = []
               submitRef.current()
             }}
           />
