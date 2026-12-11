@@ -236,7 +236,7 @@ async fn serve(
     let script = script.lock().unwrap().clone();
     let (tx, mut rx) = unbounded_channel();
     *current.lock().unwrap() = Some(tx);
-    let hello = json!({"hello": {"kind": "secure", "replayed": script.replay.len(),
+    let hello = json!({"hello": {"kind": "ultra", "replayed": script.replay.len(),
         "features": script.features, "version": "test-build"}});
     write_value(&mut write, &hello).await?;
     for frame in script.replay.iter().chain(script.live.iter()) {

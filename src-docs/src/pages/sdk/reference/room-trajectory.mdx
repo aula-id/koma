@@ -1,0 +1,37 @@
+---
+title: room.trajectory
+description: Read the goals and how far each has got.
+method: room.trajectory
+---
+
+# room.trajectory
+
+Read the goals and how far each has got.
+
+:::note[Preview]
+The room methods are a preview. Their names and results may still change, so check the hello `methods` and `features` before relying on them.
+:::
+
+`goal` narrows the result to one goal.
+
+```json
+{
+  "id": "1",
+  "method": "room.trajectory",
+  "params": {}
+}
+```
+
+Errors use the shared error object: code, message, and delivery.
+
+## Python
+
+```python
+trajectory = await room.trajectory()
+```
+
+## TypeScript
+
+```ts
+const trajectory = await room.trajectory();
+```

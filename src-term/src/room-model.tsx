@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useKeyboard, useTerminalDimensions } from "@opentui/react"
 import type { Theme } from "./theme.ts"
 import { Choice } from "./chat.tsx"
@@ -8,12 +8,15 @@ import { disabledNote, filterModels, minions, usable } from "./room-model.ts"
 import { SaveOverlay } from "./room-save.tsx"
 import { PanelOverlay } from "./room-overlay.tsx"
 import type { LaneRow, ModelChoice, Proposal } from "./room-link.ts"
+import { guidedTitle, type GuidedLane } from "./room-fallback.ts"
+
+const SKIP = "__skip__"
 
 type Step = "minion" | "lane" | "model"
 type Row = { key: string; label: string; detail: string; off?: boolean }
 
 /** Pick a minion, then one of its lanes, then a model registered in the coding agent. */
-export function ModelPicker({ theme, choices, lanes, notice, onSet, onBack, ultra = false, proposal = null, onPropose = () => {}, onDecide = () => {} }: {
+export function ModelPicker({ theme, choices, lanes, notice, onSet, onBack, ultra = false, proposal = null, onPropose = () => {}, onDecide = () => {}, guided }: {
   theme: Theme
   choices: ModelChoice[]
   lanes: LaneRow[]
@@ -25,13 +28,29 @@ export function ModelPicker({ theme, choices, lanes, notice, onSet, onBack, ultr
   proposal?: Proposal | null
   onPropose?: (avatar: string, lane: string, choice: string) => void
   onDecide?: (yes: boolean) => void
+  /**
+   * Walk lane by lane through the lanes that cannot use their model: only models that can be used are
+   * listed (never Plan or Credit), plus "skip for now", which leaves the lane held. Esc leaves the walk
+   * with the rest untouched. `onDone` gets how many lanes were answered and how many skipped.
+   */
+  guided?: { lanes: GuidedLane[]; onDone: (answered: number, skipped: number) => void }
 }) {
   const { height, width } = useTerminalDimensions()
   const team = minions(lanes)
-  const [step, setStep] = useState<Step>("minion")
+  const [step, setStep] = useState<Step>(guided ? "model" : "minion")
   const [at, setAt] = useState(0)
-  const [who, setWho] = useState("")
-  const [lane, setLane] = useState("")
+  const [walk, setWalk] = useState(0)
+  const [answered, setAnswered] = useState(0)
+  const [skipped, setSkipped] = useState(0)
+  const [waiting, setWaiting] = useState(false)
+  const seen = useRef<Proposal | null>(null)
+  // Whether the save was agreed to; a declined card ends the lane's turn but leaves the lane held.
+  const agreed = useRef(false)
+  const [pickedWho, setWho] = useState("")
+  const [pickedLane, setLane] = useState("")
+  const walking = guided?.lanes[walk]
+  const who = walking?.avatar ?? pickedWho
+  const lane = walking?.lane ?? pickedLane
   const [query, setQuery] = useState("")
   const [done, setDone] = useState("")
   // A refusal from the daemon outranks the success line of the choice it answers.
@@ -41,26 +60,56 @@ export function ModelPicker({ theme, choices, lanes, notice, onSet, onBack, ultr
   const current = minion?.lanes.find((l) => l.lane === lane)?.model ?? ""
   const matches = filterModels(choices, query)
 
+  const modelRows: Row[] = guided
+    ? [
+        { key: SKIP, label: "skip for now", detail: "the lane stays held until you choose" },
+        ...matches.filter(usable).map((c) => ({ key: c.id, label: c.name, detail: [c.provider, c.model_id].filter(Boolean).join(" · ") })),
+      ]
+    : [
+        ...(query ? [] : [{ key: "", label: "session default", detail: "inherit the model of this session" }]),
+        ...matches.map((c) => ({
+          key: c.id,
+          label: c.name,
+          detail: usable(c) ? [c.provider, c.model_id].filter(Boolean).join(" · ") : "not available",
+          off: !usable(c),
+        })),
+      ]
   const rows: Row[] =
     step === "minion"
       ? team.map((m) => ({ key: m.avatar, label: m.display || m.avatar, detail: m.lanes.map((l) => `${l.lane}: ${l.model}`).join("  ·  ") }))
       : step === "lane"
         ? (minion?.lanes ?? []).map((l) => ({ key: l.lane, label: l.lane, detail: l.model }))
-        : [
-            ...(query ? [] : [{ key: "", label: "session default", detail: "inherit the model of this session" }]),
-            ...matches.map((c) => ({
-              key: c.id,
-              label: c.name,
-              detail: usable(c) ? [c.provider, c.model_id].filter(Boolean).join(" · ") : "not available",
-              off: !usable(c),
-            })),
-          ]
+        : modelRows
   const selected = Math.min(at, Math.max(0, rows.length - 1))
   const visible = Math.max(3, height - (step === "model" ? 11 : 8))
   const start = paletteWindow(0, selected, rows.length, visible)
   const shown = rows.slice(start, start + visible)
 
+  // The next lane of the walk, or the end of it.
+  const advance = (picked: boolean) => {
+    const a = answered + (picked ? 1 : 0)
+    const k = skipped + (picked ? 0 : 1)
+    setAnswered(a)
+    setSkipped(k)
+    setWaiting(false)
+    setQuery("")
+    setAt(0)
+    if (guided && walk + 1 < guided.lanes.length) setWalk(walk + 1)
+    else guided?.onDone(a, k)
+  }
+  // A proposal that closes ends the lane's turn in the walk; it counts as answered only when it was saved.
+  useEffect(() => {
+    if (proposal) seen.current = proposal
+    else if (waiting && seen.current) {
+      seen.current = null
+      const saved = agreed.current
+      agreed.current = false
+      advance(saved)
+    }
+  }, [proposal])
+
   const back = () => {
+    if (guided) return onBack()
     if (step === "model") { setStep(minion && minion.lanes.length > 1 ? "lane" : "minion"); setQuery(""); setAt(0) }
     else if (step === "lane") { setStep("minion"); setAt(0) }
     else onBack()
@@ -80,6 +129,14 @@ export function ModelPicker({ theme, choices, lanes, notice, onSet, onBack, ultr
       setStep("model")
       setQuery("")
       setAt(0)
+    } else if (guided && row.key === SKIP) {
+      advance(false)
+    } else if (guided && ultra) {
+      onPropose(who, lane, row.key)
+      setWaiting(true)
+    } else if (guided) {
+      onSet(who, lane, row.key)
+      advance(true)
     } else if (row.off) {
       // A disabled row is shown, not picked; the line under the list says why.
       setDone(disabledNote(choices))
@@ -113,11 +170,11 @@ export function ModelPicker({ theme, choices, lanes, notice, onSet, onBack, ultr
     if (step !== "model" && (key.name === "return" || key.name === "enter")) choose(selected)
   })
 
-  const title = step === "minion" ? "Which minion" : step === "lane" ? `${minion?.display || who} · which lane` : `${minion?.display || who} · ${lane} model`
+  const title = guided ? guidedTitle(guided.lanes, walk) : step === "minion" ? "Which minion" : step === "lane" ? `${minion?.display || who} · which lane` : `${minion?.display || who} · ${lane} model`
   const place = rows.length > visible ? ` · ${start + 1}-${start + shown.length} of ${rows.length}` : ""
   const status = step === "model" ? `now: ${current}${place}` : (notice || done || place.slice(3)) || undefined
 
-  if (ultra && proposal) return <PanelOverlay theme={theme}><SaveOverlay theme={theme} proposal={proposal} onAnswer={onDecide} /></PanelOverlay>
+  if (ultra && proposal) return <PanelOverlay theme={theme}><SaveOverlay theme={theme} proposal={proposal} onAnswer={(yes) => { agreed.current = yes; onDecide(yes) }} /></PanelOverlay>
   const note = step === "model" ? disabledNote(choices) : ""
 
   return (

@@ -1,0 +1,39 @@
+---
+title: room.list
+description: List the rooms koma knows about.
+method: room.list
+---
+
+# room.list
+
+List the rooms koma knows about.
+
+:::note[Preview]
+The room methods are a preview. Their names and results may still change, so check the hello `methods` and `features` before relying on them.
+:::
+
+Optional `parent_session_id` keeps the rooms of one coding chat, `live` the ones running now, `limit` (1 to 500) and `cursor` page the result.
+
+```json
+{
+  "id": "1",
+  "method": "room.list",
+  "params": {
+    "live": true
+  }
+}
+```
+
+Errors use the shared error object: code, message, and delivery.
+
+## Python
+
+```python
+page = await host.room_list(live=True)
+```
+
+## TypeScript
+
+```ts
+const page = await host.listRooms({ live: true });
+```

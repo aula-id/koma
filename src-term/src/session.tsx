@@ -19,7 +19,7 @@ import { foregroundSession, fullyLoaded, modeName, type RemoteHandoff, type Snap
 import { QuitScreen, quitState } from "./quit.tsx"
 import { rewindOf } from "./screens.tsx"
 import { RoomScreen } from "./room.tsx"
-import { roomRunning, ultraRunning } from "./paths.ts"
+import { ultraRunning } from "./paths.ts"
 import { DaemonLink } from "./socket.ts"
 import { SuspendedScreen } from "./suspended.tsx"
 import { themeFor, type Theme } from "./theme.ts"
@@ -62,16 +62,16 @@ export function SessionScreen({
   const [attempt, setAttempt] = useState(0)
   const [room, setRoom] = useState(false)
   // /ultra: how the room is entered (the picker's rows ride in the snapshot), and the preset it runs.
-  const [ultraEntry, setUltraEntry] = useState<{ preset: string | null; legacy: boolean } | null>(null)
+  const [ultraEntry, setUltraEntry] = useState<{ preset: string | null } | null>(null)
   const [ultraPreset, setUltraPreset] = useState<string | null>(null)
   // The room keeps running after /leave, so the chat shows whether it is still up.
-  const [roomOn, setRoomOn] = useState<boolean | string>(false)
+  const [roomOn, setRoomOn] = useState<string | false>(false)
   useEffect(() => {
     if (transport?.remote) return
     let dead = false
     const check = () => {
-      const probe = ultraPreset ? ultraRunning(ultraPreset, id).then((up) => up ? ultraPreset : false) : roomRunning(id)
-      void probe.then((up) => { if (!dead) setRoomOn(up) }).catch(() => {})
+      if (!ultraPreset) { setRoomOn(false); return }
+      void ultraRunning(ultraPreset, id).then((up) => up ? ultraPreset : false).then((up) => { if (!dead) setRoomOn(up) }).catch(() => {})
     }
     check()
     const timer = setInterval(check, 4000)
@@ -232,24 +232,13 @@ export function SessionScreen({
           onRemote(control.remote)
           return
         }
-        if (control.kind === "secure") {
-          if (transport?.remote) {
-            report("/security stays on this machine. Open the session locally to enter the room.")
-            return
-          }
-          link.detach()
-          setUltraEntry(null)
-          setUltraPreset(null)
-          setRoom(true)
-          return
-        }
         if (control.kind === "ultra") {
           if (transport?.remote) {
             report("/ultra stays on this machine. Open the session locally to enter the room.")
             return
           }
           link.detach()
-          setUltraEntry({ preset: control.preset, legacy: control.legacy })
+          setUltraEntry({ preset: control.preset })
           setRoom(true)
           return
         }

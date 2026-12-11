@@ -1,4 +1,4 @@
-import type { EventInfo, LaneInfo } from "./room-link.ts"
+import type { AdmissionGauge, EventInfo, LaneInfo } from "./room-link.ts"
 
 export type Tone = "success" | "info" | "warn" | "error" | "dim"
 
@@ -83,7 +83,8 @@ const pad = (text: string, width: number) => clip(text, width).padEnd(width)
 export function laneCells(row: LaneInfo, nowMs: number, width: number): LaneCells {
   const { glyph, tone } = phaseMark(row.phase)
   const cols = laneWidths(width)
-  const task = row.error ? `✕ ${row.error}` : row.task
+  // A waiting lane says why in full, ahead of the task, so the cut falls on the task.
+  const task = row.error ? `✕ ${row.error}` : row.waiting ? `waits: ${row.waiting} · ${row.task}` : row.task
   return {
     glyph,
     tone,
@@ -102,6 +103,24 @@ export function laneHeader(width: number): string {
   const cols = laneWidths(width)
   const parts = ["  ", pad("lane", NAME), " ", pad("", LANE), " ", pad("state", PHASE), " ", pad("doing", cols.task), " ", pad("steps", STEPS), cols.tool ? ` ${pad("last tool", cols.tool)}` : "", " ", "age".padStart(AGE)]
   return parts.join("")
+}
+
+/** The chat status text: checklist, then spend, then limits. */
+export function chatLine(checklist: string, spend: string, limits: string): string {
+  // The composer clips from the right, so the most urgent part goes first: a budget warning
+  // outlives the limits line on a narrow terminal.
+  return [checklist, spend, limits].filter(Boolean).join(" · ")
+}
+
+/**
+ * `coding 1/1 · live 2/3`: the limits behind a waiting lane. Shown only while a lane waits or coding
+ * is at its limit, so a free-looking live slot is explained; empty otherwise.
+ */
+export function gaugeLine(limits: AdmissionGauge | undefined, rows: LaneInfo[]): string {
+  if (!limits) return ""
+  const full = limits.coding !== undefined && limits.running_code >= limits.coding
+  if (!full && !rows.some((r) => r.waiting || r.phase === "waiting")) return ""
+  return [limits.coding !== undefined ? `coding ${limits.running_code}/${limits.coding}` : "", `live ${limits.running}/${limits.live}`].filter(Boolean).join(" · ")
 }
 
 /** Who is busy, for the panel's corner. */

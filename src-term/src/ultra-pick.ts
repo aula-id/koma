@@ -78,14 +78,6 @@ export function wipeFailure(cards: UltraCard[], current: string, reason: string)
   return `Could not wipe ${cardName(cards, current)}: ${reason}. Nothing was cleared.`
 }
 
-export const LEGACY_SPLASH = ["Moving your secure room into Ultra · Security…", "Your shelf, findings and lane history come with it."]
-export const LEGACY_STOP = [
-  "An older secure room for this chat is still running from before the",
-  "update. Koma needs to stop it to move it into Ultra · Security.",
-  "Lanes that are working will stop; the shelf and history are kept.",
-]
-export const LEGACY_STOP_KEYS = "Enter = No · y = Yes · Esc = No"
-
 /** `/clear` waiting for the daemon's summary: Esc backs out of it, so a lost link cannot trap the user. Once the confirm or the wipe itself is up, Esc is not this. */
 export const escBacksOut = (stage: "ask" | "confirm" | "wiping" | undefined): boolean => stage === "ask"
 

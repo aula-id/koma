@@ -798,3 +798,60 @@ fn the_target_frames_round_trip_on_the_wire() {
     assert!(!checklist.is_history());
 }
 
+
+// ---- why an assignment waits ----
+
+#[test]
+fn the_chief_prompt_explains_the_one_coder_limit() {
+    let tree = source::embedded_tree("casual");
+    let prompt = &tree["roles/chief/prompt.md"];
+    assert!(prompt.contains("one code assignment at a time"));
+    assert!(!prompt.contains("When more than one coder works at once, give"));
+    assert!(prompt.contains("group_status limits.coding_lanes is above 1"));
+    assert!(tree["prompts/wake.md"].contains("waiting_why in group_status when it has one"));
+    assert!(prompt.contains("right after delegating there may be no entry yet"));
+    assert!(tree["roles/chief/tools.toml"].contains("queues while one codes"));
+}
+
+#[test]
+fn group_status_says_why_the_second_coder_waits_and_stops_when_it_starts() {
+    use crate::room::actor::admission::{AdmissionLimits, AdmissionView, Running, Wait};
+    let co = coordinator(casual_with(1, true), None);
+    let limits = AdmissionLimits { live_lanes: 3, parallel_code: Some(1), reserve_review: false };
+    let gauge = co.admission();
+    let publish = |waiting: std::collections::BTreeMap<String, Wait>| {
+        *gauge.lock().unwrap() = AdmissionView::new(&limits, Running { work: 1, code: 1 }, waiting);
+    };
+    publish(Default::default());
+    let out = delegate(
+        &co,
+        "g1",
+        "d1",
+        json!([{ "avatar": "coder", "kind": "code", "prompt": "a" }, { "avatar": "coder-bob", "kind": "code", "prompt": "b" }]),
+    );
+    assert!(!is_err(&out), "{out}");
+    assert!(out["note"].as_str().unwrap().contains("one coding assignment at a time"), "{out}");
+    let second = out["assignments"][1]["id"].as_str().unwrap().to_string();
+
+    publish([(second.clone(), Wait::Coding { running: 1, limit: 1 })].into());
+    let status = co.call(&Caller::Chief, "group_status", &json!({})).value;
+    assert_eq!(status["limits"]["coding_lanes"], 1);
+    assert_eq!(status["limits"]["running_code"], 1);
+    let list = status["work"]["assignments"].as_array().unwrap();
+    let waits = list.iter().find(|a| a["id"] == second.as_str()).unwrap();
+    assert_eq!(waits["waiting"], "coding lanes 1/1");
+    assert!(waits["waiting_why"].as_str().unwrap().contains("/budget"));
+    assert!(list.iter().filter(|a| a.get("waiting").is_some()).count() == 1, "the running coder has no waiting field");
+
+    publish(Default::default());
+    let status = co.call(&Caller::Chief, "group_status", &json!({})).value;
+    assert!(status["work"]["assignments"].as_array().unwrap().iter().all(|a| a.get("waiting").is_none()));
+}
+
+#[test]
+fn an_unpublished_gauge_adds_nothing_to_group_status() {
+    let co = coordinator(casual_with(1, true), None);
+    delegate(&co, "g1", "d1", one("coder", "code"));
+    let status = co.call(&Caller::Chief, "group_status", &json!({})).value;
+    assert!(status.get("limits").is_none());
+}

@@ -5,7 +5,6 @@ import {
   useRef,
   useState,
   type ChangeEvent,
-  type ClipboardEvent,
   type DragEvent,
   type KeyboardEvent,
 } from 'react'
@@ -81,6 +80,7 @@ import {
   readDroppedBytes,
 } from '../lib/dropFiles'
 import { LexicalMarkdownEditor, type LexicalEditorHandle } from './lexical/LexicalMarkdownEditor'
+import type { ComposerChipActions } from './lexical/chipNodes'
 
 type DiagramChip = { id: string; title: string; mermaid: string; doc: DiagramDoc }
 type DesignChip = { id: string; title: string; text: string }
@@ -849,7 +849,7 @@ export function Composer() {
     })()
   }
 
-  const onPaste = (e: ClipboardEvent<HTMLElement>): boolean => {
+  const onPaste = (e: globalThis.ClipboardEvent): boolean => {
     const items = Array.from(e.clipboardData?.items ?? [])
     const imageItem = items.find((item) => item.type.startsWith('image/'))
     if (imageItem) {
@@ -987,7 +987,7 @@ export function Composer() {
     editorApi.current?.focus()
   }
 
-  const chipActions = useMemo(
+  const chipActions = useMemo<ComposerChipActions>(
     () => ({
       onPasteChipDoubleClick: (markerN: number) => openPasteEditor(markerN),
       onImageChipDoubleClick: (markerN: number) => {

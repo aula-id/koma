@@ -1,0 +1,37 @@
+---
+title: config.skill_roots.set
+description: Replace the extra folders koma reads skills from.
+method: config.skill_roots.set
+---
+
+# config.skill_roots.set
+
+Replace the extra folders koma reads skills from.
+
+Send `roots`, the whole list of folders. A call replaces the list and never merges; an empty list clears it. Each entry is a path of at most 4096 characters. The result has `changed`, `roots`, the fresh `config` and the `propagation`. `if_revision` is optional and fails with `stale` when `config.json` has changed since that revision.
+
+```json
+{
+  "id": "1",
+  "method": "config.skill_roots.set",
+  "params": {
+    "roots": [
+      "/home/me/shared-skills"
+    ]
+  }
+}
+```
+
+The shared error object has code, message, and delivery. delivery is not_sent or unknown.
+
+## Python
+
+```python
+result = await host.config_skill_roots_set(["/home/me/shared-skills"])
+```
+
+## TypeScript
+
+```ts
+const result = await host.setSkillRoots({ roots: ['/home/me/shared-skills'] });
+```

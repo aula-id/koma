@@ -13,8 +13,8 @@ const theme = themeFor("dark")
 const choices = [{ id: "m1", name: "Fast", model_id: "fast-1", provider: "acme" }, { id: "m2", name: "Strong", model_id: "strong-1", provider: "acme" }]
 const kinds = [{ kind: "coder", prefix: "coder-", used: 1, tools: ["read", "write", "bash", "group_task_complete"], shelf: ["get"] }]
 
-const lineup: MinionRow[] = ["chief", "clerk", "coder-alice"].map((id, i) => ({ id, display: id, alias: id.slice(0, 2).toUpperCase(), kind: id.startsWith("coder") ? "coder" : id, origin: "preset", brief_bytes: 0, chat: i === 1 ? "-" : "Opus", work: i === 0 ? "-" : "Haiku" }))
-const dana: MinionRow = { id: "coder-dana", display: "Dana", alias: "DA", kind: "coder", origin: "user", brief_bytes: 312, chat: "default", work: "Sonnet" }
+const lineup: MinionRow[] = ["chief", "clerk", "coder-alice"].map((id, i) => ({ id, display: id, alias: id.slice(0, 2).toUpperCase(), kind: id.startsWith("coder") ? "coder" : id, origin: "preset", brief_bytes: 0, focus: "", chat: i === 1 ? "-" : "Opus", work: i === 0 ? "-" : "Haiku" }))
+const dana: MinionRow = { id: "coder-dana", display: "Dana", alias: "DA", kind: "coder", origin: "user", brief_bytes: 312, focus: "", chat: "default", work: "Sonnet" }
 
 function pageOf(rows: MinionRow[], offset = 0, total = rows.length, ks = kinds): MinionsPage {
   return { rows, kinds: ks, total, offset, revision: "r1" }
@@ -22,7 +22,7 @@ function pageOf(rows: MinionRow[], offset = 0, total = rows.length, ks = kinds):
 
 type Calls = { list: number[]; get: string[]; draft: MinionDraft[]; propose: MinionDraft[]; remove: string[]; decide: boolean[]; model: number; back: number; drop: number }
 
-async function panel(opts: { page?: MinionsPage; loaded?: MinionBrief | null; proposal?: Proposal | null; check?: DraftResult | null; height?: number } = {}) {
+async function panel(opts: { page?: MinionsPage; loaded?: MinionBrief | null; proposal?: Proposal | null; check?: DraftResult | null; height?: number; width?: number } = {}) {
   const calls: Calls = { list: [], get: [], draft: [], propose: [], remove: [], decide: [], model: 0, back: 0, drop: 0 }
   const page = opts.page ?? pageOf([...lineup, dana])
   function H() {
@@ -37,7 +37,7 @@ async function panel(opts: { page?: MinionsPage; loaded?: MinionBrief | null; pr
     )
   }
   let view!: Awaited<ReturnType<typeof testRender>>
-  await act(async () => { view = await testRender(<H />, { width: 100, height: opts.height ?? 30 }) })
+  await act(async () => { view = await testRender(<H />, { width: opts.width ?? 100, height: opts.height ?? 30 }) })
   const text = async () => { await act(async () => { await new Promise((r) => setTimeout(r, 40)); await view.renderOnce() }); return view.captureCharFrame() }
   const press = (k: string) => act(async () => {
     if (k === "\x1b") view.mockInput.pressEscape()
@@ -113,17 +113,24 @@ test("adding is a field list: typing the name, then fields opened with Enter, an
   await r.press("a")
   let t = await r.text()
   expect(t).toContain("Add a coder")
-  for (const label of ["Name", "Brief", "Tools", "Chat", "Work", "Save for every project…"]) expect(t).toContain(label)
+  for (const label of ["Name", "Focus", "Brief", "Tools", "Chat", "Work", "Save for every project…"]) expect(t).toContain(label)
   expect(t).toContain("editing")
   await r.type("mia")
   expect(r.calls.draft.at(-1)).toEqual({ id: "coder-mia", kind: "coder" })
   await r.press("\r") // the name is done: the cursor moves to Brief
   t = await r.text()
   expect(t).not.toContain("editing")
+  expect(t).toMatch(/▸ Brief/)
+  await r.press("up") // Focus sits above Brief and is optional
+  await r.press("\r") // the focus is one typed line
+  expect(await r.text()).toContain("editing")
+  await r.type("SQL migrations")
+  await r.press("\r") // done: the cursor moves to Brief
+  expect(await r.text()).toMatch(/▸ Brief/)
   await r.press("\r") // opens the full-screen editor
   await r.type("SQL only")
   await r.press("\x1b") // done, text kept
-  expect(r.calls.draft.at(-1)).toEqual({ id: "coder-mia", kind: "coder", brief: "SQL only" })
+  expect(r.calls.draft.at(-1)).toEqual({ id: "coder-mia", kind: "coder", focus: "SQL migrations", brief: "SQL only" })
   expect(await r.text()).toContain("8 bytes")
   await r.press("down") // tools
   await r.press("\r")
@@ -148,7 +155,7 @@ test("adding is a field list: typing the name, then fields opened with Enter, an
   expect(r.calls.propose).toEqual([])
   await r.press("down") // save
   await r.press("\r")
-  expect(r.calls.propose).toEqual([{ id: "coder-mia", kind: "coder", brief: "SQL only", tools: ["read", "write", "group_task_complete"], chat_model: "m1", work_model: "m2" }])
+  expect(r.calls.propose).toEqual([{ id: "coder-mia", kind: "coder", focus: "SQL migrations", brief: "SQL only", tools: ["read", "write", "group_task_complete"], chat_model: "m1", work_model: "m2" }])
   await r.close()
 })
 
@@ -210,10 +217,10 @@ test("the arrows leave the typing field, and the field is then not focused: lett
   await r.press("down")
   let t = await r.text()
   expect(t).not.toContain("editing")
-  expect(t).toMatch(/▸ Brief/)
+  expect(t).toMatch(/▸ Focus/)
   await r.type("zzz")
   expect(await r.text()).not.toContain("miazzz")
-  await r.press("up"); await r.press("up")
+  await r.press("up")
   expect(await r.text()).toMatch(/▸ Name/)
   // Enter opens the field again, with the text kept.
   await r.press("\r")
@@ -248,7 +255,7 @@ test("Save is dim with the reason while an error exists, and Enter on it does no
   await r.press("a")
   await r.type("Bad")
   await r.press("down")
-  for (let i = 0; i < 4; i++) await r.press("down")
+  for (let i = 0; i < 5; i++) await r.press("down")
   let t = await r.text()
   expect(t).toMatch(/▸ Save for every project…  \(Name must be coder-<name>\.\)/)
   await r.press("\r")
@@ -282,9 +289,35 @@ test("an edit has the same form with the name dimmed and skipped", async () => {
   expect(t).toContain("Edit coder-dana")
   expect(t).toContain("Name   coder-dana")
   expect(t).toMatch(/▸ Brief/)
-  await r.press("up") // already the first row: the name is not reachable
-  expect(await r.text()).toMatch(/▸ Brief/)
+  await r.press("up") // Focus is the first row of an edit: the name is not reachable
+  expect(await r.text()).toMatch(/▸ Focus/)
+  await r.press("up")
+  expect(await r.text()).toMatch(/▸ Focus/)
   expect(t).toContain("keep as it is")
+  await r.close()
+})
+
+test("an edit loads the stored focus into its row, even when the brief is empty, and a changed focus is dirty", async () => {
+  const r = await panel({ loaded: { id: "coder-dana", brief: "", focus: "frontend: React/TS", tools: undefined, shelf: undefined } })
+  for (let i = 0; i < 3; i++) await r.press("down")
+  await r.press("e")
+  const t = await r.text()
+  expect(t).toContain("Focus  frontend: React/TS")
+  await r.press("\x1b") // untouched: closes at once
+  expect(await r.text()).not.toContain("Edit coder-dana")
+  await r.close()
+})
+
+test("a focus that is too long shows the daemon's words under its row and blocks Save", async () => {
+  const r = await panel()
+  await r.press("a")
+  await r.type("mia")
+  await r.press("\r")
+  await r.press("up")
+  await r.press("\r")
+  await r.type("x".repeat(121))
+  const t = await r.text()
+  expect(t).toContain("A focus is one line of at most 120 characters.")
   await r.close()
 })
 
@@ -341,7 +374,7 @@ test("No on the save card returns to the form with everything intact; the form c
   await key("a")
   await act(async () => { await view.mockInput.typeText("mia"); await new Promise((r) => setTimeout(r, 40)) })
   await key("down")
-  for (let i = 0; i < 4; i++) await key("down")
+  for (let i = 0; i < 5; i++) await key("down")
   await key("\r") // Save row: the card
   expect(await frame()).toContain("Save coder-mia for every project?")
   await key("\r") // default No
@@ -448,6 +481,12 @@ test("No and Esc are never held back by the scroll rule; Enter on the default do
     expect(r.answers).toEqual([want])
     await r.close()
   }
+})
+
+test("the card shows the focus a proposal carries", async () => {
+  const r = await prompt(card({ draft: { id: "coder-mia", kind: "coder", focus: "frontend: React/TS, UI", brief: "Only UI work." } }))
+  expect(await r.text()).toContain("Focus: frontend: React/TS, UI")
+  await r.close()
 })
 
 test("a delete proposal names its chips for what they do", async () => {
@@ -713,4 +752,19 @@ test("e on the room's minion card discards it and opens the /minion form with th
   expect(t).toContain("coder-mia")
   expect(t).toContain("Work   Strong")
   await act(async () => { await view.dispose() })
+})
+
+test("on a narrow terminal the focus row keeps its editing marker and a long focus does not break it", async () => {
+  const r = await panel({ width: 60 })
+  await r.press("a")
+  await r.type("mia")
+  await r.press("\r")
+  await r.press("up")
+  await r.press("\r")
+  await r.type("x".repeat(100))
+  const t = await r.text()
+  const row = t.split("\n").find((l) => l.includes("Focus")) ?? ""
+  expect(row).toContain("editing")
+  expect(row.length).toBeLessThanOrEqual(60)
+  await r.close()
 })

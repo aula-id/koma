@@ -1,9 +1,9 @@
-//! Frames for the secure daemon socket.
+//! Frames for the room daemon socket.
 //!
 //! The length prefix is the coding daemon's. The JSON is not: room messages are
 //! not variants of [`crate::ipc::proto::ClientRequest`]. A hub that asks for
 //! [`ClientRequest::Status`] still gets a [`DaemonEvent::Status`] back, so a
-//! secure session shows up in the session list.
+//! room session shows up in the session list.
 
 use serde::{Deserialize, Serialize};
 
@@ -68,6 +68,19 @@ pub enum RoomClient {
     /// The user's answer to a [`RoomServer::Proposal`], echoing its `id` and `base_revision`.
     /// A host sends `yes: true` only after an explicit confirmation whose default is No.
     Decide { id: String, yes: bool, base_revision: String },
+    /// The terminal can ask the user about a lane that would fall back to the free model. Sent right
+    /// after the hello; a client that never sends it (the SDK) gets an error for such a lane instead
+    /// of a wait. Lasts as long as the connection.
+    FallbackReady,
+    /// The answer to a [`RoomServer::Fallback`]. `keep: true` lets the lanes it names in `lanes` (the
+    /// ones the prompt showed) run on the free model for this room session only; a lane that is not
+    /// named stays held and is asked about again. `keep: false` asks again later and changes nothing.
+    /// Picking another model needs no frame of its own: it is the `/model` flow.
+    FallbackAck {
+        keep: bool,
+        #[serde(default)]
+        lanes: Vec<FallbackLaneRef>,
+    },
     GetChecklist,
     /// `room.checklist` of the SDK: like `GetChecklist`, but a room with no checklist (security) answers
     /// with an empty one instead of staying silent, so the adapter never waits for nothing.
@@ -175,6 +188,9 @@ pub struct MinionDraft {
     pub alias: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brief: Option<String>,
+    /// One line (at most 120 characters) saying what the lane is for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tools: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -197,6 +213,9 @@ pub struct MinionRow {
     /// `preset` or `user`.
     pub origin: String,
     pub brief_bytes: usize,
+    /// The effective focus: the lane's own, else its brief's first line, else the role's. Empty when none.
+    #[serde(default)]
+    pub focus: String,
     /// The model label of each lane, or `-` when the member has no such lane.
     pub chat: String,
     pub work: String,
@@ -234,7 +253,7 @@ pub enum SdkAttachment {
 pub const SDK_FEATURES: &[&str] = &["sdk_user", "sdk_reload"];
 
 /// What an ultra room adds to [`SDK_FEATURES`] in its hello: capability flags, not methods.
-pub const ULTRA_FEATURES: &[&str] = &["presets", "proposals", "budget", "minions", "swarm", "tasks"];
+pub const ULTRA_FEATURES: &[&str] = &["presets", "proposals", "budget", "minions", "swarm", "tasks", "fallback"];
 
 /// Lanes a status frame carries: every busy, waiting or task-holding lane, then idle ones up to this many rows in all.
 pub const LANE_WINDOW: usize = 48;
@@ -256,6 +275,28 @@ pub struct ModelChoice {
 
 fn is_true(value: &bool) -> bool {
     *value
+}
+
+/// A lane named by its avatar and `chat` or `work`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FallbackLaneRef {
+    pub avatar: String,
+    pub lane: String,
+}
+
+/// One lane whose configured model cannot be used and that would run on the free model if the user agreed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FallbackLane {
+    pub avatar: String,
+    pub display: String,
+    /// `chat` or `work`.
+    pub lane: String,
+    /// The model the lane was set to.
+    pub was: String,
+    /// `provider_removed`, `model_removed`, `no_key`, `not_signed_in` or `key_rejected`.
+    pub reason: String,
+    /// The model it would run on.
+    pub now: String,
 }
 
 /// The model one lane runs, as a label.
@@ -308,6 +349,9 @@ pub enum RoomServer {
     Pasted { insert: String },
     /// The shelf, goals and reports, answering [`RoomClient::Browse`].
     Browse { shelf: Vec<crate::room::browse::ShelfRow>, goals: Vec<crate::room::browse::Goal>, reports: Vec<crate::room::browse::Report> },
+    /// The lanes waiting for the user to choose between the free model and another one. Empty means
+    /// nothing is pending. Never carries credentials.
+    Fallback { lanes: Vec<FallbackLane> },
     /// Every team note, answering [`RoomClient::Notes`] and [`RoomClient::DeleteNote`].
     Notes { notes: Vec<crate::room::shelf::Note> },
     /// One shelf item, answering [`RoomClient::Open`].
@@ -353,6 +397,9 @@ pub enum RoomServer {
         /// The swarm (ultracode only).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         swarm: Option<Box<crate::room::ultra::swarm::SwarmStatus>>,
+        /// The admission limits and what runs against them (`coding 1/1 · live 2/3`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limits: Option<crate::room::actor::admission::AdmissionGauge>,
         /// Idle lanes left out of `lanes` (it holds at most [`LANE_WINDOW`] rows).
         #[serde(default, skip_serializing_if = "is_zero")]
         idle_more: usize,
@@ -407,6 +454,9 @@ pub enum RoomServer {
     Minion {
         id: String,
         brief: String,
+        /// The stored focus (not the brief-derived fallback), so the edit card edits what is saved.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        focus: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tools: Option<Vec<String>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -737,6 +787,7 @@ impl RoomServer {
             now_ms: status.now_ms,
             spend: status.spend,
             swarm: status.swarm,
+            limits: status.limits,
             idle_more,
         }
     }

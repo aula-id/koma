@@ -1,4 +1,4 @@
-//! `koma --daemon --kind secure` and `--kind ultra --preset <p>`: the room process.
+//! `koma --daemon --kind ultra --preset <p>`: the room process.
 //!
 //! It takes the same session id, lock, cwd, and Main-route credentials as the
 //! coding daemon, binds `run/<id>.sock`, and runs the room until a signal. It
@@ -13,7 +13,6 @@ use tokio::sync::mpsc::unbounded_channel;
 
 use super::assemble::RoomSession;
 use super::models::ModelBook;
-use super::selftest::run_secure_selftest;
 use crate::app::resolve::resolve_role;
 use crate::app::runtime::{
     build_client, build_startup, build_tool_ctx, install_daemon_session, install_daemon_signals,
@@ -25,34 +24,23 @@ use crate::room::actor::{ActorMsg, BuiltinHost, RoomConfig};
 use crate::room::daemon::builtins::CtxBuiltins;
 use crate::room::daemon::model_client::ProviderModelClient;
 
-pub fn run_secure_daemon(opts: crate::cli::Opts) -> Result<()> {
-    run_room_daemon(opts, None)
-}
-
 /// `koma --daemon --kind ultra --preset <p>`: the ultra room process (design §7.9).
 pub fn run_ultra_daemon(opts: crate::cli::Opts) -> Result<()> {
     let preset = opts.preset.clone().filter(|p| crate::room::ultra::entry::is_preset(p)).ok_or_else(|| {
         anyhow::anyhow!("`koma --daemon --kind ultra` requires `--preset casual|ultracode|security`")
     })?;
-    run_room_daemon(opts, Some(preset))
+    run_room_daemon(opts, preset)
 }
 
-fn run_room_daemon(opts: crate::cli::Opts, preset: Option<String>) -> Result<()> {
+fn run_room_daemon(opts: crate::cli::Opts, preset: String) -> Result<()> {
     if opts.daemon_selftest {
-        let (name, result) = match &preset {
-            None => ("secure-daemon-selftest", run_secure_selftest()),
-            Some(p) => ("ultra-daemon-selftest", super::selftest::run_ultra_selftest(p)),
-        };
-        match result {
+        match super::selftest::run_ultra_selftest(&preset) {
             Ok(()) => {
-                match &preset {
-                    Some(p) => println!("koma {name}: OK ({p})"),
-                    None => println!("koma {name}: OK"),
-                }
+                println!("koma ultra-daemon-selftest: OK ({preset})");
                 std::process::exit(0);
             }
             Err(e) => {
-                eprintln!("koma {name}: FAIL: {e}");
+                eprintln!("koma ultra-daemon-selftest: FAIL: {e}");
                 std::process::exit(1);
             }
         }
@@ -64,7 +52,7 @@ fn run_room_daemon(opts: crate::cli::Opts, preset: Option<String>) -> Result<()>
     }
 
     let session_id = opts.session.clone().ok_or_else(|| {
-        anyhow::anyhow!("`koma --daemon --kind {}` requires `--session <id>`", if preset.is_some() { "ultra" } else { "secure" })
+        anyhow::anyhow!("`koma --daemon --kind ultra` requires `--session <id>`")
     })?;
 
     let (rt, handle, mut state, mut client) = build_startup(&opts)?;
@@ -88,10 +76,7 @@ fn run_room_daemon(opts: crate::cli::Opts, preset: Option<String>) -> Result<()>
     let settings = inherited_settings(&usage_pwd_hash, &session_id).unwrap_or(settings);
     if let Ok(Some(row)) = crate::model::session_registry::get(&session_id) {
         if row.name.trim().is_empty() {
-            let name = match &preset {
-                Some(p) => format!("ultra · {}", display_of(p)),
-                None => "secure room".to_string(),
-            };
+            let name = format!("ultra · {}", display_of(&preset));
             let _ = crate::model::session_registry::set_name(&session_id, &name);
         }
     }
@@ -104,18 +89,14 @@ fn run_room_daemon(opts: crate::cli::Opts, preset: Option<String>) -> Result<()>
     };
     // An ultra room never runs a lane on ClaudeAI (Plan): with the chat on Plan and nothing else
     // configured, it does not open.
-    let ultra_route = preset.as_ref().map(|_| {
-        Arc::new(crate::room::ultra::layer::RouteInfo::from_config(
-            &state.rest.config,
-            &settings,
-            crate::service::claude_sub::main_is_plan(&state.rest.config, &settings),
-        ))
-    });
-    if let Some(route) = &ultra_route {
-        if let Err(refusal) = route.default_route() {
-            shutdown_runtime(&mut state, rt);
-            bail!("{refusal}");
-        }
+    let ultra_route = Arc::new(crate::room::ultra::layer::RouteInfo::from_config(
+        &state.rest.config,
+        &settings,
+        crate::service::claude_sub::main_is_plan(&state.rest.config, &settings),
+    ));
+    if let Err(refusal) = ultra_route.default_route() {
+        shutdown_runtime(&mut state, rt);
+        bail!("{refusal}");
     }
     let client = match client {
         Some(c) => c,
@@ -124,6 +105,7 @@ fn run_room_daemon(opts: crate::cli::Opts, preset: Option<String>) -> Result<()>
 
     let context_window =
         (settings.context_window_limit > 0).then_some(settings.context_window_limit);
+    let fallback = super::fallback::FallbackGate::new(settings.clone());
     let model = Arc::new(
         ProviderModelClient::new(
             client,
@@ -133,7 +115,8 @@ fn run_room_daemon(opts: crate::cli::Opts, preset: Option<String>) -> Result<()>
             settings.max_output_tokens,
             context_window,
         )
-        .with_usage(session_id.clone(), usage_pwd_hash.clone()),
+        .with_usage(session_id.clone(), usage_pwd_hash.clone())
+        .with_fallback(Arc::clone(&fallback)),
     );
     let idx = state.rest.foreground;
     let mut tool_ctx = build_tool_ctx(&state, idx);
@@ -158,23 +141,16 @@ fn run_room_daemon(opts: crate::cli::Opts, preset: Option<String>) -> Result<()>
         let _ = crate::model::store::write_daemon_pid(&session_id);
     }
 
-    let probe = session_status(&state, &session_id, preset.as_deref());
+    let probe = session_status(&state, &session_id);
     let sock_path = crate::model::store::daemon_sock_path(&session_id)?;
     let (session, serve) = {
         let _enter = handle.enter();
-        let config = room_config(preset.as_deref(), oracle_roots, tool_ctx_workspace, &session_id, &usage_pwd_hash);
-        // The chief's propose tools plug in once the model book exists (an ultra room only).
+        let config = room_config(Some(&preset), oracle_roots, tool_ctx_workspace, &session_id, &usage_pwd_hash);
+        // The chief's propose tools plug in once the model book exists.
         let proposer_slot = config.proposer.clone();
-        let opened = match (&preset, &ultra_route) {
-            (Some(p), Some(route)) => crate::room::ultra::preset_store::PresetStore::new(p)
-                .map_err(|e| e.to_string())
-                .and_then(|store| RoomSession::open_ultra(&session_dir, p, store, Arc::clone(route), model, builtins, config)),
-            _ => {
-                // The shipping secure room: the template and the session overlay, as before.
-                let template = crate::room::registry::template_dir();
-                RoomSession::open_with_template(&session_dir, model, builtins, config, template)
-            }
-        };
+        let opened = crate::room::ultra::preset_store::PresetStore::new(&preset)
+            .map_err(|e| e.to_string())
+            .and_then(|store| RoomSession::open_ultra(&session_dir, &preset, store, Arc::clone(&ultra_route), model, builtins, config));
         let session = match opened {
             Ok(session) => session,
             Err(e) => {
@@ -203,7 +179,7 @@ fn run_room_daemon(opts: crate::cli::Opts, preset: Option<String>) -> Result<()>
         let events = std::mem::replace(&mut session.room.events, dummy_rx);
         let to_actor = session.room.to_actor.clone();
         let stage = Arc::new(super::stage::Staging::new(&session_dir));
-        let serve = if let Some(p) = &preset {
+        let serve = {
             let book = match ModelBook::ultra_with_proposer(&state.rest.config, &settings, Arc::clone(&session.registry), &proposer_slot) {
                 Ok(book) => book,
                 Err(e) => {
@@ -212,24 +188,17 @@ fn run_room_daemon(opts: crate::cli::Opts, preset: Option<String>) -> Result<()>
                     return Err(anyhow::anyhow!(e));
                 }
             };
+            book.set_fallback(Arc::clone(&fallback));
             // The remembered preset and the room's own record, written only now that the open worked.
             let parent_dir = parent_id.as_ref().and_then(|parent| crate::model::store::session_dir(&usage_pwd_hash, parent).ok());
-            let _ = crate::room::ultra::entry::write_room_meta(&crate::room::room_db_path(&session_dir), p, parent_id.as_deref().unwrap_or(""));
+            let _ = crate::room::ultra::entry::write_room_meta(&crate::room::room_db_path(&session_dir), &preset, parent_id.as_deref().unwrap_or(""));
             if let Some(dir) = &parent_dir {
-                if let Err(e) = crate::room::ultra::entry::write_mark(dir, p, &session_id) {
+                if let Err(e) = crate::room::ultra::entry::write_mark(dir, &preset, &session_id) {
                     eprintln!("room daemon: could not remember the preset: {e}");
                 }
             }
-            let wiper = Arc::new(super::wipe::Wiper::new(session_dir.clone(), p, &session_id, parent_dir, to_actor.clone()));
+            let wiper = Arc::new(super::wipe::Wiper::new(session_dir.clone(), &preset, &session_id, parent_dir, to_actor.clone()));
             tokio::spawn(super::serve::run_ultra(listener, to_actor, events, probe, Arc::clone(&shutting_down), book, stage, wiper))
-        } else {
-            let book = Arc::new(ModelBook::new(
-                &state.rest.config,
-                &settings,
-                Arc::clone(&session.registry),
-                crate::room::registry::overlay_dir_for(&session_dir),
-            ));
-            tokio::spawn(super::serve::run(listener, to_actor, events, probe, Arc::clone(&shutting_down), book, stage))
         };
         (session, serve)
     };
@@ -326,13 +295,12 @@ fn display_of(preset: &str) -> String {
         .unwrap_or_else(|_| preset.to_string())
 }
 
-fn session_status(state: &crate::app::state::AppState, session_id: &str, preset: Option<&str>) -> SessionStatus {
+fn session_status(state: &crate::app::state::AppState, session_id: &str) -> SessionStatus {
     let rt = state.rest.fg();
-    let name = rt.session.as_ref().map(|s| s.name.clone()).unwrap_or_default();
     let pwd = rt.session.as_ref().map(|_| rt.effective_cwd().display().to_string()).unwrap_or_default();
     SessionStatus {
         session_id: session_id.to_string(),
-        name: if preset.is_some() { "ultra".to_string() } else if name.is_empty() { "secure".to_string() } else { name },
+        name: "ultra".to_string(),
         pwd,
         working: false,
     }

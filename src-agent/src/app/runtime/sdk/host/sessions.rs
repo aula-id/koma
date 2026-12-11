@@ -439,9 +439,10 @@ fn delete_session(host: &dyn SessionHost, id: &str) -> Result<DeleteResult, RpcE
     let orphaned = if room {
         None
     } else {
-        let mut children = vec![crate::room::room_session_id(id)];
-        children.extend(crate::room::ultra::entry::PRESET_IDS.iter().map(|p| crate::room::ultra_room_id(id, p)));
-        children.into_iter().find(|child| rows.iter().any(|row| row.uuid == *child))
+        crate::room::ultra::entry::PRESET_IDS
+            .iter()
+            .map(|p| crate::room::ultra_room_id(id, p))
+            .find(|child| rows.iter().any(|row| row.uuid == *child))
     };
     if let Err(e) = host.delete(&dir) {
         return Err(partial_delete(format!("removing the session failed: {e}")));
@@ -560,14 +561,9 @@ fn collect(host: &dyn SessionHost, bound: Option<&str>) -> Result<Vec<SessionRow
         .filter(|row| row.kind == "room")
         .map(|row| row.session_id.clone())
         .collect();
-    let mut parents = HashMap::new();
     // Ultra room id -> (parent, preset).
     let mut ultra_parents: HashMap<String, (String, &'static str)> = HashMap::new();
     for row in rows.iter().filter(|row| row.kind == "coding") {
-        parents.insert(
-            crate::room::room_session_id(&row.session_id),
-            row.session_id.clone(),
-        );
         for preset in crate::room::ultra::entry::PRESET_IDS {
             ultra_parents.insert(crate::room::ultra_room_id(&row.session_id, preset), (row.session_id.clone(), preset));
         }
@@ -578,19 +574,14 @@ fn collect(host: &dyn SessionHost, bound: Option<&str>) -> Result<Vec<SessionRow
         row.bound = bound == Some(row.session_id.as_str());
         if row.kind == "room" {
             row.working = None;
-            row.parent_session_id = parents.get(&row.session_id).cloned();
             if let Some((parent, preset)) = ultra_parents.get(&row.session_id) {
                 row.parent_session_id = Some(parent.clone());
                 row.preset = Some((*preset).to_string());
             }
         } else {
             row.working = Some(status.is_some_and(|s| s.working));
-            let mut children = vec![(crate::room::room_session_id(&row.session_id), None)];
-            children.extend(
-                crate::room::ultra::entry::PRESET_IDS.iter().map(|p| (crate::room::ultra_room_id(&row.session_id, p), Some(*p))),
-            );
-            // The legacy secure room first; an ultra room when that is not there.
-            if let Some((child, _)) = children.into_iter().find(|(c, _)| rooms.contains(c)) {
+            let mut children = crate::room::ultra::entry::PRESET_IDS.iter().map(|p| crate::room::ultra_room_id(&row.session_id, p));
+            if let Some(child) = children.find(|c| rooms.contains(c)) {
                 row.room_live = live.contains_key(&child);
                 row.room_session_id = Some(child);
             }

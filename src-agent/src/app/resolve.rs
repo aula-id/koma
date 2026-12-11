@@ -747,6 +747,12 @@ fn koma_free_dispatch_route(config: &AppConfig, settings: &Settings, role: Model
     }
 }
 
+/// The keyless free route a room lane runs on once the user has agreed to it (the room never picks it
+/// for them). No effort is set, and the install id is never persisted, as for the other roles.
+pub(crate) fn koma_free_lane_route(config: &AppConfig, settings: &Settings) -> Resolved {
+    koma_free_dispatch_route(config, settings, ModelRole::Awareness)
+}
+
 /// [`resolve_role_dispatch`] for a BACKGROUND role (awareness summaries, the SDLC
 /// historian, skill re-rank, prompt classifiers): routable routes only, and never
 /// "ClaudeAI (Plan)". Each background call on Plan would cold-spawn the claude CLI

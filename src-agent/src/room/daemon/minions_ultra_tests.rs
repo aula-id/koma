@@ -58,7 +58,7 @@ fn the_lineup_is_locked_rows_and_a_new_minion_is_a_user_row_without_its_brief() 
     let row = rows.iter().find(|r| r.id == "red-x").expect("row");
     assert_eq!((row.origin.as_str(), row.kind.as_str(), row.brief_bytes), ("user", "red", 25));
     assert_eq!(kinds.iter().find(|k| k.kind == "red").map(|k| k.used), Some(1));
-    assert_eq!(book.get_minion("red-x"), Ok(RoomServer::Minion { id: "red-x".into(), brief: "Only the billing service.".into(), tools: None, shelf: None }));
+    assert_eq!(book.get_minion("red-x"), Ok(RoomServer::Minion { id: "red-x".into(), brief: "Only the billing service.".into(), focus: None, tools: None, shelf: None }));
     assert!(book.get_minion("chief").is_err(), "a preset member has no brief to fetch");
 }
 
@@ -499,4 +499,79 @@ async fn a_chief_that_vibe_defines_a_minion_only_gets_a_card_and_hears_the_answe
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     assert!(read_store_file(&tmp, "security", "minions.toml").unwrap().contains("red-mia"));
+}
+
+#[tokio::test]
+async fn focus_is_saved_listed_and_read_by_the_chief_and_only_the_chief() {
+    let tmp = Tmp::new("focus");
+    let book = book(&tmp, "security");
+    let slot = ProposerSlot::default();
+    slot.set(book.clone());
+    let (chief, _rx) = router(&book, slot.clone(), true);
+    let mut d = draft("red-x", "red");
+    d.focus = Some("  frontend: React/TS, UI ".into());
+    d.brief = Some("Only billing.".into());
+    assert_eq!(outcome(&save(&book, &d)), "saved");
+    let mut d2 = draft("red-y", "red");
+    d2.brief = Some("\n  Billing API only.\nmore".into());
+    assert_eq!(outcome(&save(&book, &d2)), "saved");
+
+    // The store keeps the focus, and the edit card gets the stored one (not the brief fallback).
+    let stored = read_store_file(&tmp, "security", "minions.toml").unwrap();
+    assert!(stored.contains("focus = ") && stored.contains("frontend: React/TS, UI"), "{stored}");
+    assert_eq!(book.get_minion("red-x"), Ok(RoomServer::Minion { id: "red-x".into(), brief: "Only billing.".into(), focus: Some("frontend: React/TS, UI".into()), tools: None, shelf: None }));
+    assert!(matches!(book.get_minion("red-y"), Ok(RoomServer::Minion { focus: None, .. })));
+
+    // list_minions rows carry the effective focus.
+    let (rows, _, _) = page(&book, 0);
+    let focus = |id: &str| rows.iter().find(|r| r.id == id).map(|r| r.focus.clone());
+    assert_eq!(focus("red-x").as_deref(), Some("frontend: React/TS, UI"));
+    assert_eq!(focus("red-y").as_deref(), Some("Billing API only."));
+    assert!(focus("researcher").is_some_and(|f| f.contains("research")));
+    assert_eq!(focus("chief").as_deref(), Some(""));
+    let listed: serde_json::Value = serde_json::from_str(&chief.run(&call("list_minions", json!({}))).result).expect("json");
+    assert!(listed["rows"].as_array().unwrap().iter().any(|r| r["id"] == "red-x" && r["focus"] == "frontend: React/TS, UI"));
+
+    // read_minion_brief: a user lane gives its full brief, a built-in lane its role focus.
+    assert!(chief.advertised().iter().any(|t| t.name == "read_minion_brief"));
+    let user: serde_json::Value = serde_json::from_str(&chief.run(&call("read_minion_brief", json!({"id": "red-y"}))).result).expect("json");
+    assert_eq!((user["origin"].as_str(), user["kind"].as_str(), user["focus"].as_str(), user["brief"].as_str()), (Some("user"), Some("red"), Some("Billing API only."), Some("\n  Billing API only.\nmore")));
+    let built: serde_json::Value = serde_json::from_str(&chief.run(&call("read_minion_brief", json!({"id": "researcher"}))).result).expect("json");
+    assert_eq!((built["origin"].as_str(), built["kind"].as_str()), (Some("preset"), Some("researcher")));
+    assert!(built["focus"].as_str().unwrap().contains("research") && built.get("brief").is_none());
+    let unknown = chief.run(&call("read_minion_brief", json!({"id": "nobody"}))).result;
+    assert!(unknown.starts_with("error:") && unknown.contains("No lane called nobody"), "{unknown}");
+
+    // Not for other lanes, and not in a room with no proposer.
+    let (other, _) = router(&book, slot, false);
+    assert!(!other.advertised().iter().any(|t| t.name == "read_minion_brief"));
+    assert!(other.run(&call("read_minion_brief", json!({"id": "red-y"}))).result.contains("not available to this lane"));
+    assert!(router(&book, ProposerSlot::default(), true).0.run(&call("read_minion_brief", json!({"id": "red-y"}))).result.contains("not available"));
+}
+
+#[test]
+fn a_bad_focus_is_refused_on_the_focus_field_and_the_propose_card_carries_it() {
+    let tmp = Tmp::new("focusbad");
+    let book = book(&tmp, "security");
+    let mut d = draft("red-x", "red");
+    d.focus = Some("a\nb".into());
+    let RoomServer::DraftCheck { ok, errors, .. } = book.check_minion_draft(&d) else { panic!("not a check") };
+    assert!(!ok && errors.iter().any(|e| e.field == "focus"), "{errors:?}");
+    assert!(book.propose_minion_for(&d, true).is_err());
+    d.focus = Some("web only".into());
+    let p = book.propose_minion_for(&d, true).expect("proposal");
+    assert_eq!(p.note.draft["focus"], "web only");
+}
+
+#[test]
+fn a_huge_brief_is_cut_for_the_chief_and_flagged() {
+    let tmp = Tmp::new("brief-cap");
+    let book = book(&tmp, "security");
+    let text = format!("schema = 1\npreset = \"security\"\n[[minion]]\nid = \"red-big\"\nkind = \"red\"\ncreated = \"2026-01-01T00:00:00Z\"\nbrief = \"{}\"\n", "é".repeat(1 << 16));
+    write_store_file(&tmp, "security", "minions.toml", &text);
+    book.reload_registry();
+    let v: serde_json::Value = serde_json::from_str(&book.read_minion_brief_json("red-big").unwrap()).unwrap();
+    assert_eq!(v["truncated"], true);
+    assert_eq!(v["brief_bytes"], (1 << 16) * 2);
+    assert!(v["brief"].as_str().unwrap().len() <= 16 * 1024);
 }

@@ -316,4 +316,6 @@ pub struct StatusSnapshot {
     pub spend: SpendInfo,
     /// The swarm (ultracode): phase, a window of tasks, the merge queue. `None` in the other presets.
     pub swarm: Option<Box<crate::room::ultra::swarm::SwarmStatus>>,
+    /// The admission limits and what runs against them.
+    pub limits: Option<crate::room::actor::admission::AdmissionGauge>,
 }

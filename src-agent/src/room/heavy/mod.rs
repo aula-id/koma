@@ -12,8 +12,17 @@
 //! a process tree that grows past its memory budget is killed (see [`Watch`]). When the machine
 //! is short of memory only one heavy command runs at a time, and the swarm starts no new coder
 //! (see [`hold_new_coder`]).
+//!
+//! Platforms: macOS reads memory with `sysctl`/`vm_stat`/`ps`, Linux with `/proc` (falling back to
+//! `ps`). Windows has no reader yet: total and available memory are unknown, so the machine is never
+//! "low", slots follow the core count, and the watchdog never fires (the process table cannot be
+//! measured; one line is logged). Slot locks still work there; commands run un-niced. A Windows
+//! command is contained by a Job Object instead of a recorded process group (see `job`). A Windows
+//! memory reader (Job Object accounting) and a cgroup limit for containers are follow-ups.
 
 pub mod classify;
+#[cfg(windows)]
+pub mod job;
 pub mod mem;
 pub mod slots;
 

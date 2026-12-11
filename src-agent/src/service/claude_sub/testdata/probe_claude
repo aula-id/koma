@@ -1,0 +1,11 @@
+#!/bin/sh
+# Probe fake for detect/locate tests. Reached through a symlink named `claude` in a scratch dir;
+# its version and `auth status` JSON come from files beside that symlink, so the executable is
+# committed and never written at test time (fork/exec ETXTBSY race).
+d=$(dirname "$0")
+if [ "$1" = "--version" ]; then echo "$(cat "$d/claude.version") (fake)"; exit 0; fi
+if [ "$1" = "auth" ]; then
+  if [ -n "$ANTHROPIC_API_KEY" ] || [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ]; then echo 'leaked env' >&2; exit 3; fi
+  cat "$d/claude.auth"; exit 0
+fi
+exit 2

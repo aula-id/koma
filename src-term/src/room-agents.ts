@@ -107,7 +107,7 @@ function laneState(rows: LaneInfo[], role: string, task: SwarmTask | undefined, 
     return { glyph: "", spinning: true, tone: "info", state: clip(running.last_tool || taskKind(running.task) || "work", 8) }
   }
   if (paused) return { glyph: "‖", spinning: false, tone: "warn", state: "paused" }
-  if (waiting) return { glyph: "◷", spinning: false, tone: "warn", state: ultra && task ? word : "wait" }
+  if (waiting) return { glyph: "◷", spinning: false, tone: "warn", state: ultra && task ? word : waiting.waiting?.startsWith("coding") ? "queue" : "wait" }
   if (ultra && task) {
     const m = taskMark(task)
     return { glyph: m.glyph, spinning: false, tone: m.tone, state: task.phase === "integrated" ? `${task.id} done` : word }
@@ -193,13 +193,14 @@ export function agentSub(row: AgentRow, inner: number): Seg[] {
 }
 
 /** What `/lane <name>` heads its screen with. */
-export type LaneCard = { name: string; mark: string; status: string; task: string; stats: string }
+export type LaneCard = { name: string; mark: string; status: string; task: string; stats: string; /** Why the lane has not started, in full (`coding lanes 1/1`). Absent when it runs. */ waits?: string }
 
 /** The one lane `/lane` opens, as a card; null when no lane has that avatar. */
 export function laneCard(table: LaneInfo[], lineup: LineupMember[] | undefined, swarm: SwarmStatus | undefined, avatar: string, ultra: boolean): LaneCard | null {
   const rows = agentRows(table, lineup, swarm, ultra)
   const row = [...rows.bots, ...rows.coders].find((r) => r.avatar === avatar)
-  return row ? { name: row.name, mark: row.glyph, status: row.state, task: row.sub || "—", stats: row.spend } : null
+  const waits = table.find((r) => r.avatar === avatar && r.waiting)?.waiting
+  return row ? { name: row.name, mark: row.glyph, status: row.state, task: row.sub || "—", stats: row.spend, ...(waits ? { waits } : {}) } : null
 }
 
 /** The coder lines that fit: the window and what is left below it. `top` is clamped to a real start. */

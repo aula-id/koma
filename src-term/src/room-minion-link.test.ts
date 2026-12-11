@@ -7,21 +7,22 @@ import { RoomLink, parseRoomFrame } from "./room-link.ts"
 test("a page of minions parses without briefs, with its kinds, total and revision", () => {
   const frame = parseRoomFrame({
     minions: {
-      rows: [{ id: "chief", display: "Chief", alias: "CF", kind: "chief", origin: "preset", brief_bytes: 0, chat: "Opus", work: "-" }, { id: "coder-dana", display: "Dana", alias: "DA", kind: "coder", origin: "user", brief_bytes: 1048576, chat: "default", work: "Sonnet" }],
+      rows: [{ id: "chief", display: "Chief", alias: "CF", kind: "chief", origin: "preset", brief_bytes: 0, focus: "", chat: "Opus", work: "-" }, { id: "coder-dana", display: "Dana", alias: "DA", kind: "coder", origin: "user", brief_bytes: 1048576, focus: "frontend: React/TS", chat: "default", work: "Sonnet" }],
       kinds: [{ kind: "coder", prefix: "coder-", used: 1, tools: ["read", "bash"], shelf: ["get"] }],
       total: 200, offset: 48, revision: "ab12",
     },
   })
   expect(frame).toEqual({
     type: "minions", total: 200, offset: 48, revision: "ab12",
-    rows: [{ id: "chief", display: "Chief", alias: "CF", kind: "chief", origin: "preset", brief_bytes: 0, chat: "Opus", work: "-" }, { id: "coder-dana", display: "Dana", alias: "DA", kind: "coder", origin: "user", brief_bytes: 1048576, chat: "default", work: "Sonnet" }],
+    rows: [{ id: "chief", display: "Chief", alias: "CF", kind: "chief", origin: "preset", brief_bytes: 0, focus: "", chat: "Opus", work: "-" }, { id: "coder-dana", display: "Dana", alias: "DA", kind: "coder", origin: "user", brief_bytes: 1048576, focus: "frontend: React/TS", chat: "default", work: "Sonnet" }],
     kinds: [{ kind: "coder", prefix: "coder-", used: 1, tools: ["read", "bash"], shelf: ["get"] }],
   })
   expect(parseRoomFrame({ minions: {} })).toEqual({ type: "minions", rows: [], kinds: [], total: 0, offset: 0, revision: "" })
 })
 
 test("one minion's brief, a draft check and a minion proposal's whole draft parse", () => {
-  expect(parseRoomFrame({ minion: { id: "coder-dana", brief: "Rust only.", tools: ["read"] } })).toEqual({ type: "minion", id: "coder-dana", brief: "Rust only.", tools: ["read"], shelf: undefined })
+  expect(parseRoomFrame({ minion: { id: "coder-dana", brief: "Rust only.", tools: ["read"] } })).toEqual({ type: "minion", id: "coder-dana", brief: "Rust only.", focus: undefined, tools: ["read"], shelf: undefined })
+  expect(parseRoomFrame({ minion: { id: "coder-dana", brief: "", focus: "Rust, CLI" } })).toMatchObject({ type: "minion", focus: "Rust, CLI" })
   expect(parseRoomFrame({ draft_check: { ok: false, errors: [{ field: "name", text: "Name must be coder-<name>." }] } })).toEqual({ type: "draft_check", ok: false, errors: [{ field: "name", text: "Name must be coder-<name>." }] })
   const big = "x".repeat(1 << 20)
   const proposal = parseRoomFrame({ proposal: { id: "p1", what: "minion", title: "t", body: "b", draft: { id: "coder-mia", brief: big }, warnings: [], base_revision: "r" } })
@@ -50,7 +51,7 @@ test("the minion requests send their frames, queued until the daemon connects", 
   link.close()
   server.close()
   expect(got).toEqual([
-    "hello",
+    "hello", "fallback_ready",
     { list_minions: { offset: 48 } },
     { get_minion: { id: "coder-dana" } },
     { minion_draft: { draft: { id: "coder-mia", kind: "coder" } } },

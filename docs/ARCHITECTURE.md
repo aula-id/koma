@@ -201,7 +201,7 @@ pub trait Tool: Send + Sync {
 | `web_*` / `browser_*` / screenshot and image tools | `tool/internet/` | Fetch / full browser (feature-gated) |
 | `computer_*` / `screen_browser_*` | `tool/computer.rs`, `tool/screen_browser.rs` | Native desktop and screen-browser control (explicit GUI enablement) |
 | `plan_enter` / `plan_ready` / `checklist` / `mission_*` / `seqthink` | `tool/plan.rs`, `tool/todo.rs`, `tool/sdlc.rs`, `tool/seqthink.rs` | Plan / mission modes |
-| `secure_shelf` | `tool/secure_shelf.rs` | Secure-room shelf |
+| `ultra_shelf` | `tool/ultra_shelf.rs` | Read-only view of what an `/ultra` room found |
 | `graph_query` | `tool/graph.rs` | Import graph (`linker` feature) |
 | … | `tool/mod.rs` `all_tools()` | Canonical registry |
 
@@ -589,7 +589,6 @@ First run                     → Onboard / KeyInput
 /resume                       → SessionHub
 SaveCreds / warm complete     → Chat
 /settings /agents /mcp /bash… → matching Mode
-/security                     → hands the session to the secure room (no Mode; not part of the legacy TUI)
 Esc from overlay              → Chat (or prior detail)
 ```
 

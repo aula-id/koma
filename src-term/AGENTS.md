@@ -113,29 +113,8 @@ settings persistence.
   snapshot. Do not reconstruct OAuth membership or field indices in the client.
 - Security navigation starts with daemon and YOLO controls, then domain-grouped
   tools. Dependencies are grouped by tier. Rendering must match daemon ordering.
-- `/security` is a SOC-style console (`src/modes/security.tsx`): header pane tabs
-  with a posture badge (ONLINE/ARMED/YOLO ACTIVE/OFFLINE); a status board of six
-  gauge tiles (runtime, daemon, guest, boundary, egress, catalog) that collapses
-  to a one-line strip below 96×28; Docker control + Operations panels with Type B
-  switches (daemon `s`, YOLO `o`) folding into one wrapping bar when short; then
-  the Tools table (columns, readiness state, filter/search in the top-right
-  border, selected-tool detail row with Pull/Activate/Remove) and a Guest map
-  panel at ≥110 columns. Pane tabs and controls are not duplicated in the footer.
-  Operations has a direct lane chooser (None · Research · Red · Blue, `MenuReplace`
-  field `lane`; `l` still cycles). `security:` status lines arrive as `notice` and
-  show in the Operations bottom border (or inline in the compact bar). Image pulls
-  run in the background; `image_pull` drives an animated spinner/bar (local timer,
-  only while pulling) on the Images summary row, the pulling row, the Guest tile
-  and the Tools state column; `image_pull_result` keeps the last outcome visible.
-- The secure room (`src/room.tsx`, `RoomView`) reuses the chat signature: the user's
-  message is a `panel` card with a solid accent rail, every other author sits behind
-  the dotted `┊` rail with the name inked (Chief accent, red `error`, reviewer `info`,
-  reporter `warn`). The composer is the rounded `[$]` box with `secure` top-right.
-  The chat is always one full-width column, never beside a pane. `/status`, `/shelf`,
-  `/trajectory` and `/model` open full screen and Esc returns. `@name` and `/command`
-  autocomplete in an overlay above the composer. `/model` lists the minions, then a
-  lane, then the models registered in the coding agent, with search; the daemon owns
-  the list and writes the choice to the session overlay.
+- `/security` and the standalone secure room were removed. The security preset lives under
+  `/ultra` and uses the ultra room.
 - Text editors fit their allocated height and retain the caret in view. Extension
   documents scroll to the selected action. Usage respects cost/token selection.
 - Hub, quit, loading, and the subagent viewer also have independent compositions
@@ -573,10 +552,9 @@ is wrong.
 - The suspended screen keeps `Exit (esc)`, because the button is labelled that
   way.
 
-## /ultra (added beside `/security`, which is unchanged)
+## /ultra
 
-Design and engine notes are in `docs/ARCH_ULTRA.md`. `/ultra` is available to everyone. Do not
-edit the `/security` notes above for `/ultra` work.
+Design and engine notes are in `docs/ARCH_ULTRA.md`. `/ultra` is available to everyone.
 
 - Presets are `casual` (layout `chat`), `ultracode` (layout `swarm`) and `security`. The layout
   comes from `hello.layout`, never from a client constant. Do not derive room ids in the client:

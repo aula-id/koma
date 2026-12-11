@@ -170,10 +170,10 @@ function taskLine(task: SwarmTask, inner: number, ownerW: number): GoalRow {
  * Everything the goal box scrolls: the phases, a blank row, then one `tasks` list in plan order with
  * every task's state (dropped tasks are left out). At most one row per task of the window.
  */
-export function goalRows(swarm: SwarmStatus | undefined, inner = 21): GoalRow[] {
+export function goalRows(swarm: SwarmStatus | undefined, inner = 21, limits = ""): GoalRow[] {
   const pad = (a: string, b: string) => `${a.padEnd(10)}${b}`
   const load = loadRow(swarm, inner)
-  const counts = [...countRows(swarm, inner), ...(load ? [load] : [])]
+  const counts = [...countRows(swarm, inner), ...(load ? [load] : []), ...(limits ? [{ text: clipText(limits, inner), tone: "dim" as const }] : [])]
   const rows: GoalRow[] = counts.length ? [...counts, { text: "", tone: "dim" }] : []
   rows.push(...phaseRows(swarm).map((p): GoalRow => ({ text: pad(p.label, p.value), tone: p.tone === "fg" ? "fg" : p.tone })))
   if (!swarm) return rows
@@ -237,6 +237,14 @@ export function landSpec(dry: LandDryRun, summary = ""): OverlaySpec {
 export function landOfferStep(current: string, frame: { type: "land_offer"; token: string } | { type: "land_offer_closed"; token: string }): "open" | "keep" | "close" | "ignore" {
   if (frame.type === "land_offer") return current === frame.token ? "keep" : "open"
   return current && (!frame.token || current === frame.token) ? "close" : "ignore"
+}
+
+/** What a land-offer frame does to the offer the screen holds: the offer after it, and whether to ask the daemon for the dry run now. */
+export function reduceOffer(current: { token: string; summary: string } | null, frame: { type: "land_offer"; token: string; summary: string } | { type: "land_offer_closed"; token: string }): { offer: { token: string; summary: string } | null; askDry: boolean } {
+  const step = landOfferStep(current?.token ?? "", frame)
+  if (step === "open" && frame.type === "land_offer") return { offer: { token: frame.token, summary: frame.summary }, askDry: true }
+  if (step === "close") return { offer: null, askDry: false }
+  return { offer: current, askDry: false }
 }
 
 /** The chief's summary wrapped to the overlay (it does not wrap itself), at most four lines. */

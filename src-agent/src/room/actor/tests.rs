@@ -1222,3 +1222,83 @@ async fn new_goal_stops_every_lane_before_touching_transcripts() {
     let after = std::fs::read_to_string(&transcript).unwrap_or_default();
     assert!(!after.contains("please look at alpha"), "{after}");
 }
+
+// ---- the chief's team list ----
+
+const RED_WITH_FOCUS: &str = "id = \"red\"\ndisplay = \"Lab Red\"\nfocus = \"{focus}\"\nshelf_allow = [\"get\", \"list\", \"put_claim\"]\n";
+
+/// A room whose registry has an overlay directory, so a test can change a role's focus and reload.
+type SystemLog = Arc<Mutex<Vec<(String, String)>>>;
+
+fn team_room(name: &str) -> (RoomHandle, Arc<RegistryHandle>, std::path::PathBuf, SystemLog, ImageLog) {
+    let root = std::env::temp_dir().join(format!("koma-room-team-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("overlay/roles/red")).unwrap();
+    std::fs::write(root.join("overlay/roles/red/role.toml"), RED_WITH_FOCUS.replace("{focus}", "first focus")).unwrap();
+    let shelf = Arc::new(Shelf::open_in_memory().expect("shelf"));
+    let registry = Arc::new(RegistryHandle::with_overlay(root.join("overlay")).expect("registry"));
+    let coordinator = Arc::new(Coordinator::new(WorkStore::open_in_memory().expect("store"), Arc::clone(&shelf), Arc::clone(&registry)));
+    let script = Script { replies: HashMap::new(), seen: Mutex::new(HashMap::new()) };
+    let systems = Arc::new(Mutex::new(Vec::new()));
+    let turns = Arc::new(Mutex::new(Vec::new()));
+    let model = Arc::new(SeenModel { inner: ScriptedModel { script, systems: Arc::clone(&systems), fallback: "done".into() }, turns: Arc::clone(&turns) });
+    let handle = spawn_room_in(coordinator, shelf, Arc::clone(&registry), model, Arc::new(StubBuiltins), RoomConfig::default(), Some(root.join("lanes")));
+    (handle, registry, root, systems, turns)
+}
+
+async fn chief_turns(handle: &mut RoomHandle, turns: &ImageLog, want: usize) -> Vec<String> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let seen: Vec<String> = turns.lock().unwrap().iter().filter(|t| t.0 == "chief").map(|t| t.2.clone()).collect();
+        if seen.len() >= want {
+            return seen;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "chief turns: {seen:?}");
+        tokio::select! { _ = handle.events.recv() => {}, _ = tokio::time::sleep(Duration::from_millis(20)) => {} }
+    }
+}
+
+#[tokio::test]
+async fn the_chief_gets_the_team_list_once_and_again_only_when_the_team_changes() {
+    let (mut handle, registry, root, systems, turns) = team_room("roster");
+    handle.to_actor.send(ActorMsg::User("hello".into())).unwrap();
+    let seen = chief_turns(&mut handle, &turns, 1).await;
+    assert!(seen[0].starts_with("[Team list]\n## Your team\n"), "{}", seen[0]);
+    assert!(seen[0].contains("\nred  red  first focus\n"), "{}", seen[0]);
+    assert!(seen[0].ends_with("hello"));
+
+    // The same team: the next turn is just the message.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    handle.to_actor.send(ActorMsg::User("again".into())).unwrap();
+    let seen = chief_turns(&mut handle, &turns, 2).await;
+    assert_eq!(seen[1], "again");
+
+    // A changed focus (a registry reload) shows the list again, marked as updated.
+    std::fs::write(root.join("overlay/roles/red/role.toml"), RED_WITH_FOCUS.replace("{focus}", "second focus")).unwrap();
+    assert!(registry.reload());
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    handle.to_actor.send(ActorMsg::User("third".into())).unwrap();
+    let seen = chief_turns(&mut handle, &turns, 3).await;
+    assert!(seen[2].starts_with("[Team list, updated]\n"), "{}", seen[2]);
+    assert!(seen[2].contains("red  red  second focus") && !seen[2].contains("first focus") && seen[2].ends_with("third"));
+
+    // The system prompt carries no team list, so the cached prefix is the same on every turn.
+    let systems = systems.lock().unwrap();
+    let chief: Vec<&String> = systems.iter().filter(|s| s.0 == "chief").map(|s| &s.1).collect();
+    assert!(chief.len() >= 3 && chief.iter().all(|s| !s.contains("## Your team")));
+    assert!(chief.windows(2).all(|w| w[0] == w[1]), "the chief's system prompt does not change with the team");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn an_emptied_chief_transcript_gets_the_team_list_again() {
+    let (mut handle, _registry, root, _systems, turns) = team_room("roster-clear");
+    handle.to_actor.send(ActorMsg::User("hello".into())).unwrap();
+    chief_turns(&mut handle, &turns, 1).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let _ = std::fs::remove_dir_all(crate::room::lane::lane_dir(&root.join("lanes"), "chief", LaneKind::Chat));
+    handle.to_actor.send(ActorMsg::User("after the wipe".into())).unwrap();
+    let seen = chief_turns(&mut handle, &turns, 2).await;
+    assert!(seen[1].starts_with("[Team list]\n## Your team"), "{}", seen[1]);
+    let _ = std::fs::remove_dir_all(&root);
+}

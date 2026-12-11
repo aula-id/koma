@@ -37,13 +37,12 @@ export const SECURITY_VOCAB: Vocab = {
   empty: ["Message the Chief to start. The Chief hands work to the specialists.", "@red talks to a specialist directly. /status, /shelf, /trajectory and /model open full screen. /screen picks what this view shows."],
   roster: SECURITY_ROSTER,
   ink: {},
-  commands: ["model", "status", "shelf", "trajectory", "report", "screen", "stop", "security", "leave"],
+  commands: ["model", "status", "shelf", "trajectory", "report", "screen", "stop", "leave"],
 }
 
 /**
  * The security preset inside an ultra room: the security room's own words and roster (they stay
- * byte for byte), plus `/minion` after `/model`. A hello with no `minion` command never gets it,
- * so the shipping `/security` room is unchanged.
+ * byte for byte), plus `/minion` after `/model`. A hello with no `minion` command never gets it.
  */
 export const ULTRA_SECURITY_VOCAB: Vocab = (() => {
   const minion = { label: "/minion", detail: "add, edit or delete your own minions", insert: "/minion" }

@@ -1,0 +1,39 @@
+---
+title: room.shelf.list
+description: List the findings on the room's shelf.
+method: room.shelf.list
+---
+
+# room.shelf.list
+
+List the findings on the room's shelf.
+
+:::note[Preview]
+The room methods are a preview. Their names and results may still change, so check the hello `methods` and `features` before relying on them.
+:::
+
+`prefix` keeps the keys that start with it, `limit` is 1 to 500 and `cursor` pages the result.
+
+```json
+{
+  "id": "1",
+  "method": "room.shelf.list",
+  "params": {
+    "prefix": "claims/"
+  }
+}
+```
+
+Errors use the shared error object: code, message, and delivery.
+
+## Python
+
+```python
+page = await room.shelf_list(prefix="claims/")
+```
+
+## TypeScript
+
+```ts
+const page = await room.shelf({ prefix: 'claims/' });
+```

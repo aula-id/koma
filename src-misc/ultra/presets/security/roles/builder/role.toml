@@ -1,5 +1,6 @@
 id = "builder"
 display = "Lab Builder"
+focus = "builds tools, proof-of-concept code and test harnesses"
 shelf_allow = ["get", "list", "put", "put_result"]
 
 [chat]

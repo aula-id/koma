@@ -133,6 +133,8 @@ pub struct Coordinator {
     room_git: Option<crate::room::git::RoomGit>,
     /// Where the lanes keep their conversations, so the next goal's overlay can count them.
     lanes_dir: Mutex<Option<std::path::PathBuf>>,
+    /// The admission gauge the room actor publishes; empty until it does (and in tests).
+    admission: crate::room::actor::admission::SharedAdmission,
 }
 
 impl Coordinator {
@@ -149,7 +151,17 @@ impl Coordinator {
             workspace: None,
             room_git: None,
             lanes_dir: Mutex::new(None),
+            admission: Default::default(),
         }
+    }
+
+    /// The gauge the room actor writes and `group_status` reads.
+    pub fn admission(&self) -> crate::room::actor::admission::SharedAdmission {
+        Arc::clone(&self.admission)
+    }
+
+    fn admission_view(&self) -> crate::room::actor::admission::AdmissionView {
+        self.admission.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// Tell the coordinator where the lanes' conversations live (the actor does, when it starts).
@@ -1064,12 +1076,18 @@ impl Coordinator {
         if tasks.is_some() {
             crate::room::ultra::chief_view::cut_prompts(&mut work);
         }
+        let view = self.admission_view();
+        add_waiting(&mut work, &view);
         let mut status = json!({ "confirmationQueue": queue, "openGoals": self.open_goals()?, "work": work, "resources": resources });
+        if view.published {
+            status["limits"] = limits_json(&view);
+        }
         if let (Some(extra), Some(map)) = (tasks, status.as_object_mut()) {
             if let Some(extra) = extra.as_object() {
                 map.extend(extra.clone());
             }
         }
+        add_task_notes(&mut status, &view);
         Ok((status, Vec::new()))
     }
 
@@ -1262,6 +1280,13 @@ impl Coordinator {
             "Assignments queued in parallel. End this turn. You will be woken when the batch settles or needs attention."
         };
         let mut value = json!({ "assignments": created, "note": note });
+        let view = self.admission_view();
+        let coders = created.iter().filter(|a| self.policy.counts_as_code(a.kind)).count();
+        if coders > 1 && view.published && view.parallel_code == Some(1) {
+            value["note"] = json!(format!(
+                "{note} {coders} of these are code assignments and this room runs one coding assignment at a time, so they run one after another; group_status says why each waits."
+            ));
+        }
         if appended {
             value["added_goal"] = json!(true);
         }
@@ -1392,3 +1417,88 @@ mod parity_delegate_tests;
 #[cfg(test)]
 #[path = "parity_finish_tests.rs"]
 mod parity_finish_tests;
+
+/// The `limits` block of `group_status`: the numbers behind every waiting reason.
+fn limits_json(view: &crate::room::actor::admission::AdmissionView) -> Value {
+    json!({
+        "live_lanes": view.live_lanes,
+        "running_work": view.running_work,
+        "coding_lanes": view.parallel_code,
+        "running_code": view.running_code,
+        "note": "At this moment. coding_lanes null means no extra limit on coding; investigation never counts against it.",
+    })
+}
+
+/// Add `waiting` and `waiting_why` to every assignment of `work` (JSON) that has not started for
+/// a reason. Assignments that run, or wait for nothing admission knows, are left alone.
+pub(crate) fn add_waiting(work: &mut Value, view: &crate::room::actor::admission::AdmissionView) {
+    if view.waiting.is_empty() {
+        return;
+    }
+    let Some(list) = work.get_mut("assignments").and_then(Value::as_array_mut) else { return };
+    for item in list {
+        let Some(wait) = item.get("id").and_then(Value::as_str).and_then(|id| view.waiting.get(id)).cloned() else { continue };
+        item["waiting"] = json!(wait.text());
+        item["waiting_why"] = json!(wait.sentence(view));
+    }
+}
+
+/// Say why a queued, unowned task has not started: the dependencies it waits for, or the coding
+/// lanes when they are full. Anything else (no integration head yet, a cleanup still running, no
+/// idle coder) is not known here, so the note stays neutral. The stepper's own gate leaves such a
+/// task `queued` with no reason of its own. Only tasks of a preset with tasks are touched.
+pub(crate) fn add_task_notes(status: &mut Value, view: &crate::room::actor::admission::AdmissionView) {
+    let Some(tasks) = status.get_mut("tasks").and_then(Value::as_array_mut) else { return };
+    let integrated: Vec<String> =
+        tasks.iter().filter(|t| t["phase"] == "integrated").filter_map(|t| t["id"].as_str().map(str::to_string)).collect();
+    for t in tasks {
+        if t["phase"] != "queued" || !t["owner"].is_null() || t["held"] == true {
+            continue;
+        }
+        let unmet: Vec<&str> = t["depends_on"]
+            .as_array()
+            .map(|d| d.iter().filter_map(Value::as_str).filter(|d| !integrated.iter().any(|i| i == d)).collect())
+            .unwrap_or_default();
+        let note = if !unmet.is_empty() {
+            format!("waiting for dependencies {}", unmet.join(","))
+        } else if let (true, Some(p)) = (view.published, view.parallel_code.filter(|p| view.running_code >= *p)) {
+            format!("queued; coding lanes full {}/{p}", view.running_code)
+        } else {
+            "queued; not yet picked up".to_string()
+        };
+        t["note"] = json!(note);
+    }
+}
+
+#[cfg(test)]
+mod waiting_note_tests {
+    use super::*;
+    use crate::room::actor::admission::{AdmissionLimits, AdmissionView, Running};
+
+    fn view(code: usize) -> AdmissionView {
+        AdmissionView::new(&AdmissionLimits { live_lanes: 5, parallel_code: Some(3), reserve_review: true }, Running { work: code, code }, Default::default())
+    }
+
+    #[test]
+    fn a_queued_task_says_what_it_waits_for() {
+        let mut status = json!({ "tasks": [
+            { "id": "t1", "phase": "integrated", "owner": null, "depends_on": [], "held": false },
+            { "id": "t2", "phase": "queued", "owner": null, "depends_on": ["t1"], "held": false },
+            { "id": "t3", "phase": "queued", "owner": null, "depends_on": ["t4"], "held": false },
+            { "id": "t5", "phase": "queued", "owner": "coder", "depends_on": [], "held": false },
+            { "id": "t6", "phase": "queued", "owner": null, "depends_on": [], "held": true }
+        ] });
+        add_task_notes(&mut status, &view(3));
+        let note = |i: usize| status["tasks"][i]["note"].as_str().map(str::to_string);
+        assert_eq!(note(1).as_deref(), Some("queued; coding lanes full 3/3"));
+        assert_eq!(note(2).as_deref(), Some("waiting for dependencies t4"));
+        assert_eq!(note(0), None);
+        assert_eq!(note(3), None, "an owned task is not waiting");
+        assert_eq!(note(4), None, "a held task says held already");
+        let mut free = json!({ "tasks": [{ "id": "t2", "phase": "queued", "owner": null, "depends_on": [] }] });
+        add_task_notes(&mut free, &view(1));
+        assert_eq!(free["tasks"][0]["note"], "queued; not yet picked up", "no claim about a coder the stepper gates may be the cause of");
+        let mut none = json!({ "work": {} });
+        add_task_notes(&mut none, &view(1));
+    }
+}

@@ -1,4 +1,4 @@
-//! In-process room-daemon selftests (secure and ultra). A temp session, a scripted model, one
+//! In-process room-daemon selftests (ultra). A temp session, a scripted model, one
 //! user line, one Chief reply. It does not touch the user's home or the network.
 
 use std::sync::Arc;
@@ -27,15 +27,7 @@ impl ModelClient for Scripted {
     }
 }
 
-pub fn run_secure_selftest() -> Result<(), String> {
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| e.to_string())?;
-    rt.block_on(answer_once())
-}
-
-/// The same check for an ultra room of `preset`: its own temp session and temp store, a scripted
+/// The selftest of an ultra room of `preset`: its own temp session and temp store, a scripted
 /// model, one line in and one Chief line out. CI runs it for every preset.
 pub fn run_ultra_selftest(preset: &str) -> Result<(), String> {
     if !crate::room::ultra::entry::is_preset(preset) {
@@ -136,49 +128,6 @@ async fn two_repo_pass(root: &std::path::Path) -> Result<(), String> {
 fn run_git(dir: &std::path::Path, args: &[&str]) -> Result<(), String> {
     let out = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().map_err(|e| format!("git: {e}"))?;
     if out.status.success() { Ok(()) } else { Err(format!("git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim())) }
-}
-
-async fn answer_once() -> Result<(), String> {
-    let nanos = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let dir = std::env::temp_dir().join(format!(
-        "koma-secure-selftest-{}-{nanos}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-
-    let model = Arc::new(Scripted {
-        text: "Hello, I am the Chief.".into(),
-    });
-    let mut session = RoomSession::open(&dir, model, Arc::new(NoBuiltins), RoomConfig::default())?;
-    if session
-        .room
-        .to_actor
-        .send(ActorMsg::User("hi".into()))
-        .is_err()
-    {
-        let _ = std::fs::remove_dir_all(&dir);
-        return Err("the room was already closed".into());
-    }
-
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    let answered = loop {
-        match tokio::time::timeout_at(deadline, session.room.events.recv()).await {
-            Ok(Some(RoomEvent::Chief(text))) if text.contains("Chief") => break true,
-            Ok(Some(_)) => continue,
-            _ => break false,
-        }
-    };
-    let _ = session.room.to_actor.send(ActorMsg::Shutdown);
-    drop(session);
-    let _ = std::fs::remove_dir_all(&dir);
-    if answered {
-        Ok(())
-    } else {
-        Err("the room never answered".into())
-    }
 }
 
 #[cfg(test)]

@@ -38,6 +38,10 @@ const HOLD_GOAL: &str = "hold:goal";
 pub const CLEANUP: &str = "cleanup:";
 /// Meta rows `avoid:<task>` = the coder the task should not go back to when another can take it.
 pub const AVOID: &str = "avoid:";
+/// Meta rows `prefer:<task>` = the coder the chief would like to take the task (from `put_plan`).
+pub const PREFER: &str = "prefer:";
+/// Meta rows `prefer_wait:<task>` = how many stepper passes the task has waited for its preferred coder.
+pub const PREFER_WAIT: &str = "prefer_wait:";
 
 fn hold_key(task: &str) -> String {
     format!("hold:task:{task}")
@@ -259,6 +263,8 @@ fn drop_one(conn: &Connection, t: &Task, reason: &str) -> R<Vec<Closed>> {
     store::queue_remove(conn, &t.id)?;
     store::meta_del(conn, &hold_key(&t.id))?;
     store::meta_del(conn, &format!("{AVOID}{}", t.id))?;
+    store::meta_del(conn, &format!("{PREFER}{}", t.id))?;
+    store::meta_del(conn, &format!("{PREFER_WAIT}{}", t.id))?;
     Ok(closed)
 }
 

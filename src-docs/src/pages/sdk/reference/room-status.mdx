@@ -1,0 +1,37 @@
+---
+title: room.status
+description: Read the state of the room: its team, lanes and counts.
+method: room.status
+---
+
+# room.status
+
+Read the state of the room: its team, lanes and counts.
+
+:::note[Preview]
+The room methods are a preview. Their names and results may still change, so check the hello `methods` and `features` before relying on them.
+:::
+
+Takes no params.
+
+```json
+{
+  "id": "1",
+  "method": "room.status",
+  "params": {}
+}
+```
+
+Errors use the shared error object: code, message, and delivery.
+
+## Python
+
+```python
+status = await room.status()
+```
+
+## TypeScript
+
+```ts
+const status = await room.status();
+```

@@ -40,5 +40,4 @@ test("the wipe frames parse and the chat mark names the preset", () => {
   expect(frame).toMatchObject({ type: "wipe_summary", summary: { token: "t", shelf_items: 2, worktrees: [{ lane: "a", files: 3 }] } })
   expect(parseRoomFrame({ wipe_done: { token: "t" } })).toEqual({ type: "wipe_done", token: "t" })
   expect(roomMarkLabel("casual")).toBe("◉ ultra · casual")
-  expect(roomMarkLabel(true)).toBe("◉ secure room")
 })

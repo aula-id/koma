@@ -6,6 +6,7 @@ import { say } from "./room-turns.ts"
 import type { ChecklistSlot, HelloInfo, LandDryRun, LaneInfo, SwarmStatus, SwarmTask, TaskAction, TaskDiff, TaskWhy } from "./room-link.ts"
 import type { TasksData, TasksIo } from "./room-tasks.tsx"
 import { themeFor } from "./theme.ts"
+import { settledFrame } from "../test-preload.ts"
 
 const theme = themeFor("dark")
 const hello: HelloInfo = {
@@ -65,15 +66,15 @@ async function open(initial: string, data: Partial<TasksData> = {}, calls: Call[
   await settle()
   const shows = async (text: string) => {
     const end = Date.now() + 3000
-    while (!view.captureCharFrame().includes(text) && Date.now() < end) await settle()
-    return view.captureCharFrame()
+    while (!(await settledFrame(view)).includes(text) && Date.now() < end) await settle()
+    return await settledFrame(view)
   }
   const press = async (fn: () => unknown) => { await act(async () => { await fn() }); await settle() }
   const enter = () => press(() => view.mockInput.pressEnter())
   const down = (n = 1) => (async () => { for (let i = 0; i < n; i++) await press(() => view.mockInput.pressArrow("down")) })()
   const key = (k: string) => press(() => view.mockInput.pressKeys([k]))
   const esc = () => press(() => view.mockInput.pressEscape())
-  return { view, settle, shows, press, enter, down, key, esc, frame: () => view.captureCharFrame(), close: () => act(async () => { await view.dispose() }) }
+  return { view, settle, shows, press, enter, down, key, esc, frame: () => view.captureCharFrame(), settled: () => settledFrame(view), close: () => act(async () => { await view.dispose() }) }
 }
 
 /** `/tasks` typed and entered. */
@@ -305,6 +306,62 @@ test("land says it is checking until the dry run arrives, and Esc says no", asyn
   expect(calls).toEqual([["land_dry"], ["land_answer", false]])
 })
 
+test("a land offer shows as a banner in /tasks, and l opens the review with the chief's summary", async () => {
+  const calls: Call[] = []
+  const offer = { summary: "All three tasks are merged and the tests pass" }
+  const r = await dashboard({ offer, dry }, calls)
+  const listed = r.frame()
+  expect(listed).toContain("[l] review · The chief offers to land this goal: All three tasks are merged and the tests pass")
+  expect(listed).toContain("l review the land offer")
+  await r.key("l")
+  const text = await r.shows("Land the work onto feat/login?")
+  expect(calls).toEqual([["land_dry"]])
+  expect(text).toContain("All three tasks are merged")
+  await r.key("y")
+  await r.shows("Goal  plan")
+  await r.close()
+  expect(calls).toEqual([["land_dry"], ["land_answer", true]])
+})
+
+test("no banner and no l key without an offer", async () => {
+  const calls: Call[] = []
+  const r = await dashboard({}, calls)
+  await r.key("l")
+  const text = r.frame()
+  await r.close()
+  expect(text).not.toContain("offers to land")
+  expect(calls).toEqual([])
+})
+
+test("an offer taken back while its review is open returns to the list", async () => {
+  let setOffer!: (offer: { summary: string } | null) => void
+  const calls: Call[] = []
+  const io = recorder(calls)
+  function Live() {
+    const [offer, set] = useState<{ summary: string } | null>({ summary: "ready to land" })
+    setOffer = set
+    return <Harness initial="/tasks" over={{ tasks: { data: { ...none, offer }, io } }} />
+  }
+  let view!: Awaited<ReturnType<typeof testRender>>
+  await act(async () => { view = await testRender(<Live />, { width: 120, height: 40 }) })
+  const settle = async () => { await act(async () => { await new Promise((r) => setTimeout(r, 60)); await view.renderOnce(); await new Promise((r) => setTimeout(r, 30)); await view.renderOnce() }) }
+  const until = async (text: string) => {
+    const end = Date.now() + 3000
+    while (!view.captureCharFrame().includes(text) && Date.now() < end) await settle()
+    return view.captureCharFrame()
+  }
+  await settle()
+  await act(async () => { await view.mockInput.pressEnter() })
+  await until("The chief offers to land")
+  await act(async () => { await view.mockInput.pressKeys(["l"]) })
+  expect(await until("Checking what would land…")).toContain("Checking what would land…")
+  await act(async () => { setOffer(null) })
+  const text = await until("Goal  plan")
+  await act(async () => { await view.dispose() })
+  expect(text).toContain("Goal  plan")
+  expect(text).not.toContain("offers to land")
+})
+
 test("the result of an action is shown under the list", async () => {
   const result: TaskAction = { action: "drop", task: "t2", ok: true, message: "Dropped t2. t3 and t4 are blocked.", dependents: ["t3", "t4"], dropped: [], commits_lost: false, adds: 0, dels: 0 }
   const r = await dashboard({ result })
@@ -453,4 +510,17 @@ test("with several repos the repo column shows and the id never touches it", asy
   expect(text).toMatch(/map-player +kantara-player +map the player/)
   expect(text).not.toContain("map-dsm5kantara")
   expect(text).toContain("$1.20")
+})
+
+test("on a narrow terminal the offer hint is shortened to keep Esc, and the banner keeps its key in front", async () => {
+  const { listHint, offerBanner } = await import("./room-tasks.tsx")
+  const wide = listHint(true, 100)
+  const narrow = listHint(true, 40)
+  expect(wide).toContain("Esc back")
+  expect([...narrow].length).toBeLessThanOrEqual(40 - 6)
+  expect(narrow.endsWith("Esc")).toBe(true)
+  expect(listHint(false, 40)).toBe("↑↓ choose · Enter open · Esc back")
+  const banner = offerBanner("All the work is merged and the whole suite passes on every lane we ran")
+  expect(banner.startsWith("[l] review")).toBe(true)
+  expect(banner.slice(0, 34)).toContain("[l] review")
 })

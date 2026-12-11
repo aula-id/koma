@@ -8,9 +8,9 @@ import { ConfirmOverlay, PanelOverlay } from "./room-overlay.tsx"
 import { ModelChooser } from "./room-model.tsx"
 import { sizeLabel } from "./room-brief.ts"
 import type { DraftResult, MinionBrief, MinionDraft, MinionsPage, ModelChoice, Proposal } from "./room-link.ts"
-import { ALWAYS_TOOL, LOCKED, TOOL_ROWS, addedLine, blockers, briefError, discardTitle, draftOf, editForm, errorsFor, formFromDraft, fieldValue, fieldsOf, filterTools, freshCheck, isDirty, kindOf, lockGlyph, modelOptions, moveField, nameError, newForm, pageStart, rebase, rowLine, toggleTool, toolWindow, type Field, type Form, type Mode } from "./room-minion.ts"
+import { ALWAYS_TOOL, LOCKED, TOOL_ROWS, addedLine, blockers, briefError, focusError, discardTitle, draftOf, editForm, errorsFor, formFromDraft, fieldValue, fieldsOf, filterTools, freshCheck, isDirty, kindOf, lockGlyph, modelOptions, moveField, nameError, newForm, pageStart, rebase, rowLine, toggleTool, toolWindow, type Field, type Form, type Mode } from "./room-minion.ts"
 
-const LABELS: Record<Field, string> = { name: "Name", brief: "Brief", tools: "Tools", chat: "Chat", work: "Work", save: "Save for every project…" }
+const LABELS: Record<Field, string> = { name: "Name", focus: "Focus", brief: "Brief", tools: "Tools", chat: "Chat", work: "Work", save: "Save for every project…" }
 const bytesOf = (s: string) => sizeLabel(new TextEncoder().encode(s).length)
 
 /** The key hint of each screen of the form. */
@@ -18,6 +18,7 @@ export function formHint(mode: Mode, field: Field, blocked: boolean): string {
   switch (mode) {
     case "kind": return "↑↓ move · enter chooses · esc back"
     case "name": return "type the name · enter done · ↑↓ leave · esc stops typing"
+    case "focus": return "type one line · enter done · ↑↓ leave · esc stops typing"
     case "brief": return "enter new line · esc done (the text is kept)"
     case "tools": return "type to filter · ↑↓ move · space turns a tool off or on · enter or esc done"
     case "chat":
@@ -102,7 +103,7 @@ export function MinionPanel({ theme, preset = "", prefill = null, onPrefilled = 
     brief.current = loaded.brief
     const all = kindOf(form, kinds)?.tools ?? []
     const narrowed = loaded.tools && loaded.tools.length < all.length ? all.filter((t) => loaded.tools!.includes(t)) : null
-    setForm(rebase({ ...form, brief: loaded.brief, tools: narrowed }))
+    setForm(rebase({ ...form, brief: loaded.brief, focus: loaded.focus ?? "", tools: narrowed }))
   }, [loaded, form?.editing])
 
   // A draft to edit opens the form as soon as the page, and with it the kinds, has arrived.
@@ -136,6 +137,7 @@ export function MinionPanel({ theme, preset = "", prefill = null, onPrefilled = 
   const finish = (f: Form) => onPropose(draftOf(f, kinds, true))
   const openField = (f: Form) => {
     if (f.field === "name") return show(f, "name")
+    if (f.field === "focus") return show(f, "focus")
     if (f.field === "brief") {
       // An edit has nothing to show until its saved brief has arrived.
       if (!arrived(f)) return
@@ -198,6 +200,13 @@ export function MinionPanel({ theme, preset = "", prefill = null, onPrefilled = 
         if (key.name === "escape") return setForm({ ...f, mode: "list" })
         if (key.name === "up") return setForm({ ...f, mode: "list", field: "name" })
         if (key.name === "down") return setForm({ ...f, mode: "list", field: moveField(false, "name", 1) })
+        return
+      }
+      case "focus": {
+        // Like the name: the input owns the typing and Enter; the arrows and Esc leave it.
+        if (key.name === "escape") return setForm({ ...f, mode: "list" })
+        if (key.name === "up") return setForm({ ...f, mode: "list", field: moveField(f.editing, "focus", -1) })
+        if (key.name === "down") return setForm({ ...f, mode: "list", field: moveField(f.editing, "focus", 1) })
         return
       }
       case "brief": {
@@ -372,7 +381,7 @@ export function MinionPanel({ theme, preset = "", prefill = null, onPrefilled = 
     const onRow = (field: Field) => form.field === field
     const rowFg = (field: Field) => (onRow(field) ? theme.selFg : theme.fg)
     const rowBg = (field: Field) => (onRow(field) ? theme.selBg : undefined)
-    const rowText = (field: "brief" | "tools" | "chat" | "work") => `${mark(field)} ${LABELS[field].padEnd(7)}${fieldValue(form, kinds, choices, field, bytesOf)}`
+    const rowText = (field: "focus" | "brief" | "tools" | "chat" | "work") => `${mark(field)} ${LABELS[field].padEnd(7)}${fieldValue(form, kinds, choices, field, bytesOf)}`
     const lines = (field: Field): string[] => {
       const out: string[] = []
       if (field === "name") {
@@ -380,6 +389,7 @@ export function MinionPanel({ theme, preset = "", prefill = null, onPrefilled = 
         else if (form.suffix && result && !errors.some((e) => e.field === "name" || e.field === "kind")) out.push(`✓ ${id}${result.alias ? ` · alias ${result.alias}` : ""}`)
         else if (form.suffix && !result) out.push(`✓ ${id}`)
       }
+      if (field === "focus" && focusError(form.focus)) out.push(focusError(form.focus))
       if (field === "brief" && briefError(form.brief)) out.push(briefError(form.brief))
       for (const e of errorsFor(field, errors)) if (!(field === "name" && nameErr) && !out.includes(e.text)) out.push(e.text)
       return out
@@ -433,6 +443,31 @@ export function MinionPanel({ theme, preset = "", prefill = null, onPrefilled = 
                       )}
                     </box>
                     {note("name")}
+                  </box>
+                )
+              }
+              if (fl === "focus" && form.mode === "focus") {
+                return (
+                  <box key={fl} flexDirection="column" flexShrink={0}>
+                    <box flexDirection="row" height={1} flexShrink={0}>
+                      <text fg={theme.accent} wrapMode="none">{`${mark("focus")} ${LABELS.focus.padEnd(7)}`}</text>
+                      <input
+                        value={form.focus}
+                        focused
+                        width={Math.max(10, Math.min(64, width - 2 - 9 - 9 - 4))}
+                        placeholder="e.g. frontend: React/TS, UI"
+                        placeholderColor={theme.dim}
+                        textColor={theme.fg}
+                        focusedTextColor={theme.fg}
+                        backgroundColor={theme.bg}
+                        focusedBackgroundColor={theme.bg}
+                        cursorColor={theme.accent}
+                        onInput={(value: string) => setForm({ ...form, focus: value })}
+                        onSubmit={() => { onDraft(draftOf(form, kinds, false)); setForm({ ...form, mode: "list", field: "brief" }) }}
+                      />
+                      <text fg={theme.accent} wrapMode="none">{"  editing"}</text>
+                    </box>
+                    {note("focus")}
                   </box>
                 )
               }

@@ -1,11 +1,6 @@
-//! Secure room: the Orpheus-style coordinated room (Chief, lanes, shelf, clerk).
+//! The room: the coordinated team (Chief, lanes, shelf, clerk) every ultra preset runs.
 //!
-//! Design notes: `/Users/agungnd/Projects/retas/koma-orpheus/*.md` and the approved plan.
-//! This module is isolated from the coding chat: nothing under `app/` or `tool/`
-//! imports it, and it only reads the registry files under `src-misc/ultra/presets`.
-//!
-//! The pieces land in stages, so items stay unused in the binary until the
-//! secure daemon is wired in.
+//! It only reads the registry files under `src-misc/ultra/presets`.
 #![allow(dead_code)]
 
 pub mod actor;
@@ -36,17 +31,6 @@ pub fn room_db_path(session_dir: &std::path::Path) -> std::path::PathBuf {
     session_dir.join("room.sqlite")
 }
 
-/// The session id of the secure room opened from coding session `parent`: the
-/// UUID v5 (OID namespace) of `"secure-room:" + parent`, in simple (no-hyphen)
-/// form. The terminal derives the same id in `roomSessionId` (`src-term/src/paths.ts`),
-/// so a room started from either side lands in the same session.
-pub fn room_session_id(parent: &str) -> String {
-    let name = format!("secure-room:{parent}");
-    uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, name.as_bytes())
-        .simple()
-        .to_string()
-}
-
 /// The session id of the ultra room of `preset` opened from coding session `parent`: the UUID v5
 /// (OID namespace) of `"ultra:" + preset + ":" + parent`, in simple form (design §7.9). The terminal
 /// derives the same id in `ultraRoomId` (`src-term/src/paths.ts`); both sides pin the same literals.
@@ -59,7 +43,7 @@ pub fn ultra_room_id(parent: &str, preset: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{room_session_id, ultra_room_id};
+    use super::ultra_room_id;
 
     /// Pinned in `src-term/src/paths.test.ts` with the same literals.
     #[test]
@@ -70,17 +54,5 @@ mod tests {
         assert_eq!(ids[1], "6b574b22d1bf510c878fbe4b6b8dcc63");
         assert_eq!(ids[2], "b0d36506b8265305be2230661918edbb");
         assert_eq!(ultra_room_id("parent", "casual"), "86296b7df3ae591285da2d26f9f0149e");
-        assert_ne!(ultra_room_id(parent, "security"), room_session_id(parent));
-    }
-
-    /// Values computed by `roomSessionId` in `src-term/src/paths.ts`; both sides
-    /// must keep producing them.
-    #[test]
-    fn room_session_id_matches_terminal_derivation() {
-        assert_eq!(
-            room_session_id("0123456789abcdef0123456789abcdef"),
-            "1cd5bb4cb5e553e58e48d7af38d06b6e"
-        );
-        assert_eq!(room_session_id("parent"), "1cfeabde529a5e938c6323c4b9cd866b");
     }
 }

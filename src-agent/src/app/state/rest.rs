@@ -164,7 +164,7 @@ pub struct AppStateRest {
     /// refuses while this is false. Disarming while the session is in YOLO drops
     /// the mode back to Auto.
     pub yolo_armed: bool,
-    /// Tool names the user has explicitly DISABLED from the `/security` panel (the
+    /// Tool names the user has explicitly DISABLED from the tools panel (the
     /// inactive set). Empty by default = every tool active, so the stream's
     /// advertise-fold behaves byte-identically to before this feature when nothing has
     /// been toggled off. The fold filters any `sec_` tool whose name is in this set out
@@ -200,12 +200,9 @@ pub struct AppStateRest {
     /// [`crate::ipc::proto::DaemonEvent::RunUpdate`] to the controlling client, which
     /// owns the terminal the installer runs in. Same transient shape as `new_pending`.
     pub update_pending: bool,
-    /// Set by `/security` in the daemon. The next hub tick tells the OpenTUI
-    /// client to hand the session to the secure daemon. Cleared when signalled.
-    pub secure_handoff_pending: bool,
-    /// Set by `/ultra`: the next hub tick sends `EnterUltra{preset, legacy}` to the
+    /// Set by `/ultra`: the next hub tick sends `EnterUltra{preset}` to the
     /// OpenTUI client. `Some(None)` opens the picker.
-    pub ultra_handoff_pending: Option<(Option<String>, bool)>,
+    pub ultra_handoff_pending: Option<Option<String>>,
     /// Set by the extension grant broker's `sessions.switch` (W7) when the target session
     /// uuid is NOT a live session in THIS daemon: a transient "tell the client to attach
     /// that session's OTHER daemon" request, drained next tick by the hub into a one-shot
@@ -594,7 +591,6 @@ impl AppStateRest {
             resume_pending: false,
             new_pending: None,
             update_pending: false,
-            secure_handoff_pending: false,
             ultra_handoff_pending: None,
             ext_switch_pending: None,
             transcript_cache: RefCell::new(TranscriptCache::default()),

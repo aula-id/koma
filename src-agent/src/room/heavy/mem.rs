@@ -37,7 +37,7 @@ pub fn parse_vm_stat(text: &str) -> Option<u64> {
 fn meminfo_field(text: &str, name: &str) -> Option<u64> {
     let rest = text.lines().find_map(|l| l.strip_prefix(name))?.trim_start_matches(':').trim();
     let kb: u64 = rest.split_whitespace().next()?.parse().ok()?;
-    Some(kb * 1024)
+    kb.checked_mul(1024)
 }
 
 /// `MemAvailable` from `/proc/meminfo` text, in bytes.
@@ -121,21 +121,36 @@ pub fn parse_statm_resident(statm: &str) -> Option<u64> {
     statm.split_whitespace().nth(1)?.parse().ok()
 }
 
+/// The `(pid, ppid, resident KB)` rows of a `/proc`-shaped directory. Entries that are not a pid
+/// (`self`, `cpuinfo`) and processes whose `stat` is gone are skipped; a missing `statm` counts as
+/// zero pages. The directory is a parameter so the walk is testable off Linux.
+#[cfg(any(target_os = "linux", test))]
+fn proc_rows(proc_dir: &std::path::Path, page_kb: u64) -> Option<Vec<(u32, u32, u64)>> {
+    let mut rows = Vec::new();
+    for entry in std::fs::read_dir(proc_dir).ok()? {
+        let Some(pid) = entry.ok().and_then(|e| e.file_name().to_str()?.parse::<u32>().ok()) else { continue };
+        let Some(ppid) = std::fs::read_to_string(proc_dir.join(pid.to_string()).join("stat")).ok().and_then(|t| parse_stat_ppid(&t)) else { continue };
+        let pages = std::fs::read_to_string(proc_dir.join(pid.to_string()).join("statm")).ok().and_then(|t| parse_statm_resident(&t)).unwrap_or(0);
+        rows.push((pid, ppid, pages.saturating_mul(page_kb)));
+    }
+    Some(rows)
+}
+
+/// The resident bytes of `root`'s tree in a `/proc`-shaped directory, or `None` when `me` (this
+/// process) is not in it: then it is not what it seems (hidepid, a sandbox).
+#[cfg(any(target_os = "linux", test))]
+fn proc_tree_in(proc_dir: &std::path::Path, page_kb: u64, me: u32, root: u32) -> Option<u64> {
+    let rows = proc_rows(proc_dir, page_kb)?;
+    rows.iter().any(|(p, _, _)| *p == me).then(|| sum_tree(&rows, root).saturating_mul(1024))
+}
+
 /// The resident bytes of a process tree from `/proc`, for Linux machines with no `ps` (minimal
 /// containers). A process that exits during the walk is skipped.
 #[cfg(target_os = "linux")]
 fn proc_tree_rss(root: u32) -> Option<u64> {
     // SAFETY: sysconf only reads a system constant.
     let page_kb = (unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).max(0) as u64 / 1024;
-    let mut rows = Vec::new();
-    for entry in std::fs::read_dir("/proc").ok()? {
-        let Some(pid) = entry.ok().and_then(|e| e.file_name().to_str()?.parse::<u32>().ok()) else { continue };
-        let Some(ppid) = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok().and_then(|t| parse_stat_ppid(&t)) else { continue };
-        let pages = std::fs::read_to_string(format!("/proc/{pid}/statm")).ok().and_then(|t| parse_statm_resident(&t)).unwrap_or(0);
-        rows.push((pid, ppid, pages * page_kb));
-    }
-    // This process must be in the table, or /proc is not what it seems (hidepid, a sandbox).
-    rows.iter().any(|(p, _, _)| *p == std::process::id()).then(|| sum_tree(&rows, root) * 1024)
+    proc_tree_in(std::path::Path::new("/proc"), page_kb, std::process::id(), root)
 }
 
 /// The resident bytes of a process tree now. `None` where it cannot be measured; the first time that
@@ -158,4 +173,14 @@ fn measure(root: u32) -> Option<u64> {
         return None;
     }
     Some(parse_tree_rss(&output_of_any(&["/bin/ps", "/usr/bin/ps", "ps"], &["-axo", "pid=,ppid=,rss="])?, root))
+}
+
+#[cfg(test)]
+pub(super) fn proc_rows_for_test(dir: &std::path::Path, page_kb: u64) -> Option<Vec<(u32, u32, u64)>> {
+    proc_rows(dir, page_kb)
+}
+
+#[cfg(test)]
+pub(super) fn proc_tree_in_for_test(dir: &std::path::Path, page_kb: u64, me: u32, root: u32) -> Option<u64> {
+    proc_tree_in(dir, page_kb, me, root)
 }

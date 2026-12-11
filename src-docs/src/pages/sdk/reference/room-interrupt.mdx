@@ -1,0 +1,37 @@
+---
+title: room.interrupt
+description: Stop what the room is saying or doing right now.
+method: room.interrupt
+---
+
+# room.interrupt
+
+Stop what the room is saying or doing right now.
+
+:::note[Preview]
+The room methods are a preview. Their names and results may still change, so check the hello `methods` and `features` before relying on them.
+:::
+
+Takes no params. The work in progress stops at its next boundary.
+
+```json
+{
+  "id": "1",
+  "method": "room.interrupt",
+  "params": {}
+}
+```
+
+Errors use the shared error object: code, message, and delivery.
+
+## Python
+
+```python
+await room.interrupt()
+```
+
+## TypeScript
+
+```ts
+await room.interrupt();
+```

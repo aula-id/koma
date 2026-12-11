@@ -66,7 +66,7 @@ test("casual offers /stop with the roster and no target or checklist command", (
 test("the security preset inside an ultra room gains /minion; the shipping security room's own hello does not", () => {
   expect(vocabFor(security)).toBe(SECURITY_VOCAB)
   const ultra = vocabFor({ ...security, commands: ["model", "minion", "status"] })
-  expect(ultra.roster.commands.map((c) => c.label)).toEqual(["/model", "/minion", "/clear", "/status", "/shelf", "/trajectory", "/report", "/screen", "/stop", "/security", "/leave"])
+  expect(ultra.roster.commands.map((c) => c.label)).toEqual(["/model", "/minion", "/clear", "/status", "/shelf", "/trajectory", "/report", "/screen", "/stop", "/leave"])
   expect(ultra.roster.screens).toContain("/minion")
   expect(classify("/minion", ultra.roster)).toEqual({ kind: "message" })
   expect(classify("/minion x", ultra.roster)).toEqual({ kind: "args", word: "/minion" })

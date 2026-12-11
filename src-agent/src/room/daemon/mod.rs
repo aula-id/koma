@@ -1,8 +1,9 @@
 //! Bridging the room to the live daemon: the real model and tool seams, and
-//! the secure daemon kind (`koma --daemon --kind secure`).
+//! the room daemon kind (`koma --daemon --kind ultra`).
 
 pub mod assemble;
 pub mod builtins;
+pub mod fallback;
 mod lane_state;
 mod skill_book;
 pub mod model_client;
@@ -26,4 +27,4 @@ pub use assemble::{RoomSession, TICK_MS};
 pub use builtins::CtxBuiltins;
 #[allow(unused_imports)]
 pub use model_client::ProviderModelClient;
-pub use run::{run_secure_daemon, run_ultra_daemon};
+pub use run::run_ultra_daemon;

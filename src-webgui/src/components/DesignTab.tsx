@@ -139,7 +139,7 @@ import {
   type DesignAlignEdge,
   type DesignDoc,
   type DesignFlowBar,
-  type DesignGuide,
+  type DesignSnapGuide,
   type DesignHandle,
   type DesignMeasure,
   type DesignOrder,
@@ -320,7 +320,7 @@ export function DesignTab({ tab }: { tab: Extract<Tab, { kind: 'design' }> }) {
   const [inspectorPaint, setInspectorPaint] = useState<DesignPaint | null>(null)
   const [ghost, setGhost] = useState<Ghost | null>(null)
   const [flowBar, setFlowBar] = useState<DesignFlowBar | null>(null)
-  const [snapMarks, setSnapMarks] = useState<{ guides: DesignGuide[]; measures: DesignMeasure[] } | null>(null)
+  const [snapMarks, setSnapMarks] = useState<{ guides: DesignSnapGuide[]; measures: DesignMeasure[] } | null>(null)
   const [pen, setPen] = useState<PenDraft | null>(null)
   const [penHover, setPenHover] = useState<{ x: number; y: number } | null>(null)
   const [penHandle, setPenHandle] = useState<number | null>(null)
@@ -3009,7 +3009,7 @@ export function DesignTab({ tab }: { tab: Extract<Tab, { kind: 'design' }> }) {
                   <button type="button" aria-label="Gradient center" className="pointer-events-auto absolute z-20 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full border border-white bg-koma-accent" style={{ left: cx, top: cy }} onPointerDown={(event) => {
                     event.preventDefault()
                     event.stopPropagation()
-                    dragRef.current = { kind: 'move', ids: [selectedNode.id], startX: event.clientX, startY: event.clientY, origins: {}, remembered: false }
+                    dragRef.current = { kind: 'move', ids: [selectedNode.id], startX: event.clientX, startY: event.clientY, origins: {}, remembered: false, moved: false, broke: false, alt: false, scene: null }
                   }} />
                   <button type="button" aria-label="Gradient angle" className="pointer-events-auto absolute z-20 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full border border-white bg-white" style={{ left: hx, top: hy }} onPointerDown={(event) => {
                     event.preventDefault()
