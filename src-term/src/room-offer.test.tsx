@@ -80,7 +80,7 @@ afterEach(async () => {
 
 async function mount() {
   const d = await daemon()
-  const entry = { preset: "ultracode", legacy: false, cards: [] }
+  const entry = { preset: "ultracode", cards: [] }
   let view!: View
   await act(async () => { view = await testRender(<RoomScreen id="s1" theme={theme} entry={entry} onLeave={() => {}} deps={d.deps} />, { width: 120, height: 40 }) })
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false

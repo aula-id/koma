@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end smoke for the ROOM binding, the room reads and the team methods.
 
-Runs real adapters (`koma sdk serve`) and a real secure room daemon in an
+Runs real adapters (`koma sdk serve`) and a real room daemon in an
 isolated data directory with a fake provider whose key must never appear on
 stdout, and sends raw JSON lines. No model is called: the parent's Main route
 counts as usable because it has a key, and the room is driven with shell lines

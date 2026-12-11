@@ -1,20 +1,17 @@
-//! `ultra_shelf`: read-only access to what an `/ultra` room found (the additive rename of
-//! `secure_shelf`, design section 13). Same actions, but rows are labelled by the preset the room
-//! recorded in its `ultra_meta` (`casual`, `ultracode`, `security`; a legacy secure room that was
-//! never opened by `/ultra` reads `secure`). `secure_shelf` stays until it is
-//! removed.
+//! `ultra_shelf`: read-only access to what an `/ultra` room found. Rows are labelled by the preset the room recorded in its
+//! `ultra_meta` (`casual`, `ultracode`, `security`; a room with no record reads `room`).
 
 use anyhow::Result;
 use serde_json::{json, Value};
 
-use super::secure_shelf::{pick, render, rooms, text_arg, Found};
+use super::room_shelf::{pick, render, rooms, text_arg, Found};
 use super::{Tool, ToolCtx};
 use crate::room::shelf::Shelf;
 
 pub struct UltraShelf;
 
 fn label(found: &Found) -> &str {
-    found.preset.as_deref().unwrap_or("secure")
+    found.preset.as_deref().unwrap_or("room")
 }
 
 fn short(id: &str) -> &str {
@@ -73,11 +70,11 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
-    fn rows_are_labelled_by_their_recorded_preset_and_a_legacy_room_reads_secure() {
+    fn rows_are_labelled_by_their_recorded_preset_and_a_room_with_no_record_reads_room() {
         let f = |preset: Option<&str>| Found { uuid: "abcdef0123".into(), name: "n".into(), dir: PathBuf::new(), preset: preset.map(str::to_string) };
         assert_eq!(label(&f(Some("casual"))), "casual");
         assert_eq!(label(&f(Some("ultracode"))), "ultracode");
-        assert_eq!(label(&f(None)), "secure");
+        assert_eq!(label(&f(None)), "room");
         assert_eq!(short("abcdef0123"), "abcdef01");
     }
 
@@ -87,12 +84,5 @@ mod tests {
         let params = UltraShelf.parameters();
         let actions: Vec<&str> = params["properties"]["action"]["enum"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
         assert_eq!(actions, ["sessions", "list", "get", "reports", "report", "goals"]);
-    }
-
-    /// `ultra_shelf` is registered next to `secure_shelf`.
-    #[test]
-    fn it_is_registered_next_to_secure_shelf() {
-        let names: Vec<&str> = super::super::all_tools().iter().map(|t| t.name()).collect();
-        assert!(names.contains(&"secure_shelf") && names.contains(&"ultra_shelf"));
     }
 }

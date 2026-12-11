@@ -49,6 +49,7 @@ fn collect_choices(config: &AppConfig, settings: &Settings) -> Vec<(ModelChoice,
 }
 
 impl ModelBook {
+    #[cfg(test)]
     pub fn new(config: &AppConfig, settings: &Settings, registry: Arc<RegistryHandle>, overlay: PathBuf) -> Self {
         Self { choices: collect_choices(config, settings), registry, overlay, ultra: None }
     }

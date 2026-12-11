@@ -68,7 +68,6 @@ const more = [
   ['The store', '/more/store'],
   ['Plug in another service', '/more/other-services'],
   ['Work on another computer', '/more/another-computer'],
-  ['Safety checks', '/more/safety'],
 ] as const
 
 const trouble = [
@@ -95,7 +94,6 @@ const commands = [
   ['/extension', '/reference/commands/extension'],
   ['/extension use', '/reference/commands/extension-use'],
   ['/store', '/reference/commands/store'],
-  ['/security', '/reference/commands/security'],
   ['/ultra', '/reference/commands/ultra'],
   ['/tips', '/reference/commands/tips'],
   ['/remote', '/reference/commands/remote'],

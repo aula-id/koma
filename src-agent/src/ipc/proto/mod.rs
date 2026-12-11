@@ -1140,9 +1140,6 @@ pub enum DaemonEvent {
     Error(String),
     /// One-shot: the controller asked for the `/select` transcript dump.
     EnterSelect,
-    /// One-shot: `/security` in the OpenTUI client. The client quits this daemon
-    /// and attaches the secure room. The legacy screen ignores the frame.
-    EnterSecure,
     /// One-shot: `/ultra` in the OpenTUI client. `preset` is the remembered preset, or
     /// `None` for the picker; `legacy` asks for the migration splash. The legacy screen ignores it.
     EnterUltra {

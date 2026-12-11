@@ -869,7 +869,7 @@ async fn deleting_a_minion_hands_back_its_running_task_and_its_waiting_one_and_t
             Err("unused".into())
         }
     }
-    // An ultra room: its slot is plugged in (a /security room never retires a lane).
+    // An ultra room: its slot is plugged in (a room with no proposer never retires a lane).
     let config = RoomConfig::default();
     config.proposer.set(std::sync::Arc::new(NoProposals));
     let mut room = new_room(roster(0, 2, 1), config, policy(vec![]), None);

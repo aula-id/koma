@@ -200,9 +200,6 @@ pub struct AppStateRest {
     /// [`crate::ipc::proto::DaemonEvent::RunUpdate`] to the controlling client, which
     /// owns the terminal the installer runs in. Same transient shape as `new_pending`.
     pub update_pending: bool,
-    /// Set by `/security` in the daemon. The next hub tick tells the OpenTUI
-    /// client to hand the session to the secure daemon. Cleared when signalled.
-    pub secure_handoff_pending: bool,
     /// Set by `/ultra`: the next hub tick sends `EnterUltra{preset, legacy}` to the
     /// OpenTUI client. `Some(None)` opens the picker.
     pub ultra_handoff_pending: Option<(Option<String>, bool)>,
@@ -594,7 +591,6 @@ impl AppStateRest {
             resume_pending: false,
             new_pending: None,
             update_pending: false,
-            secure_handoff_pending: false,
             ultra_handoff_pending: None,
             ext_switch_pending: None,
             transcript_cache: RefCell::new(TranscriptCache::default()),

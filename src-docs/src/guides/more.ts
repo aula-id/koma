@@ -1,5 +1,5 @@
 import type { GuideStep } from '../guide'
-import { agents, chatTask, extensionUse, extensions, mcp, paletteNewRemote, remote, security, skill, store } from '../captured'
+import { agents, chatTask, extensionUse, extensions, mcp, paletteNewRemote, remote, skill, store } from '../captured'
 
 export const skillSteps: GuideStep[] = [
   {
@@ -61,14 +61,5 @@ export const remoteSteps: GuideStep[] = [
     title: 'Start there',
     narration: 'Type /new remote to start a new conversation on one of those computers. Type /resume remote to open a conversation that is already there.',
     frame: paletteNewRemote,
-  },
-]
-
-export const safetySteps: GuideStep[] = [
-  {
-    title: 'Safety checks',
-    narration: 'Type /security to open the safety panel. You can turn the checks on, turn individual tools off, and turn Yooloo on or off. Yooloo only works while this panel is running.',
-    points: ['This panel is not available on Windows.', 'Turning Yooloo off returns the conversation to Auto.'],
-    frame: security,
   },
 ]

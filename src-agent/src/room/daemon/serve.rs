@@ -1,4 +1,4 @@
-//! The secure daemon's socket: one listener on `run/<id>.sock`.
+//! The room daemon's socket: one listener on `run/<id>.sock`.
 //!
 //! A hub probe (`ClientRequest::Status`) gets the coding `DaemonEvent::Status`
 //! and nothing else. An attach client speaks [`crate::room::wire`] and receives
@@ -115,7 +115,9 @@ struct Subscription {
 }
 
 /// Accept connections until the listener is dropped. `events` is the actor's
-/// receiver; the latest attach client is the one that receives them.
+/// receiver; the latest attach client is the one that receives them. Only the tests serve a room
+/// without a preset; the daemon always runs [`run_ultra`].
+#[cfg(test)]
 pub async fn run(
     listener: IpcListener,
     to_actor: UnboundedSender<ActorMsg>,

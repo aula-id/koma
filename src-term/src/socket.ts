@@ -480,7 +480,7 @@ export class DaemonLink {
     const control = controlOf(event)
     if (control.kind !== "frame") {
       this.onControl(control)
-      if (control.kind === "home" || control.kind === "new" || control.kind === "open" || control.kind === "update" || control.kind === "secure" || control.kind === "ultra") return
+      if (control.kind === "home" || control.kind === "new" || control.kind === "open" || control.kind === "update" || control.kind === "ultra") return
     }
     const next = this.trim(fold(this.snap, event), this.snap)
     if (next !== this.snap) {

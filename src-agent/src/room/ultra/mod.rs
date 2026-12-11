@@ -5,9 +5,6 @@
 //!   write.
 //! - [`layer`]: reading the two files into a registry (lenient, last good kept), the Plan rule
 //!   and the live [`layer::UserSource`] a room polls.
-//! - [`migrate`]: the one-time move of the `<data>/room` template into the security preset.
-//!
-//! The still-shipping secure room uses none of this: it keeps its session overlay.
 //!
 //! The ultracode engine (M11) lives in the modules below it.
 
@@ -36,8 +33,6 @@ pub mod goal;
 pub mod land;
 pub mod budget;
 pub mod layer;
-pub mod legacy;
-pub mod migrate;
 pub mod plan;
 pub mod progress;
 pub mod preset_store;

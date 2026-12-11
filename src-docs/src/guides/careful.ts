@@ -24,7 +24,7 @@ export const waysSteps: GuideStep[] = [
   },
   {
     title: 'Yooloo',
-    narration: 'Yooloo means koma acts without asking, and without the extra safety check. It can still only change files inside the project. You turn this on from Safety checks, so it does not happen by accident. The screen spells it Yooloo.',
+    narration: 'Yooloo means koma acts without asking, and without the extra safety check. It can still only change files inside the project. It is off until it is turned on, so it does not happen by accident. The screen spells it Yooloo.',
     frame: chatModeYolo,
   },
 ]
@@ -37,7 +37,7 @@ export const changeModeSteps: GuideStep[] = [
   },
   {
     title: 'Or type it',
-    narration: 'Type /mode to move to the next choice, or /mode normal to pick one. /mode yolo works only after you have turned Yooloo on in Safety checks.',
+    narration: 'Type /mode to move to the next choice, or /mode normal to pick one. /mode yolo is refused while Yooloo is off.',
     frame: chatModeNormal,
   },
 ]

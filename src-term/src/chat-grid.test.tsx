@@ -210,14 +210,14 @@ test("Latest sits in the status row between mode and model, and the transcript k
 })
 
 test("a slash palette with two matches is four rows tall and names its keys / 80x24", async () => {
-  const command_palette = [{ name: "/settings", desc: "Open settings" }, { name: "/security", desc: "Security console" }]
+  const command_palette = [{ name: "/settings", desc: "Open settings" }, { name: "/search", desc: "Search the session" }]
   const m = await mount(snapOf(tallTurns(2), {}, { input: "/se", cursor: 3, command_palette, palette_sel: 0 }), 80, 24)
   try {
     const rows = m.rows()
     const top = rows.findIndex((row) => row.includes("╭") && row.includes("commands"))
     expect(top).toBeGreaterThan(0)
     expect(rows[top + 1]).toContain("/settings")
-    expect(rows[top + 2]).toContain("/security")
+    expect(rows[top + 2]).toContain("/search")
     expect(rows[top + 3]).toMatch(/╰─+╯/)
     // The tips row gives way to the popup's keys; at 80 columns paging drops first.
     expect(rows[top - 1]).toContain("Run (enter) · Complete (tab) · Select (↑↓) · Close (esc)")

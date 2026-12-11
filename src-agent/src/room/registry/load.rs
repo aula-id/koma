@@ -103,36 +103,6 @@ pub struct Parsed {
     preset: Option<String>,
 }
 
-impl Parsed {
-    /// The avatars a template defined, for the one-time template migration (`ultra::migrate`).
-    pub(crate) fn avatars(&self) -> &[Avatar] {
-        self.avatars.as_deref().unwrap_or(&[])
-    }
-
-    /// One line per role, prompt and skill the file tree defined, and per role-level model.
-    /// None of them is carried into the global store; the migrator lists them as dropped.
-    pub(crate) fn non_avatar_entries(&self) -> Vec<String> {
-        let mut out = Vec::new();
-        for (id, parts) in &self.roles {
-            for (present, file) in [(parts.role.is_some(), "role.toml"), (parts.tools.is_some(), "tools.toml"), (parts.prompt.is_some(), "prompt.md")] {
-                if present {
-                    out.push(format!("roles/{id}/{file}"));
-                }
-            }
-            if let Some(role) = &parts.role {
-                for (lane, model) in [("chat", &role.chat), ("work", &role.work)] {
-                    if model.model.is_some() || model.provider.is_some() || model.effort.is_some() {
-                        out.push(format!("role-level {lane} model of {id}"));
-                    }
-                }
-            }
-        }
-        out.extend(self.prompts.keys().map(|k| format!("prompts/{k}")));
-        out.extend(self.skills.keys().map(|k| format!("skills/{k}")));
-        out
-    }
-}
-
 pub(super) fn valid_ident(s: &str, allow_dash: bool) -> bool {
     !s.is_empty()
         && s.len() <= MAX_IDENT

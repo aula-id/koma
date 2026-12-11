@@ -1,9 +1,9 @@
-//! Frames for the secure daemon socket.
+//! Frames for the room daemon socket.
 //!
 //! The length prefix is the coding daemon's. The JSON is not: room messages are
 //! not variants of [`crate::ipc::proto::ClientRequest`]. A hub that asks for
 //! [`ClientRequest::Status`] still gets a [`DaemonEvent::Status`] back, so a
-//! secure session shows up in the session list.
+//! room session shows up in the session list.
 
 use serde::{Deserialize, Serialize};
 

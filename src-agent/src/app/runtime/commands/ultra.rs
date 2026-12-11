@@ -61,25 +61,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// `/security` is today's flow, byte for byte: the same status line, the same flag, and nothing
-    /// of /ultra is touched.
-    #[test]
-    fn security_is_todays_flow_and_never_touches_ultra() {
-        assert_eq!(crate::controller::command::parse("/security"), crate::controller::command::Command::Security);
-        let mut state = AppState::new(Mode::Chat);
-        super::super::security::handle_security(&mut state).unwrap();
-        assert_eq!(state.rest.fg().status, "/security is not part of legacy");
-        assert!(state.rest.secure_handoff_pending);
-        assert_eq!(state.rest.ultra_handoff_pending, None);
-    }
-
     #[test]
     fn ultra_parses_and_is_in_the_palette() {
         use crate::controller::command::{palette_matches, parse, Command};
         assert_eq!(parse("/ultra"), Command::Ultra);
         assert_eq!(parse("/ULTRA"), Command::Ultra);
         assert!(palette_matches("/ul").iter().any(|(n, _)| *n == "/ultra"));
-        assert!(palette_matches("/sec").iter().any(|(n, _)| *n == "/security"));
+        assert_eq!(parse("/security"), Command::Unknown("security".into()));
+        assert!(!palette_matches("/sec").iter().any(|(n, _)| *n == "/security"));
     }
 
     #[test]

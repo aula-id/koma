@@ -179,10 +179,9 @@ export function sessionLockPath(cwd: string, sessionId: string): string {
   return join(sessionDir(cwd, sessionId), "session.lock")
 }
 
-/** Start a session daemon. `secure` runs the room instead of the coding daemon. */
-export function spawnDaemon(sessionId: string, kind?: "secure" | "ultra", env?: Record<string, string>, preset?: string): void {
+/** Start a session daemon. `ultra` runs a room instead of the coding daemon. */
+export function spawnDaemon(sessionId: string, kind?: "ultra", env?: Record<string, string>, preset?: string): void {
   const args = ["--daemon", "--session", sessionId]
-  if (kind === "secure") args.push("--kind", "secure")
   if (kind === "ultra") args.push("--kind", "ultra", "--preset", preset ?? "casual")
   const child = spawn(komaBin(), args, {
     detached: true,
@@ -222,31 +221,6 @@ export function daemonReleased(sessionId: string, cwd = process.cwd()): boolean 
   return true
 }
 
-/** Stop one daemon and start the other. The hold blocks `ensureDaemon` while the socket is empty. */
-export async function switchDaemon(sessionId: string, kind: "secure" | "coding", cwd = process.cwd()): Promise<void> {
-  holdDaemon(sessionId)
-  try {
-    await killSession(sessionId)
-    const deadline = Date.now() + 8000
-    while (!daemonReleased(sessionId, cwd)) {
-      if (Date.now() > deadline) throw new Error(`session ${sessionId} did not release its daemon`)
-      if (process.platform === "win32" && await probeSocket(socketPath(sessionId))) {
-        await Bun.sleep(50)
-        continue
-      }
-      await Bun.sleep(50)
-    }
-    spawnDaemon(sessionId, kind === "secure" ? "secure" : undefined)
-    const up = Date.now() + 8000
-    while (!(await probeSocket(socketPath(sessionId)))) {
-      if (Date.now() > up) throw new Error(`session daemon did not accept on ${socketPath(sessionId)}`)
-      await Bun.sleep(100)
-    }
-  } finally {
-    releaseDaemon(sessionId)
-  }
-}
-
 async function probeSocket(path: string): Promise<boolean> {
   if (process.platform !== "win32" && !existsSync(path)) return false
   return new Promise((resolve) => {
@@ -256,38 +230,6 @@ async function probeSocket(path: string): Promise<boolean> {
     socket.once("error", () => finish(false))
     socket.setTimeout(500, () => finish(false))
   })
-}
-
-/**
- * The secure room is its own daemon with its own session, named after the chat it came from.
- * The chat daemon keeps running beside it, so leaving the room does not stop the hunt.
- */
-export function roomSessionId(chatId: string): string {
-  return uuidV5Simple(NAMESPACE_OID, `secure-room:${chatId}`)
-}
-
-/** True while this chat's room daemon is accepting connections. */
-export function roomRunning(chatId: string): Promise<boolean> {
-  return probeSocket(socketPath(roomSessionId(chatId)))
-}
-
-/** Start the room daemon unless it is already up, and wait for it. Returns the room's session id. */
-export async function openRoom(chatId: string): Promise<string> {
-  const id = roomSessionId(chatId)
-  const path = socketPath(id)
-  if (await probeSocket(path)) return id
-  spawnDaemon(id, "secure", { KOMA_ROOM_PARENT: chatId })
-  const deadline = Date.now() + 12000
-  while (!(await probeSocket(path))) {
-    if (Date.now() > deadline) throw new Error(`the secure room did not accept on ${path}`)
-    await Bun.sleep(100)
-  }
-  return id
-}
-
-/** Stop this chat's room daemon. */
-export async function stopRoom(chatId: string): Promise<void> {
-  await killSession(roomSessionId(chatId))
 }
 
 /** The presets /ultra offers. The same ids the daemon compiles in. */

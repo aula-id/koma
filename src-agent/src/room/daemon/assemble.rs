@@ -6,7 +6,9 @@
 //! arguments, so it stays free of the daemon's `AppState`: the daemon builds
 //! the real seams, and tests pass fakes.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,7 +16,9 @@ use tokio::task::JoinHandle;
 
 use super::super::actor::{spawn_room_in, BuiltinHost, RoomConfig, RoomHandle};
 use super::super::lane::ModelClient;
-use super::super::registry::{overlay_dir_for, RegistryHandle};
+#[cfg(test)]
+use super::super::registry::overlay_dir_for;
+use super::super::registry::RegistryHandle;
 use super::super::ultra::layer::{retire_session_overlay, RouteInfo, UserSource};
 use super::super::ultra::preset_store::PresetStore;
 use super::super::shelf::Shelf;
@@ -37,6 +41,7 @@ pub struct RoomSession {
 impl RoomSession {
     /// Open the room for `session_dir` and start it. `model` and `builtins` are
     /// the live seams (or test fakes).
+    #[cfg(test)]
     pub fn open(
         session_dir: &Path,
         model: Arc<dyn ModelClient>,
@@ -49,6 +54,7 @@ impl RoomSession {
     /// [`open`](Self::open) with the registry template at `template` layered
     /// between the embedded files and the session overlay. The template is
     /// read once, here. `config` is passed to the room unchanged.
+    #[cfg(test)]
     pub fn open_with_template(
         session_dir: &Path,
         model: Arc<dyn ModelClient>,

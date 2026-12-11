@@ -63,7 +63,7 @@ pub trait Proposer: Send + Sync {
 }
 
 /// Where the daemon plugs the proposer in once its model book exists. Empty in a room that has no
-/// proposals (the shipping `/security` room), where the chief is offered neither tool.
+/// proposals (a room served without a preset, in tests), where the chief is offered neither tool.
 #[derive(Clone, Default)]
 pub struct ProposerSlot(Arc<OnceLock<Arc<dyn Proposer>>>);
 

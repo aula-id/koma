@@ -137,17 +137,6 @@ impl DaemonHub {
         }
     }
 
-    /// `/security` set `secure_handoff_pending`. Tell the OpenTUI client to take
-    /// the session. Legacy ignores this frame.
-    pub(in crate::app::runtime::event_loop::daemon) fn drain_secure_handoff(
-        &mut self,
-        state: &mut AppState,
-    ) {
-        if std::mem::take(&mut state.rest.secure_handoff_pending) {
-            self.send_to_controller(DaemonEvent::EnterSecure);
-        }
-    }
-
     /// `/ultra` set `ultra_handoff_pending`. Tell the OpenTUI client to open the room (or the
     /// picker). Legacy ignores this frame.
     pub(in crate::app::runtime::event_loop::daemon) fn drain_ultra_handoff(

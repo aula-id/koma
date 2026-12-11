@@ -1,6 +1,6 @@
 # /ultra architecture
 
-Status: describes the shipped `/ultra` code. `/ultra` is available to everyone. The live `/security` room is unchanged and is described in [ARCH_SECURITY.md](ARCH_SECURITY.md).
+Status: describes the shipped `/ultra` code. `/ultra` is available to everyone. The security preset is described in [ARCH_SECURITY.md](ARCH_SECURITY.md). The standalone `/security` command and its secure room are gone: security work lives in the `security` preset, and an old secure room left on disk is not read or moved.
 
 Section 7.5 (test gate, merge queue, conflicts, finish, land) and section 7.6 (`/tasks`) were checked against the code at M15. Where the code and the design differ, the code is right. Check them again before R.
 
@@ -51,14 +51,11 @@ The user's team for a preset lives outside any project, under `<data>/ultra/`:
   presets/<preset>/minions.toml    user-added minions
   budget.toml                      limits and concurrency, for every preset
   store.lock                       advisory lock, locked and never read or written
-  migrations.toml                  ledger of the one-time template migration
 ```
 
 `room/ultra/preset_store.rs` is the only writer. A write takes the OS lock on `store.lock`, re-reads the target and compares its sha256 with the revision the user's decision was based on, applies and validates strictly, writes a temp file beside the target and renames it over it. Readers never lock. `room/ultra/layer.rs` reads leniently: a bad entry is skipped with a warning, and a file that cannot be read keeps the last good registry, so a hand-edited file never empties a room. `UserSource` is the live poll, so a save in one room reaches other rooms and projects.
 
 `proposer.rs` carries the chief's `propose_minion` and `propose_model`, and the read-only `list_models`, `list_minions` (rows carry the effective `focus`) and `read_minion_brief` (a lane's full brief, or a built-in lane's role focus). These are compiled tools offered only to the chief of a room with a proposer, so non-chief lanes are refused. The chief also gets a "Your team" block (`Registry::roster_block`: lane id, kind, focus; at most 40 rows and 4 KB, then `+N more, see list_minions`; user text fenced). It is injected into the chief's user turn when its hash changes or the transcript is empty (`maybe_start_chief`), not written into the system prompt, so a team edit does not invalidate the cached prefix. A proposal is only a question: the one place that writes is the user's Decide on the room socket, and its default is No.
-
-`migrate.rs` moves the old `<data>/room` template into the security preset once, classifying every entry and recording the result in `migrations.toml`. It copies (`Mode::Copy`); `Mode::Rename` also moves the old template aside. `legacy.rs` moves a legacy secure room into `Ultra · Security` with idempotent, ordered steps. Its activation is wired in R.
 
 ## 5. Admission and budgets
 

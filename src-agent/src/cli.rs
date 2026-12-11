@@ -255,7 +255,7 @@ pub struct Opts {
     /// When `true`, write the Linux desktop entry or the macOS app bundle and
     /// exit (`koma launcher-install`). Hidden plumbing for `install.sh`.
     pub launcher_install: bool,
-    /// Daemon kind (`--kind <name>`). `Some("secure")` runs the room daemon
+    /// Daemon kind (`--kind <name>`). `Some("ultra")` runs a room daemon
     /// instead of the coding daemon. Absent on every coding launch.
     pub kind: Option<String>,
     /// The preset of an ultra room daemon (`--kind ultra --preset <p>`).
@@ -317,7 +317,7 @@ pub struct Opts {
     /// `koma mcp <list|get|add|add-json|remove|approve …>` — manage MCP servers. Short-
     /// circuited first in `main`, so server arguments such as `--local` stay inert.
     pub mcp: Option<crate::app::mcp::cli::McpCli>,
-    /// `koma room …`: read-only views of a secure-room session. Short-circuited
+    /// `koma room …`: read-only views of a room session. Short-circuited
     /// in `main` before the TUI (same pattern as `lsp`).
     pub room: Option<crate::room::cli::RoomCli>,
     /// `koma run …` headless one-shot against the default session-daemon path.

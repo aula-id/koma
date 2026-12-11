@@ -20,7 +20,6 @@ const COMMANDS: [string, string][] = [
   ["/internet", "Toggle internet mode (simple / full)"],
   ["/extension", "Manage extensions"],
   ["/store", "Browse and install extensions from the koma.run marketplace"],
-  ["/security", "Hand this session to the secure room"],
   ["/remote", "Manage remote SSH hosts and sessions"],
   ["/task", "Run an agent on a task, or open the sub-agents viewer (no args)"],
   ["/model", "Choose a role and switch its model (/model help for docs)"],

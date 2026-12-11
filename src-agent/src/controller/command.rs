@@ -40,7 +40,6 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "/store",
         "Browse and install extensions from the koma.run marketplace",
     ),
-    ("/security", "Hand this session to the secure room"),
     ("/ultra", "Open an ultra room: pick a team for this chat"),
     ("/remote", "Manage remote SSH hosts and sessions"),
     (
@@ -180,8 +179,6 @@ pub enum Command {
     Extensions(String),
     /// Open the `/store` koma.run extension marketplace browser.
     Store,
-    /// Open the `/security` daemon control panel.
-    Security,
     /// `/ultra`: open the preset picker or the remembered room.
     Ultra,
     /// Open the `/remote` host manager. Arguments are retained only so dispatch
@@ -293,7 +290,6 @@ pub fn parse(line: &str) -> Command {
         "mcp" => Command::Mcp,
         "extension" | "extensions" => Command::Extensions(rest.to_string()),
         "store" => Command::Store,
-        "security" => Command::Security,
         "ultra" => Command::Ultra,
         "remote" => Command::Remote(rest.to_string()),
         "task" => Command::Task(rest.to_string()),
