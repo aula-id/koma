@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import type { LaneInfo, LandDryRun, RepoLandRow, SwarmStatus, SwarmTask } from "./room-link.ts"
-import { activityParts, countRows, findLane, goalRows, loadRow, landCard, landOfferStep, landSpec, wrapSummary, phaseRows, taskMark, taskWord } from "./room-swarm.ts"
+import { activityParts, countRows, findLane, goalRows, loadRow, landCard, landOfferStep, landSpec, reduceOffer, wrapSummary, phaseRows, taskMark, taskWord } from "./room-swarm.ts"
 
 const lane = (avatar: string, over: Partial<LaneInfo> = {}): LaneInfo => ({
   avatar, display: avatar, alias: avatar.slice(-2).toUpperCase(), role: "coder", lane: "work", phase: "idle", task: "", started_ms: 0, last_event_ms: 0, steps: 0, last_tool: "", error: "", ...over,
@@ -216,4 +216,15 @@ test("the goal box prints the limits line under the load line", () => {
   expect(at).toBeGreaterThan(-1)
   expect(rows[at + 1]).toBe("coding 3/3 · live 4/5")
   expect(goalRows(s, 40).map((r) => r.text)).not.toContain("coding 3/3 · live 4/5")
+})
+
+test("reduceOffer opens on a new offer, keeps on a resend, closes on its own close and ignores a stale one", () => {
+  const frame = (token: string) => ({ type: "land_offer" as const, token, summary: `s-${token}` })
+  const opened = reduceOffer(null, frame("a"))
+  expect(opened).toEqual({ offer: { token: "a", summary: "s-a" }, askDry: true })
+  expect(reduceOffer(opened.offer, frame("a"))).toEqual({ offer: opened.offer, askDry: false })
+  expect(reduceOffer(opened.offer, frame("b"))).toEqual({ offer: { token: "b", summary: "s-b" }, askDry: true })
+  expect(reduceOffer(opened.offer, { type: "land_offer_closed", token: "zzz" })).toEqual({ offer: opened.offer, askDry: false })
+  expect(reduceOffer(opened.offer, { type: "land_offer_closed", token: "a" })).toEqual({ offer: null, askDry: false })
+  expect(reduceOffer(null, { type: "land_offer_closed", token: "a" })).toEqual({ offer: null, askDry: false })
 })

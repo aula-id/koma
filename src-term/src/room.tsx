@@ -28,7 +28,7 @@ import type { AdmissionGauge, WipeInfo } from "./room-link.ts"
 import { LaneView, LandOverlay, SwarmBody } from "./room-swarm.tsx"
 import { GoalOverlay } from "./room-goal.tsx"
 import { answerGoal, gitInitSpec } from "./room-goal.ts"
-import { activityParts, findLane, landOfferStep } from "./room-swarm.ts"
+import { activityParts, findLane, reduceOffer } from "./room-swarm.ts"
 import { casualWidths, changeRows, laneCard, swarmWidths, tooSmall } from "./room-agents.ts"
 import { UltraTooSmall } from "./room-agents.tsx"
 import { TasksView, type TasksData, type TasksIo } from "./room-tasks.tsx"
@@ -60,6 +60,7 @@ export function RoomScreen({
   ctrlC,
   entry,
   onPreset,
+  deps,
 }: {
   id: string
   theme: Theme
@@ -70,6 +71,8 @@ export function RoomScreen({
   entry?: { preset: string | null; legacy: boolean; cards: UltraCard[] }
   /** The preset the room runs, once chosen (the chat's mark). */
   onPreset?: (preset: string | null) => void
+  /** A test's way in: its own link and its own way of opening the room. Production passes none. */
+  deps?: { open?: (id: string, preset: string | null) => Promise<string>; makeLink?: (onFrame: (frame: RoomFrame) => void, onError: (text: string) => void) => RoomLink }
 }) {
   const [lines, setLines] = useState<Line[]>([])
   const [lanes, setLanes] = useState("")
@@ -156,7 +159,7 @@ export function RoomScreen({
 
   useEffect(() => {
     let dead = false
-    const room = new RoomLink(
+    const room = (deps?.makeLink ?? ((onFrame, onError) => new RoomLink(onFrame, onError)))(
       (frame) => {
         if (dead) return
         if (frame.type === "hello") setUltra(frame.kind === "ultra")
@@ -176,14 +179,14 @@ export function RoomScreen({
         }
         if (frame.type === "land_dry_run") { setDry(frame.dry); return }
         if (frame.type === "land_offer" || frame.type === "land_offer_closed") {
-          const step = landOfferStep(landOfferToken.current, frame)
-          if (step === "open" && frame.type === "land_offer") {
+          const next = reduceOffer(landOfferToken.current ? { token: landOfferToken.current, summary: "" } : null, frame)
+          if (next.askDry && next.offer) {
             // The same report as `/land`, asked for now; a resend of the same offer (a reconnect) keeps the answer in progress.
-            landOfferToken.current = frame.token
-            setLandOffer({ token: frame.token, summary: frame.summary })
+            landOfferToken.current = next.offer.token
+            setLandOffer(next.offer)
             setDry(null)
             room.landDryRun()
-          } else if (step === "close") {
+          } else if (!next.offer && landOfferToken.current) {
             landOfferToken.current = ""
             setLandOffer(null)
             setDry(null)
@@ -227,7 +230,7 @@ export function RoomScreen({
     )
     link.current = room
     if (ultraEntry && (!chosen || legacy !== "go")) return () => { dead = true; room.close() }
-    void (ultraEntry ? openUltraRoom(id, chosen!) : openRoom(id))
+    void (deps?.open ? deps.open(id, chosen) : ultraEntry ? openUltraRoom(id, chosen!) : openRoom(id))
       .then((roomId) => room.start(roomId))
       .then(() => { if (!dead) setReady(true) })
       .catch((error: unknown) => { if (!dead) { setFailed(true); setPhase(error instanceof Error ? error.message : String(error)) } })

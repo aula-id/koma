@@ -239,6 +239,14 @@ export function landOfferStep(current: string, frame: { type: "land_offer"; toke
   return current && (!frame.token || current === frame.token) ? "close" : "ignore"
 }
 
+/** What a land-offer frame does to the offer the screen holds: the offer after it, and whether to ask the daemon for the dry run now. */
+export function reduceOffer(current: { token: string; summary: string } | null, frame: { type: "land_offer"; token: string; summary: string } | { type: "land_offer_closed"; token: string }): { offer: { token: string; summary: string } | null; askDry: boolean } {
+  const step = landOfferStep(current?.token ?? "", frame)
+  if (step === "open" && frame.type === "land_offer") return { offer: { token: frame.token, summary: frame.summary }, askDry: true }
+  if (step === "close") return { offer: null, askDry: false }
+  return { offer: current, askDry: false }
+}
+
 /** The chief's summary wrapped to the overlay (it does not wrap itself), at most four lines. */
 export function wrapSummary(text: string, width = 76, max = 4): string[] {
   const out: string[] = []
