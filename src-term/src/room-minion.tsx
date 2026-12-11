@@ -454,7 +454,7 @@ export function MinionPanel({ theme, preset = "", prefill = null, onPrefilled = 
                       <input
                         value={form.focus}
                         focused
-                        width={64}
+                        width={Math.max(10, Math.min(64, width - 2 - 9 - 9 - 4))}
                         placeholder="e.g. frontend: React/TS, UI"
                         placeholderColor={theme.dim}
                         textColor={theme.fg}

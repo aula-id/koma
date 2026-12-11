@@ -351,9 +351,15 @@ pub fn put_plan(c: &PlanCtx<'_>) -> R<(Value, Vec<Effect>)> {
         if let Some(old) = existing.iter().find(|e| e.id == t.id).filter(|_| !replace) {
             // A task that is still waiting for a coder may change whom it prefers; a started one keeps what it had.
             if old.phase == phase::QUEUED && old.owner.is_none() {
-                if let Some(p) = &t.prefer {
-                    if store::meta_get(conn, &format!("{}{}", super::user::PREFER, t.id)).as_deref() != Some(p.as_str()) {
-                        store::meta_set(conn, &format!("{}{}", super::user::PREFER, t.id), p)?;
+                // The call names the task: what it says (or leaves out) is the new preference.
+                let named = incoming.iter().find(|i| i.id == t.id);
+                if let Some(n) = named {
+                    let key = format!("{}{}", super::user::PREFER, t.id);
+                    if store::meta_get(conn, &key) != n.prefer {
+                        match &n.prefer {
+                            Some(p) => store::meta_set(conn, &key, p)?,
+                            None => store::meta_del(conn, &key)?,
+                        }
                         store::meta_del(conn, &format!("{}{}", super::user::PREFER_WAIT, t.id))?;
                     }
                 }
@@ -368,6 +374,8 @@ pub fn put_plan(c: &PlanCtx<'_>) -> R<(Value, Vec<Effect>)> {
     }
     for (id, reason) in &drops {
         store::drop_task(conn, id, reason)?;
+        store::meta_del(conn, &format!("{}{}", super::user::PREFER, id))?;
+        store::meta_del(conn, &format!("{}{}", super::user::PREFER_WAIT, id))?;
     }
     target::lock(conn, &work.id)?;
 

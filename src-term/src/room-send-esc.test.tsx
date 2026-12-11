@@ -67,3 +67,36 @@ test("Esc twice still clears a typed draft", async () => {
   await act(async () => { await view.dispose() })
   expect(text).not.toContain("keepme")
 })
+
+test("Esc on the slash list does not bring back a sent message after the draft was once emptied by backspace", async () => {
+  const sent: string[] = []
+  const view = await mount(sent)
+  await act(async () => {
+    await view.mockInput.typeText("a")
+    view.mockInput.pressBackspace()
+    await view.mockInput.typeText("hello")
+    await Bun.sleep(30)
+  })
+  await key(() => view.mockInput.pressEnter())
+  expect(sent).toEqual(["hello"])
+  await type(view, "/")
+  expect(await frame(view)).toContain("/clear")
+  await key(() => view.mockInput.pressEscape())
+  const after = await frame(view)
+  await act(async () => { await view.dispose() })
+  expect(after).not.toContain("hello")
+})
+
+test("Esc on the slash list after a popup command ran does not bring back the last sent message", async () => {
+  const sent: string[] = []
+  const view = await mount(sent)
+  await type(view, "hello")
+  await key(() => view.mockInput.pressEnter())
+  await type(view, "/")
+  await key(() => view.mockInput.pressEnter())
+  await type(view, "/")
+  await key(() => view.mockInput.pressEscape())
+  const after = await frame(view)
+  await act(async () => { await view.dispose() })
+  expect(after).not.toContain("hello")
+})

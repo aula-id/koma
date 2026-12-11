@@ -62,7 +62,8 @@ impl Registry {
         let mut shown = 0;
         for id in &lanes {
             let focus = self.focus_of(id).unwrap_or_else(|| "-".to_string());
-            let row = format!("{id}  {}  {focus}", self.kind_label(id)).replace(['\r', '\n'], " ").replace("<<<", "<<").replace(">>>", ">>") + "\n";
+            let row = format!("{id}  {}  {focus}", self.kind_label(id)).replace(['\r', '\n'], " ");
+            let row = break_fences(&row) + "\n";
             let left = lanes.len() - shown - 1;
             let reserve = if left == 0 { 0 } else { more(left).len() };
             if shown >= ROSTER_MAX_ROWS || head.len() + body.len() + row.len() + close.len() + reserve > ROSTER_MAX_BYTES {
@@ -82,3 +83,36 @@ impl Registry {
 #[cfg(test)]
 #[path = "roster_tests.rs"]
 mod tests;
+
+/// Collapse every run of three or more `<` or `>` to two, so no fence marker survives.
+fn break_fences(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '<' || c == '>' {
+            let mut n = 1;
+            while chars.peek() == Some(&c) {
+                chars.next();
+                n += 1;
+            }
+            out.extend(std::iter::repeat_n(c, n.min(2)));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod fence_tests {
+    use super::break_fences;
+
+    #[test]
+    fn runs_of_fence_marks_never_survive() {
+        for s in ["a>>>>b", "a>>>>>b", "<<<<x", "<<<", ">>>", ">>>>>>>>"] {
+            let o = break_fences(s);
+            assert!(!o.contains("<<<") && !o.contains(">>>"), "{s} -> {o}");
+        }
+        assert_eq!(break_fences("a>>b<c"), "a>>b<c");
+    }
+}

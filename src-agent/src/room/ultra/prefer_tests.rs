@@ -17,6 +17,12 @@ fn task(id: &str, prefer: Option<&str>) -> Value {
     t
 }
 
+fn after_t1(id: &str, prefer: Option<&str>) -> Value {
+    let mut t = task(id, prefer);
+    t["depends_on"] = json!(["t1"]);
+    t
+}
+
 fn meta(r: &Rig, key: &str) -> Option<String> {
     conn_do(r, |c| Ok(store::meta_get(c, key)))
 }
@@ -132,4 +138,26 @@ fn a_new_plan_before_any_work_starts_clears_the_old_wishes_and_a_later_one_can_c
     ok(&again);
     assert_eq!(meta(&r, "prefer:t1"), None, "the replaced task takes its wish with it");
     assert_eq!(meta(&r, "prefer:t4"), None);
+}
+
+#[test]
+fn after_work_starts_a_queued_wish_can_be_cleared_and_a_started_one_is_kept() {
+    let mut r = planned("prefer-started", vec![task("t1", None), after_t1("t2", Some("coder-charlie"))]);
+    r.settle();
+    assert!(r.task("t1").owner.is_some() && r.task("t2").owner.is_none());
+    // t1 has started: a new wish for it is ignored. t2 is still queued: naming it without a wish clears it.
+    let out = r.plan_args(json!({ "key": "plan/g1", "goal": "ship it", "tasks": [task("t1", Some("coder-bob")), after_t1("t2", None)], "expected_revision": 1 }));
+    ok(&out);
+    assert_eq!(meta(&r, "prefer:t1"), None, "a started task keeps what it had");
+    assert_eq!(meta(&r, "prefer:t2"), None);
+    assert_eq!(meta(&r, "prefer_wait:t2"), None);
+}
+
+#[test]
+fn a_task_dropped_through_put_plan_leaves_no_wish_behind() {
+    let mut r = planned("prefer-drop", vec![task("t1", None), after_t1("t2", Some("coder-charlie"))]);
+    r.settle();
+    let out = r.plan_args(json!({ "key": "plan/g1", "goal": "ship it", "tasks": [task("t1", None)], "drop": [{ "id": "t2", "reason": "the user no longer wants this part" }], "expected_revision": 1 }));
+    ok(&out);
+    assert_eq!(meta(&r, "prefer:t2"), None);
 }

@@ -562,3 +562,16 @@ fn a_bad_focus_is_refused_on_the_focus_field_and_the_propose_card_carries_it() {
     let p = book.propose_minion_for(&d, true).expect("proposal");
     assert_eq!(p.note.draft["focus"], "web only");
 }
+
+#[test]
+fn a_huge_brief_is_cut_for_the_chief_and_flagged() {
+    let tmp = Tmp::new("brief-cap");
+    let book = book(&tmp, "security");
+    let text = format!("schema = 1\npreset = \"security\"\n[[minion]]\nid = \"red-big\"\nkind = \"red\"\ncreated = \"2026-01-01T00:00:00Z\"\nbrief = \"{}\"\n", "é".repeat(1 << 16));
+    write_store_file(&tmp, "security", "minions.toml", &text);
+    book.reload_registry();
+    let v: serde_json::Value = serde_json::from_str(&book.read_minion_brief_json("red-big").unwrap()).unwrap();
+    assert_eq!(v["truncated"], true);
+    assert_eq!(v["brief_bytes"], (1 << 16) * 2);
+    assert!(v["brief"].as_str().unwrap().len() <= 16 * 1024);
+}

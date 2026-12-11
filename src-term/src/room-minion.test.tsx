@@ -22,7 +22,7 @@ function pageOf(rows: MinionRow[], offset = 0, total = rows.length, ks = kinds):
 
 type Calls = { list: number[]; get: string[]; draft: MinionDraft[]; propose: MinionDraft[]; remove: string[]; decide: boolean[]; model: number; back: number; drop: number }
 
-async function panel(opts: { page?: MinionsPage; loaded?: MinionBrief | null; proposal?: Proposal | null; check?: DraftResult | null; height?: number } = {}) {
+async function panel(opts: { page?: MinionsPage; loaded?: MinionBrief | null; proposal?: Proposal | null; check?: DraftResult | null; height?: number; width?: number } = {}) {
   const calls: Calls = { list: [], get: [], draft: [], propose: [], remove: [], decide: [], model: 0, back: 0, drop: 0 }
   const page = opts.page ?? pageOf([...lineup, dana])
   function H() {
@@ -37,7 +37,7 @@ async function panel(opts: { page?: MinionsPage; loaded?: MinionBrief | null; pr
     )
   }
   let view!: Awaited<ReturnType<typeof testRender>>
-  await act(async () => { view = await testRender(<H />, { width: 100, height: opts.height ?? 30 }) })
+  await act(async () => { view = await testRender(<H />, { width: opts.width ?? 100, height: opts.height ?? 30 }) })
   const text = async () => { await act(async () => { await new Promise((r) => setTimeout(r, 40)); await view.renderOnce() }); return view.captureCharFrame() }
   const press = (k: string) => act(async () => {
     if (k === "\x1b") view.mockInput.pressEscape()
@@ -752,4 +752,19 @@ test("e on the room's minion card discards it and opens the /minion form with th
   expect(t).toContain("coder-mia")
   expect(t).toContain("Work   Strong")
   await act(async () => { await view.dispose() })
+})
+
+test("on a narrow terminal the focus row keeps its editing marker and a long focus does not break it", async () => {
+  const r = await panel({ width: 60 })
+  await r.press("a")
+  await r.type("mia")
+  await r.press("\r")
+  await r.press("up")
+  await r.press("\r")
+  await r.type("x".repeat(100))
+  const t = await r.text()
+  const row = t.split("\n").find((l) => l.includes("Focus")) ?? ""
+  expect(row).toContain("editing")
+  expect(row.length).toBeLessThanOrEqual(60)
+  await r.close()
 })
