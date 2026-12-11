@@ -3,6 +3,7 @@
 
 pub mod assemble;
 pub mod builtins;
+pub mod fallback;
 mod lane_state;
 mod skill_book;
 pub mod model_client;

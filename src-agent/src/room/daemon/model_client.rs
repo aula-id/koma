@@ -19,7 +19,7 @@ use crate::dto::openrouter::{ToolDef, ToolFunctionDef};
 use crate::model::app_config::AppConfig;
 use crate::model::settings::Settings;
 use crate::room::lane::{ModelClient, ModelReply, ModelRequest, ToolSpec, Usage};
-use crate::room::registry::LaneModel;
+use crate::room::registry::{LaneKind, LaneModel};
 use crate::service::openrouter::OpenRouterClient;
 use crate::service::StreamEvent;
 
@@ -34,6 +34,26 @@ pub struct ProviderModelClient {
     usage_session: Option<(String, String)>,
     /// Re-reads the app config from disk when a lane names a connection the snapshot lacks.
     reload: fn() -> AppConfig,
+    /// What a lane waits on when its model cannot be used. Without it such a call just fails.
+    gate: Option<Arc<super::fallback::FallbackGate>>,
+}
+
+/// Why a lane has no route to call.
+#[derive(Debug, PartialEq)]
+enum RouteFail {
+    /// The lane's model cannot be used: the free model is an option, with the user's yes.
+    Unusable(super::fallback::FallbackReason),
+    /// A fixed refusal (ClaudeAI (Plan)), or a model nobody knows by that name.
+    Refused(String),
+}
+
+impl RouteFail {
+    fn message(self) -> String {
+        match self {
+            Self::Refused(text) => text,
+            Self::Unusable(reason) => format!("The lane's model can't be used: {}.", reason.words()),
+        }
+    }
 }
 
 /// How a lane's spend is filed in the usage ledger: the Chief is the main role, a minion is a `sub:` role.
@@ -62,7 +82,13 @@ impl ProviderModelClient {
         settings_cap: u32,
         context_window: Option<u64>,
     ) -> Self {
-        Self { client, base, config, settings, settings_cap, context_window, usage_session: None, reload: AppConfig::load }
+        Self { client, base, config, settings, settings_cap, context_window, usage_session: None, reload: AppConfig::load, gate: None }
+    }
+
+    /// Hold a lane whose model cannot be used until the user decides what it runs on.
+    pub fn with_fallback(mut self, gate: Arc<super::fallback::FallbackGate>) -> Self {
+        self.gate = Some(gate);
+        self
     }
 
     /// Record every call into the usage ledger under this coding session.
@@ -77,6 +103,15 @@ impl ProviderModelClient {
     /// disk once, and if it is still missing the call fails. A connection that is ClaudeAI (Plan)
     /// is refused, and so is a model that only another connection knows.
     fn route_for(&self, model: &LaneModel) -> Result<Resolved, String> {
+        self.route_or_fail(model).map_err(|fail| match fail {
+            RouteFail::Unusable(super::fallback::FallbackReason::ProviderRemoved) => {
+                format!("the model's connection {} is no longer configured", model.provider.as_deref().unwrap_or_default())
+            }
+            other => other.message(),
+        })
+    }
+
+    fn route_or_fail(&self, model: &LaneModel) -> Result<Resolved, RouteFail> {
         let Some(provider) = model.provider.as_deref().map(str::trim).filter(|name| !name.is_empty()) else {
             let mut route = self.base.clone();
             if let Some(id) = &model.model {
@@ -87,30 +122,59 @@ impl ProviderModelClient {
             }
             return Ok(route);
         };
-        if crate::app::resolve::is_lane_connection(&self.config, provider) {
-            return self.named_route(&self.config, provider, model);
+        match self.named_route(&self.config, provider, model) {
+            Ok(route) => return Ok(route),
+            Err(RouteFail::Refused(text)) => return Err(RouteFail::Refused(text)),
+            Err(RouteFail::Unusable(_)) => {}
         }
+        // The snapshot may be old: a connection added, or a key entered, since the room started.
         let fresh = (self.reload)();
-        if crate::app::resolve::is_lane_connection(&fresh, provider) {
-            return self.named_route(&fresh, provider, model);
+        match self.named_route(&fresh, provider, model) {
+            Err(RouteFail::Unusable(_)) => Err(RouteFail::Unusable(
+                super::fallback::classify(&fresh, &self.settings, model).unwrap_or(super::fallback::FallbackReason::ProviderRemoved),
+            )),
+            other => other,
         }
-        Err(format!("the model's connection {provider} is no longer configured"))
     }
 
-    fn named_route(&self, config: &AppConfig, provider: &str, model: &LaneModel) -> Result<Resolved, String> {
+    fn named_route(&self, config: &AppConfig, provider: &str, model: &LaneModel) -> Result<Resolved, RouteFail> {
+        if let Some(reason) = super::fallback::classify(config, &self.settings, model) {
+            return Err(RouteFail::Unusable(reason));
+        }
         if crate::app::resolve::is_lane_plan_connection(config, provider) {
-            return Err(crate::room::ultra::PLAN_REFUSAL.to_string());
+            return Err(RouteFail::Refused(crate::room::ultra::PLAN_REFUSAL.to_string()));
         }
         let Some(mut resolved) =
             crate::app::resolve::resolve_lane_route(config, &self.settings, provider, model.model.as_deref())
         else {
             let want = model.model.as_deref().unwrap_or("its default model");
-            return Err(format!("The model {want} isn't one of the models of the connection {provider}."));
+            return Err(RouteFail::Refused(format!("The model {want} isn't one of the models of the connection {provider}.")));
         };
         if let Some(effort) = model.effort.as_deref().filter(|effort| !effort.is_empty()) {
             resolved.effort = effort.to_string();
         }
         Ok(resolved)
+    }
+
+    /// The route for a lane's call. A lane whose model cannot be used waits for the user's answer
+    /// instead of running anywhere else: on the free model if they keep it, on the model they pick otherwise.
+    async fn lane_route(&self, avatar: &str, lane: LaneKind, model: &LaneModel) -> Result<Resolved, String> {
+        let mut model = model.clone();
+        loop {
+            let reason = match self.route_or_fail(&model) {
+                Ok(route) => return Ok(route),
+                Err(RouteFail::Refused(text)) => return Err(text),
+                Err(RouteFail::Unusable(reason)) => reason,
+            };
+            let Some(gate) = &self.gate else { return Err(RouteFail::Unusable(reason).message()) };
+            match gate.hold(avatar, lane, &model, reason).await {
+                super::fallback::Held::Keep => {
+                    return Ok(crate::app::resolve::koma_free_lane_route(&(self.reload)(), &self.settings));
+                }
+                super::fallback::Held::Changed(next) => model = next,
+                super::fallback::Held::Refused(text) => return Err(text),
+            }
+        }
     }
 }
 
@@ -135,10 +199,6 @@ pub(super) fn wire_tools(tools: &[ToolSpec]) -> (Vec<String>, Vec<ToolDef>) {
 
 impl ModelClient for ProviderModelClient {
     fn stream<'a>(&'a self, request: ModelRequest) -> BoxFuture<'a, ModelReply> {
-        let route = match self.route_for(&request.model) {
-            Ok(route) => route,
-            Err(error) => return Box::pin(async move { ModelReply { error: Some(error), ..Default::default() } }),
-        };
         let client = Arc::clone(&self.client);
         let (advertise, defs) = wire_tools(&request.tools);
         let history = request.history;
@@ -153,7 +213,13 @@ impl ModelClient for ProviderModelClient {
         let settings = self.settings.clone();
         let settings_cap = self.settings_cap;
         let context_window = self.context_window;
+        let lane = request.lane;
+        let lane_model = request.model.clone();
         Box::pin(async move {
+            let route = match self.lane_route(&avatar, lane, &lane_model).await {
+                Ok(route) => route,
+                Err(error) => return ModelReply { error: Some(error), ..Default::default() },
+            };
             // DRSS: the same request shaping a coding session uses, from this
             // lane's own archive, so a long lane stays inside the window.
             let mut drss_active = false;
@@ -389,6 +455,57 @@ mod tests {
         let c = client(config, AppConfig::default);
         assert_eq!(c.route_for(&lane("c1", "c-1")).unwrap_err(), crate::room::ultra::PLAN_REFUSAL);
         assert!(c.route_for(&lane("xAI", "grok-4")).is_ok(), "other OAuth logins stay usable");
+    }
+
+    fn no_key_config() -> AppConfig {
+        let mut config = with_xai();
+        config.oauth_conns[0].access_token = String::new();
+        config
+    }
+
+    #[test]
+    fn a_connection_without_a_key_is_not_called() {
+        let c = client(no_key_config(), no_key_config);
+        let fail = c.route_or_fail(&lane("xAI", "grok-4")).unwrap_err();
+        assert_eq!(fail, RouteFail::Unusable(super::super::fallback::FallbackReason::NotSignedIn));
+        assert!(client(AppConfig::default(), AppConfig::default).route_or_fail(&lane("gone", "g")).is_err());
+        // A key entered since the room started is picked up from disk.
+        let healed = client(no_key_config(), with_xai).route_or_fail(&lane("xAI", "grok-4")).expect("usable after reload");
+        assert_eq!(healed.model_id, "grok-4");
+    }
+
+    #[tokio::test]
+    async fn an_unusable_lane_without_a_gate_fails_and_never_uses_the_free_model() {
+        let c = client(no_key_config(), no_key_config);
+        let error = c.lane_route("red", LaneKind::Work, &lane("xAI", "grok-4")).await.unwrap_err();
+        assert!(error.contains("can't be used"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_kept_free_model_routes_the_lane_to_koma_free_and_other_lanes_keep_their_model() {
+        let gate = super::super::fallback::FallbackGate::for_test(
+            Settings::default(),
+            no_key_config,
+            std::time::Duration::from_millis(10),
+            std::time::Duration::from_secs(60),
+        );
+        let _asker = gate.asker();
+        let c = client(no_key_config(), no_key_config).with_fallback(Arc::clone(&gate));
+        let held = {
+            let gate = Arc::clone(&gate);
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+                gate.keep_all();
+            })
+        };
+        let route = c.lane_route("red", LaneKind::Work, &lane("xAI", "grok-4")).await.expect("kept");
+        held.await.unwrap();
+        assert_eq!(route.api_type, crate::model::app_config::ApiType::KomaFree);
+        assert_eq!(route.model_id, crate::service::koma_free::KOMA_FREE_MODEL);
+        assert!(route.api_key.is_empty());
+        // A lane on a usable connection is not touched by the keep.
+        let ok = client(with_xai(), with_xai).with_fallback(gate);
+        assert_eq!(ok.lane_route("scout", LaneKind::Chat, &lane("xAI", "grok-4")).await.unwrap().model_id, "grok-4");
     }
 
     #[test]

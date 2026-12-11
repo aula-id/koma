@@ -22,6 +22,8 @@ pub struct ModelBook {
     /// Set for an ultra room: models are saved to the global store through proposals, and the
     /// session overlay above is never touched.
     ultra: Option<ultra_impl::UltraBook>,
+    /// What a lane waits on when its model cannot be used; set once by the daemon.
+    fallback: std::sync::OnceLock<Arc<super::fallback::FallbackGate>>,
 }
 
 fn collect_choices(config: &AppConfig, settings: &Settings) -> Vec<(ModelChoice, String)> {
@@ -51,7 +53,17 @@ fn collect_choices(config: &AppConfig, settings: &Settings) -> Vec<(ModelChoice,
 impl ModelBook {
     #[cfg(test)]
     pub fn new(config: &AppConfig, settings: &Settings, registry: Arc<RegistryHandle>, overlay: PathBuf) -> Self {
-        Self { choices: collect_choices(config, settings), registry, overlay, ultra: None }
+        Self { choices: collect_choices(config, settings), registry, overlay, ultra: None, fallback: Default::default() }
+    }
+
+    /// Connect the gate lanes wait on, and let it read what each lane runs.
+    pub fn set_fallback(&self, gate: Arc<super::fallback::FallbackGate>) {
+        gate.attach(Arc::clone(&self.registry));
+        let _ = self.fallback.set(gate);
+    }
+
+    pub fn fallback(&self) -> Option<&Arc<super::fallback::FallbackGate>> {
+        self.fallback.get()
     }
 
     pub fn choices(&self) -> Vec<ModelChoice> {

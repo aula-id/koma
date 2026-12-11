@@ -227,6 +227,23 @@ impl RouteInfo {
         Ok(())
     }
 
+    /// Why a choice is refused, told apart: Plan is a fixed rule, while a connection or model that
+    /// is gone is a fault the user can mend (the lane then asks before using the free model).
+    pub fn refusal(&self, lane: &LaneModel) -> Option<Refusal> {
+        let model = lane.model.as_deref().map(str::trim).filter(|m| !m.is_empty());
+        let conn = lane.provider.as_deref().map(str::trim).filter(|p| !p.is_empty()).map(|p| self.provider(p));
+        if matches!(conn, Some(None)) {
+            return Some(Refusal::ProviderGone);
+        }
+        if self.is_plan(lane) {
+            return Some(Refusal::Plan);
+        }
+        let conn = conn.flatten();
+        let want = model?;
+        let found = self.models.iter().any(|m| Self::matches(m, want) && conn.is_none_or(|c| m.provider_uuid == c.0));
+        (!found).then_some(Refusal::ModelGone)
+    }
+
     /// The first configured model that is not Plan.
     pub fn fallback(&self) -> Option<LaneModel> {
         self.models
@@ -263,6 +280,14 @@ impl RouteInfo {
     }
 }
 
+/// What [`RouteInfo::refusal`] found wrong with a stored choice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    Plan,
+    ProviderGone,
+    ModelGone,
+}
+
 fn model_ref(id: String, e: &ModelEntry) -> ModelRef {
     ModelRef {
         id,
@@ -273,8 +298,9 @@ fn model_ref(id: String, e: &ModelEntry) -> ModelRef {
     }
 }
 
-/// `base` with the stored models applied. A choice that breaks a rule (not configured, or Plan) is
-/// skipped with a warning and the lane keeps what is below it.
+/// `base` with the stored models applied. A choice that is Plan is skipped with a warning and the lane
+/// keeps what is below it. A choice whose connection or model was removed is kept, with a warning, so the
+/// lane holds and asks the user instead of silently running something else.
 pub fn apply_models(reg: &mut Registry, layer: &ModelsLayer, route: &RouteInfo, warnings: &mut Vec<String>) {
     for (id, models) in &layer.avatars {
         if reg.avatar(id).is_none() {
@@ -289,8 +315,14 @@ pub fn apply_models(reg: &mut Registry, layer: &ModelsLayer, route: &RouteInfo, 
                 continue;
             }
             if let Err(why) = route.check(choice) {
-                warnings.push(format!("Skipped {id} {name} model: {why}"));
-                continue;
+                // A model or connection that was removed stays on the lane, so the room can ask
+                // before it falls back to the free model. Plan is refused outright.
+                if matches!(route.refusal(choice), Some(Refusal::ProviderGone | Refusal::ModelGone)) {
+                    warnings.push(format!("{id} {name} model is unavailable: {why} The room asks before using another."));
+                } else {
+                    warnings.push(format!("Skipped {id} {name} model: {why}"));
+                    continue;
+                }
             }
             if let Some(a) = reg.avatars.get_mut(id) {
                 let slot = if kind == LaneKind::Chat { &mut a.chat } else { &mut a.work };

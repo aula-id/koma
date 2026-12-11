@@ -45,8 +45,11 @@ function ink(theme: Theme, tone: OverlayTone | undefined): string {
  * the keys while it is open. Taller than 60% of the screen and it scrolls (space, PgUp/PgDn).
  * `children` are extra rows (a brief, an editor) shown under the lines, `extra` is how many rows they take.
  */
-export function ConfirmOverlay({ theme, spec, onAnswer, children, extra = 0, active = true, tone = "accent" }: {
-  theme: Theme; spec: OverlaySpec; onAnswer: (yes: boolean) => void; children?: ReactNode; extra?: number; active?: boolean; tone?: "accent" | "warn"
+export function ConfirmOverlay({ theme, spec, onAnswer, onDismiss, children, extra = 0, active = true, tone = "accent" }: {
+  theme: Theme; spec: OverlaySpec; onAnswer: (yes: boolean) => void
+  /** When set, Esc calls this instead of answering No. */
+  onDismiss?: () => void
+  children?: ReactNode; extra?: number; active?: boolean; tone?: "accent" | "warn"
 }) {
   const { width, height } = useTerminalDimensions()
   const [offset, setOffset] = useState(0)
@@ -63,6 +66,7 @@ export function ConfirmOverlay({ theme, spec, onAnswer, children, extra = 0, act
       if (key.name === "pagedown") return setOffset(Math.min(max, offset + page))
       if (key.name === "pageup") return setOffset(Math.max(0, offset - page))
     }
+    if (onDismiss && key.name === "escape") return onDismiss()
     const step = overlayKey(yesOn, hasYes, key)
     // An answer leaves the highlight where it was: the caller may refuse it (a brief not read yet).
     if (step.answer === undefined) setYesOn(step.yes)

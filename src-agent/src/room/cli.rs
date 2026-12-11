@@ -412,6 +412,11 @@ mod attach {
                 }
             }
             RoomServer::Models { .. } => {}
+            RoomServer::Fallback { lanes } => {
+                for l in lanes {
+                    let _ = writeln!(out, "room: {} ({}) can't use {} and waits for your choice before using {}", l.display, l.lane, l.was, l.now);
+                }
+            }
             RoomServer::Notice { text } => { let _ = writeln!(out, "room: {text}"); }
             RoomServer::WipeSummary { .. } | RoomServer::WipeDone { .. } => {}
             RoomServer::Closed => {

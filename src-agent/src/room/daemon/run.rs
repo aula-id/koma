@@ -105,6 +105,7 @@ fn run_room_daemon(opts: crate::cli::Opts, preset: String) -> Result<()> {
 
     let context_window =
         (settings.context_window_limit > 0).then_some(settings.context_window_limit);
+    let fallback = super::fallback::FallbackGate::new(settings.clone());
     let model = Arc::new(
         ProviderModelClient::new(
             client,
@@ -114,7 +115,8 @@ fn run_room_daemon(opts: crate::cli::Opts, preset: String) -> Result<()> {
             settings.max_output_tokens,
             context_window,
         )
-        .with_usage(session_id.clone(), usage_pwd_hash.clone()),
+        .with_usage(session_id.clone(), usage_pwd_hash.clone())
+        .with_fallback(Arc::clone(&fallback)),
     );
     let idx = state.rest.foreground;
     let mut tool_ctx = build_tool_ctx(&state, idx);
@@ -186,6 +188,7 @@ fn run_room_daemon(opts: crate::cli::Opts, preset: String) -> Result<()> {
                     return Err(anyhow::anyhow!(e));
                 }
             };
+            book.set_fallback(Arc::clone(&fallback));
             // The remembered preset and the room's own record, written only now that the open worked.
             let parent_dir = parent_id.as_ref().and_then(|parent| crate::model::store::session_dir(&usage_pwd_hash, parent).ok());
             let _ = crate::room::ultra::entry::write_room_meta(&crate::room::room_db_path(&session_dir), &preset, parent_id.as_deref().unwrap_or(""));

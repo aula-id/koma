@@ -24,9 +24,10 @@ import { openUltraRoom, retireUltraRoom, stopUltraRoom } from "./paths.ts"
 import type { UltraCard } from "./protocol.ts"
 import { EMPTY_SHELF, FALLBACK_CARDS, clearSpec, escBacksOut, wipeFailure, wipeSplash } from "./ultra-pick.ts"
 import { PresetPicker } from "./ultra-pick.tsx"
-import type { AdmissionGauge, WipeInfo } from "./room-link.ts"
+import type { AdmissionGauge, FallbackLane, WipeInfo } from "./room-link.ts"
 import { LaneView, LandOverlay, SwarmBody } from "./room-swarm.tsx"
 import { GoalOverlay } from "./room-goal.tsx"
+import { fallbackChip, fallbackSpec, guidedLanes, guidedSummary, type GuidedLane } from "./room-fallback.ts"
 import { answerGoal, gitInitSpec } from "./room-goal.ts"
 import { activityParts, findLane, reduceOffer } from "./room-swarm.ts"
 import { casualWidths, changeRows, laneCard, swarmWidths, tooSmall } from "./room-agents.ts"
@@ -105,6 +106,9 @@ export function RoomScreen({
   const [checklist, setChecklist] = useState<ChecklistSlot[]>([])
   // The goal overlay (chief proposal or `/target`) and the git-init question, until answered.
   const [goal, setGoal] = useState<GoalPreview | null>(null)
+  // Lanes that wait for a choice between the free model and another one; Esc hides the question until the daemon asks again.
+  const [waiting, setWaiting] = useState<FallbackLane[]>([])
+  const [later, setLater] = useState(false)
   const [gitAsk, setGitAsk] = useState<GitInitAsk | null>(null)
   // How many repos the room has, as far as the daemon has said (0 = not known yet).
   const [repoCount, setRepoCount] = useState(0)
@@ -218,7 +222,7 @@ export function RoomScreen({
           if (frame.preview.available.length) { setRepoCount(frame.preview.available.length); setNoRepo(false) }
         } else if (frame.type === "goal_closed") setGoal((current) => current && (!frame.token || current.token === frame.token) ? null : current)
         else if (frame.type === "git_init_proposal") { setGitAsk(frame.ask); setNoRepo(true) }
-        applyFrame(frame, setLines, setLanes, setSwim, setShelf, setMap, setPhase, setCounts, setModels, setNotice, setRoster, setFlash, setInserted, setBrowse, setItem, setNotes)
+        applyFrame(frame, setLines, setLanes, setSwim, setShelf, setMap, setPhase, setCounts, setModels, setNotice, setRoster, setFlash, setInserted, setBrowse, setItem, setNotes, (lanes) => { setWaiting(lanes); setLater(false) })
       },
       (text) => { if (!dead && !leaving.current) setPhase(text) },
     )
@@ -368,6 +372,13 @@ export function RoomScreen({
       onBrowse={() => link.current?.browse()}
       onOpenItem={(key) => link.current?.open(key)}
       onStop={(who) => link.current?.stop(who)}
+      fallback={waiting.length > 0 ? {
+        lanes: waiting,
+        asking: !later,
+        onKeep: () => { setLater(true); link.current?.fallbackAck(true) },
+        onLater: () => { setLater(true); link.current?.fallbackAck(false) },
+        onDone: (answered, skipped) => { setNotice(guidedSummary(answered, skipped)); setFlash(guidedSummary(answered, skipped)) },
+      } : null}
       onOpenModels={() => link.current?.requestModels()}
       onSetModel={(avatar, lane, model) => { setNotice(""); link.current?.setModel(avatar, lane, model) }}
       hello={hello}
@@ -455,7 +466,7 @@ export type Roster = { table: LaneInfo[]; events: EventInfo[]; nowMs: number; li
 export type Panes = { lanes: string; swim: string; shelf: string; map: string } & Partial<Roster>
 
 /** The room, drawn from plain data. The screen above owns the link; this owns the layout. */
-export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScreen = () => {}, panes, counts, phase, draft, onDraft, onSend, models = { choices: [], lanes: [] }, notice = "", flash = "", inserted = null, onInserted = () => {}, onPaste = () => {}, onPasteImage = () => {}, onInterrupt = () => {}, onStop = () => {}, browse = null, item = null, notes, onBrowse = () => {}, onOpenItem = () => {}, onOpenModels = () => {}, onSetModel = () => {}, hello = null, checklist = [], goal = null, gitInit = null, repos = 0, noRepo = false, onAskTarget = () => {}, onGetChecklist = () => {}, ultra = false, proposal = null, onPropose = () => {}, onDecide = () => {}, onClear, budget = null, budgetCheck = null, spend = null, onOpenBudget = () => {}, onBudgetDraft = () => {}, onProposeBudget = () => {}, onGoalBudget = () => {}, minion = null, swarm, dry = null, onLandDry = () => {}, onLandAnswer = () => {}, landSummary = "", tasks, overlay = null }: {
+export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScreen = () => {}, panes, counts, phase, draft, onDraft, onSend, models = { choices: [], lanes: [] }, notice = "", flash = "", inserted = null, onInserted = () => {}, onPaste = () => {}, onPasteImage = () => {}, onInterrupt = () => {}, onStop = () => {}, browse = null, item = null, notes, onBrowse = () => {}, onOpenItem = () => {}, onOpenModels = () => {}, onSetModel = () => {}, hello = null, checklist = [], goal = null, gitInit = null, repos = 0, noRepo = false, onAskTarget = () => {}, onGetChecklist = () => {}, ultra = false, proposal = null, onPropose = () => {}, onDecide = () => {}, onClear, budget = null, budgetCheck = null, spend = null, onOpenBudget = () => {}, onBudgetDraft = () => {}, onProposeBudget = () => {}, onGoalBudget = () => {}, minion = null, swarm, dry = null, onLandDry = () => {}, onLandAnswer = () => {}, landSummary = "", tasks, overlay = null, fallback = null }: {
   theme: Theme
   syntaxStyle?: SyntaxStyle
   lines: Line[]
@@ -532,6 +543,8 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   tasks?: { data: TasksData; io: TasksIo }
   /** A confirm the screen opens (`/clear`): drawn full width just above the composer, and it owns the keys until answered. */
   overlay?: { spec: OverlaySpec; onAnswer: (yes: boolean) => void } | null
+  /** Lanes that cannot use their model and wait for the user: keep the free model, pick another (the walk), or ask later (Esc). */
+  fallback?: { lanes: FallbackLane[]; asking: boolean; onKeep: () => void; onLater: () => void; onDone: (answered: number, skipped: number) => void } | null
   /** The `/minion` panel's data and calls. None: the room has no such panel. */
   minion?: {
     page: MinionsPage | null
@@ -581,6 +594,8 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   const tick = useSpinner(coded && (working || activity.length > 0))
   useIdleCollect(() => !working, IDLE_COLLECT_MS)
   const [full, setFull] = useState<FullView | null>(null)
+  // The walk through the lanes that wait for a model; its lanes are fixed when it starts.
+  const [walk, setWalk] = useState<GuidedLane[] | null>(null)
   // A minion proposal the user chose to edit by hand: the form opens with its draft.
   const [prefill, setPrefill] = useState<MinionDraft | null>(null)
   const editProposal = () => {
@@ -596,12 +611,19 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   // Every yes/no outside a panel is one overlay above the composer (spec section 5). A panel (budget, model, minion, tasks) shows its own.
   const saveOpen = Boolean(proposal) && (proposal!.what === "goal_budget" ? full !== "budget" : ultra && full !== "budget" && full !== "model" && full !== "minion")
   const landOpen = Boolean(dry) && swarmLayout && full !== "tasks"
+  const fallbackOpen = Boolean(fallback) && fallback!.asking && fallback!.lanes.length > 0 && full === null && !proposal
   const overlayNode: ReactNode = overlay
     ? <ConfirmOverlay theme={theme} spec={overlay.spec} onAnswer={overlay.onAnswer} />
     : goal && swarmLayout ? <GoalOverlay theme={theme} preview={goal.preview} onDraft={goal.onDraft} onAnswer={goal.onAnswer} />
     : gitInit && swarmLayout ? <ConfirmOverlay theme={theme} spec={gitInitSpec(gitInit.ask)} onAnswer={gitInit.onAnswer} />
     : saveOpen ? <SaveOverlay theme={theme} proposal={proposal!} onAnswer={onDecide} onEdit={minion ? editProposal : undefined} />
     : landOpen ? <LandOverlay dry={dry!} theme={theme} onAnswer={onLandAnswer} summary={landSummary} />
+    : fallbackOpen ? <ConfirmOverlay theme={theme} tone="warn" spec={fallbackSpec(fallback!.lanes)} onDismiss={fallback!.onLater} onAnswer={(keep) => {
+        if (keep) return fallback!.onKeep()
+        setWalk(guidedLanes(fallback!.lanes))
+        onOpenModels()
+        setFull("model")
+      }} />
     : null
   const [popup, setPopup] = useState<PopupState>(CLOSED)
   const options = popupView(draft, popup, vocab.roster)
@@ -789,13 +811,15 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   const banner = ultra ? spend?.banner ?? null : null
   const spendInk = banner?.tone === "hard" ? theme.error : banner?.tone === "soft" ? theme.warn : theme.dim
   const withChatLine = (status: { text: string; color: string }) => ({ text: chatLine(status.text, headSpend, chat ? limitsText : ""), color: banner && headSpend ? spendInk : status.color })
+  const chip = fallbackChip(fallback?.lanes ?? [])
+  const withChip = (status: { text: string; color: string }) => chip ? { text: [status.text, chip].filter(Boolean).join(" · "), color: theme.warn } : status
   const withSpend = (status: { text: string; color: string }) => headSpend ? { text: [status.text, headSpend].filter(Boolean).join(" · "), color: banner ? spendInk : status.color } : status
   const view = full
   if (view === "budget") {
     return <BudgetPanel theme={theme} view={budget} check={budgetCheck} proposal={proposal} onDraft={onBudgetDraft} onSave={onProposeBudget} onDecide={onDecide} onBack={() => setFull(null)} />
   }
   if (view === "model") {
-    return <ModelPicker theme={theme} choices={models.choices} lanes={models.lanes} notice={notice} onSet={onSetModel} onBack={() => setFull(null)} ultra={ultra} proposal={proposal} onPropose={onPropose} onDecide={onDecide} />
+    return <ModelPicker theme={theme} choices={models.choices} lanes={models.lanes} notice={notice} onSet={onSetModel} onBack={() => { if (walk) fallback?.onLater(); setWalk(null); setFull(null) }} ultra={ultra} proposal={proposal} onPropose={onPropose} onDecide={onDecide} guided={walk ? { lanes: walk, onDone: (answered, skipped) => { setWalk(null); setFull(null); fallback?.onDone(answered, skipped) } } : undefined} />
   }
   if (view === "minion" && minion) {
     return (
@@ -925,7 +949,7 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
           </box>
         }
         hint={hint ? { text: hint, color: theme.warn } : flash ? { text: flash, color: theme.warn } : banner && !coded ? { text: banner.text, color: spendInk } : null}
-        status={escNotice ? { text: "Esc again clears the draft", color: theme.warn } : ready ? (coded ? withChatLine(chatStatus(checklist, theme)) : withSpend({ text: `${tally(counts, width - 4 >= 70)}${mark}`, color: theme.success })) : { text: phase, color: phase === "the room closed" ? theme.warn : theme.dim }}
+        status={escNotice ? { text: "Esc again clears the draft", color: theme.warn } : ready ? (coded ? withChip(withChatLine(chatStatus(checklist, theme))) : withChip(withSpend({ text: `${tally(counts, width - 4 >= 70)}${mark}`, color: theme.success }))) : { text: phase, color: phase === "the room closed" ? theme.warn : theme.dim }}
         popupOpen={options.open && !overlayNode}
         popup={options.open && !overlayNode ? (
           <SuggestPopup
@@ -1319,6 +1343,7 @@ function applyFrame(
   setBrowse: (data: BrowseData) => void,
   setItem: (item: OpenItem) => void,
   setNotes: (notes: NoteRow[]) => void,
+  setFallback: (lanes: FallbackLane[]) => void,
 ): void {
   switch (frame.type) {
     case "hello":
@@ -1340,6 +1365,9 @@ function applyFrame(
       break
     case "models":
       setModels({ choices: frame.choices, lanes: frame.lanes })
+      break
+    case "fallback":
+      setFallback(frame.lanes)
       break
     case "notice":
       setNotice(frame.text)

@@ -174,7 +174,8 @@ fn a_hand_edited_file_with_bad_entries_loads_the_good_ones() {
     let handle = registry(&tmp, "security", false);
     let reg = handle.current();
     assert_eq!(reg.lane_model("reviewer", LaneKind::Work).model.as_deref(), Some("m1"));
-    assert_eq!(reg.lane_model("chief", LaneKind::Chat).model, None);
+    // A connection that is gone stays on the lane so the room asks before using another model.
+    assert_eq!(reg.lane_model("chief", LaneKind::Chat).provider.as_deref(), Some("nope"));
     let warnings = handle.report().warnings;
     for needle in ["ghost", "chief work", "chief chat", "red"] {
         assert!(warnings.iter().any(|w| w.contains(needle)), "{needle}: {warnings:?}");

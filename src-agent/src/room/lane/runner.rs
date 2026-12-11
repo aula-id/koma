@@ -53,6 +53,8 @@ pub type DeltaSink = Arc<dyn Fn(Delta) + Send + Sync>;
 pub struct ModelRequest {
     /// Whose lane this is, so its spend is recorded under its name.
     pub avatar: String,
+    /// Which of the avatar's lanes this is.
+    pub lane: LaneKind,
     pub history: Vec<ChatMessage>,
     pub tools: Vec<ToolSpec>,
     pub model: LaneModel,
@@ -246,6 +248,7 @@ pub async fn run_lane(
         let reply = model
             .stream(ModelRequest {
                 avatar: config.avatar.clone(),
+                lane: config.kind,
                 history: convo.history.clone(),
                 tools: advertised.clone(),
                 model: config.model.clone(),

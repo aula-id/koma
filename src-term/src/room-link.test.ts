@@ -59,7 +59,7 @@ test("a message sent before the daemon answers is delivered once it connects", a
   await Bun.sleep(60)
   link.close()
   server.close()
-  expect(got).toEqual(["hello", { user: { text: "first words" } }, { paste: { text: "pasted" } }])
+  expect(got).toEqual(["hello", "fallback_ready", { user: { text: "first words" } }, { paste: { text: "pasted" } }])
 })
 
 test("a hello from an older daemon is the bare kind; a newer one names its layout, commands and roster", () => {
@@ -116,7 +116,7 @@ test("proposeModel and decide send their frames, queued until the daemon connect
   link.close()
   server.close()
   expect(got).toEqual([
-    "hello",
+    "hello", "fallback_ready",
     { propose_model: { avatar: "chief", lane: "chat", choice: "m1" } },
     { propose_model: { avatar: "chief", lane: "chat", choice: "" } },
     { decide: { id: "p1", yes: true, base_revision: "ab12" } },
@@ -170,7 +170,7 @@ test("landPreview and land send their frames", async () => {
   await Bun.sleep(60)
   link.close()
   server.close()
-  expect(got).toEqual(["hello", "land_preview", { land: { token: "l1-2" } }])
+  expect(got).toEqual(["hello", "fallback_ready", "land_preview", { land: { token: "l1-2" } }])
 })
 
 test("the /tasks user frames send exactly the shapes the daemon reads", async () => {
@@ -200,7 +200,7 @@ test("the /tasks user frames send exactly the shapes the daemon reads", async ()
   link.close()
   server.close()
   expect(got).toEqual([
-    "hello", "land_dry_run", { hold_task: { task: "t1" } }, { resume_task: { task: "t1" } }, "hold_goal", "resume_goal",
+    "hello", "fallback_ready", "land_dry_run", { hold_task: { task: "t1" } }, { resume_task: { task: "t1" } }, "hold_goal", "resume_goal",
     { drop_task: { task: "t2", reason: "wrong plan" } }, { drop_goal: { reason: "all of it" } }, { retry_task: { task: "t3", note: "use v2" } },
     { task_diff: { task: "t1" } }, { task_diff: { task: "t1", round: 2 } }, { task_why: { task: "t1" } },
   ])

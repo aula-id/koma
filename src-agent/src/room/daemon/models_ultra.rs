@@ -147,7 +147,7 @@ impl ModelBook {
                 choice.reason = Some(PLAN_REFUSAL.to_string());
             }
         }
-        Ok(Self { choices, registry, overlay: std::path::PathBuf::new(), ultra: Some(UltraBook::default()) })
+        Ok(Self { choices, registry, overlay: std::path::PathBuf::new(), ultra: Some(UltraBook::default()), fallback: Default::default() })
     }
 
     /// [`ModelBook::ultra`], plugged into `slot` so the room's chief is offered the five tools

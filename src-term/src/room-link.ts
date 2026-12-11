@@ -18,6 +18,7 @@ export type RoomFrame =
   | { type: "draft_check"; ok: boolean; errors: FieldError[]; alias?: string; id?: string }
   | { type: "models"; choices: ModelChoice[]; lanes: LaneRow[] }
   | { type: "notice"; text: string }
+  | { type: "fallback"; lanes: FallbackLane[] }
   | ({ type: "proposal" } & Proposal)
   | { type: "proposal_closed"; id: string; outcome: string }
   | ({ type: "minions" } & MinionsPage)
@@ -406,6 +407,9 @@ export type FieldError = { field: string; text: string }
 /** One milestone on the timeline. */
 export type EventInfo = { at_ms: number; avatar: string; marker: string; label: string }
 
+/** A lane whose model cannot be used and that would run on `now` (the free model) if the user agreed. `reason` is a code: provider_removed, model_removed, no_key, not_signed_in. */
+export type FallbackLane = { avatar: string; display: string; lane: string; was: string; reason: string; now: string }
+
 /** A model registered in the coding agent. `available: false` rows (ClaudeAI (Plan) in /ultra) are listed but cannot be picked. */
 export type ModelChoice = { id: string; name: string; model_id: string; provider: string; available?: boolean; reason?: string }
 /**
@@ -713,6 +717,17 @@ export function parseRoomFrame(value: unknown): RoomFrame | null {
   if (wipeDone) return { type: "wipe_done", token: String(wipeDone.token ?? "") }
   const notice = body("notice")
   if (notice) return { type: "notice", text: String(notice.text ?? "") }
+  const fallback = body("fallback")
+  if (fallback) {
+    const lanes = Array.isArray(fallback.lanes) ? fallback.lanes as Record<string, unknown>[] : []
+    return {
+      type: "fallback",
+      lanes: lanes.map((l) => ({
+        avatar: String(l.avatar ?? ""), display: String(l.display ?? ""), lane: String(l.lane ?? ""),
+        was: String(l.was ?? ""), reason: String(l.reason ?? ""), now: String(l.now ?? ""),
+      })),
+    }
+  }
   if ("closed" in record) return { type: "closed" }
   return null
 }
@@ -747,6 +762,8 @@ export class RoomLink {
     socket.on("error", (error) => { if (!this.closed) this.onError(error.message) })
     this.connected = true
     socket.write(encodeFrame("hello"))
+    // This terminal can put the free-model question to the user.
+    socket.write(encodeFrame("fallback_ready"))
     const waiting = this.outbox
     this.outbox = []
     for (const request of waiting) this.send(request)
@@ -794,6 +811,16 @@ export class RoomLink {
   /** `/stop red` cuts off that specialist's lanes; `all` cuts off every lane. */
   stop(avatar: string): void {
     this.send({ control: { command: { stop: { avatar } } } })
+  }
+
+  /** Tell the daemon this terminal can ask the user about a lane that would use the free model. Without it such a lane fails instead of waiting. */
+  fallbackReady(): void {
+    this.send("fallback_ready")
+  }
+
+  /** `keep` true: the listed lanes run on the free model for this room session. False asks again later. */
+  fallbackAck(keep: boolean): void {
+    this.send({ fallback_ack: { keep } })
   }
 
   requestModels(): void {

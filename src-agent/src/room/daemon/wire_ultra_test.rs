@@ -677,3 +677,63 @@ async fn the_goal_frames_reach_the_actor_as_user_messages() {
     );
     bench.stop();
 }
+
+fn keyed_config() -> crate::model::app_config::AppConfig {
+    let mut config = config();
+    config.providers[0].api_key = "sk-test".into();
+    config
+}
+
+#[tokio::test]
+async fn a_lane_that_would_fall_back_is_shown_held_and_a_keep_clears_it() {
+    let tmp = Tmp::new("wire-fallback");
+    write_store_file(&tmp, "security", "models.toml", "schema = 1\n[avatar.red.work]\nprovider = \"gone\"\nmodel = \"m1\"\n");
+    let book = Arc::new(super::super::models::ModelBook::ultra(&keyed_config(), &crate::model::settings::Settings::default(), registry(&tmp, "security", false)).expect("book"));
+    let gate = super::super::fallback::FallbackGate::for_test(
+        crate::model::settings::Settings::default(),
+        keyed_config,
+        Duration::from_millis(20),
+        Duration::from_secs(60),
+    );
+    book.set_fallback(gate);
+    let bench = bench_with(tmp.path().to_path_buf(), book);
+    let (mut r, mut w, mut reader, welcome) = bench.attach_hello().await;
+    let RoomServer::Hello { features, .. } = welcome else { panic!("hello") };
+    assert!(features.iter().any(|f| f == "fallback"));
+    let RoomServer::Fallback { lanes } = next_matching(&mut r, &mut reader, |f| matches!(f, RoomServer::Fallback { .. })).await else { unreachable!() };
+    assert_eq!(lanes.len(), 1);
+    assert_eq!((lanes[0].avatar.as_str(), lanes[0].lane.as_str(), lanes[0].reason.as_str(), lanes[0].now.as_str()), ("red", "work", "provider_removed", "koma/apple"));
+    // Ask later changes nothing; a keep answers it for this room.
+    write(&mut w, &RoomClient::FallbackAck { keep: false }).await;
+    write(&mut w, &RoomClient::FallbackReady).await;
+    write(&mut w, &RoomClient::FallbackAck { keep: true }).await;
+    let cleared = loop {
+        let RoomServer::Fallback { lanes } = next_matching(&mut r, &mut reader, |f| matches!(f, RoomServer::Fallback { .. })).await else { unreachable!() };
+        if lanes.is_empty() {
+            break lanes;
+        }
+    };
+    assert!(cleared.is_empty());
+    bench.stop();
+}
+
+#[test]
+fn the_claudeai_credit_login_stays_unavailable_for_every_lane() {
+    let tmp = Tmp::new("wire-credit");
+    let mut config = config();
+    config.oauth_conns.push(crate::model::app_config::OAuthConn {
+        uuid: "c1".into(),
+        name: "ClaudeAI (Credit)".into(),
+        provider: crate::model::app_config::OAuthProvider::ClaudeAI,
+        ..Default::default()
+    });
+    config.models.push(serde_json::from_value(serde_json::json!({"uuid": "mc", "name": "CreditM", "model_id": "c-1", "provider_uuid": "c1"})).unwrap());
+    let route = Arc::new(crate::room::ultra::layer::RouteInfo::from_config(&config, &crate::model::settings::Settings::default(), false));
+    let handle = Arc::new(
+        crate::room::registry::RegistryHandle::for_user_layer("security", crate::room::ultra::layer::UserSource::new(store(&tmp, "security"), route)).expect("registry"),
+    );
+    let book = super::super::models::ModelBook::ultra(&config, &crate::model::settings::Settings::default(), handle).expect("book");
+    let credit = book.choices().into_iter().find(|c| c.name == "CreditM").expect("row");
+    assert!(!credit.available);
+    assert_eq!(credit.reason.as_deref(), Some(PLAN_REFUSAL));
+}
