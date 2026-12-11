@@ -10,7 +10,7 @@ import { syntaxStyles } from "./syntax.ts"
 import { capLines, forSide, mountedFrom, reduceLines, say, teamCount, userCount, type Item, type Line, type Screen } from "./room-turns.ts"
 import { saveScreen, savedScreen, splitLayout } from "./room-screen.ts"
 import { RoomLink, type BudgetEdit, type BudgetView, type FieldError, type SpendInfo, type ChecklistSlot, type DraftError, type DraftResult, type EventInfo, type HelloInfo, type LaneInfo, type LandDryRun, type LaneRow, type MinionBrief, type MinionDraft, type MinionsPage, type ModelChoice, type NoteRow, type Proposal, type RoomFrame, type SwarmStatus, type GitInitAsk, type GoalPreview, type TaskAction, type TaskDiff, type TaskWhy } from "./room-link.ts"
-import { busySummary, clip, eventCells, gaugeLine, laneCells, laneHeader, phaseMark, standing } from "./room-status.ts"
+import { busySummary, chatLine, clip, eventCells, gaugeLine, laneCells, laneHeader, phaseMark, standing } from "./room-status.ts"
 import { classify } from "./room-suggest.ts"
 import { paletteWindowRows } from "./palette.ts"
 import { ModelPicker } from "./room-model.tsx"
@@ -802,7 +802,7 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   const headSpend = ultra ? spendLabel(spend) : ""
   const banner = ultra ? spend?.banner ?? null : null
   const spendInk = banner?.tone === "hard" ? theme.error : banner?.tone === "soft" ? theme.warn : theme.dim
-  const withLimits = (status: { text: string; color: string }) => chat && limitsText ? { text: [status.text, limitsText].filter(Boolean).join(" · "), color: status.color } : status
+  const withChatLine = (status: { text: string; color: string }) => ({ text: chatLine(status.text, headSpend, chat ? limitsText : ""), color: banner && headSpend ? spendInk : status.color })
   const withSpend = (status: { text: string; color: string }) => headSpend ? { text: [status.text, headSpend].filter(Boolean).join(" · "), color: banner ? spendInk : status.color } : status
   const view = full
   if (view === "budget") {
@@ -939,7 +939,7 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
           </box>
         }
         hint={hint ? { text: hint, color: theme.warn } : flash ? { text: flash, color: theme.warn } : banner && !coded ? { text: banner.text, color: spendInk } : null}
-        status={escNotice ? { text: "Esc again clears the draft", color: theme.warn } : ready ? withSpend(coded ? withLimits(chatStatus(checklist, theme)) : { text: `${tally(counts, width - 4 >= 70)}${mark}`, color: theme.success }) : { text: phase, color: phase === "the room closed" ? theme.warn : theme.dim }}
+        status={escNotice ? { text: "Esc again clears the draft", color: theme.warn } : ready ? (coded ? withChatLine(chatStatus(checklist, theme)) : withSpend({ text: `${tally(counts, width - 4 >= 70)}${mark}`, color: theme.success })) : { text: phase, color: phase === "the room closed" ? theme.warn : theme.dim }}
         popupOpen={options.open && !overlayNode}
         popup={options.open && !overlayNode ? (
           <SuggestPopup

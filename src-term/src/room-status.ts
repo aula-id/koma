@@ -105,6 +105,13 @@ export function laneHeader(width: number): string {
   return parts.join("")
 }
 
+/** The chat status text: checklist, then spend, then limits. */
+export function chatLine(checklist: string, spend: string, limits: string): string {
+  // The composer clips from the right, so the most urgent part goes first: a budget warning
+  // outlives the limits line on a narrow terminal.
+  return [checklist, spend, limits].filter(Boolean).join(" · ")
+}
+
 /**
  * `coding 1/1 · live 2/3`: the limits behind a waiting lane. Shown only while a lane waits or coding
  * is at its limit, so a free-looking live slot is explained; empty otherwise.

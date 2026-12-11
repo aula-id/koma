@@ -1443,9 +1443,10 @@ pub(crate) fn add_waiting(work: &mut Value, view: &crate::room::actor::admission
     }
 }
 
-/// Say why a queued, unowned task has not started: the dependencies it waits for, or no free coder
-/// (with the coding lanes when they are full). The stepper's own gate leaves such a task `queued`
-/// with no reason of its own. Only tasks of a preset with tasks are touched.
+/// Say why a queued, unowned task has not started: the dependencies it waits for, or the coding
+/// lanes when they are full. Anything else (no integration head yet, a cleanup still running, no
+/// idle coder) is not known here, so the note stays neutral. The stepper's own gate leaves such a
+/// task `queued` with no reason of its own. Only tasks of a preset with tasks are touched.
 pub(crate) fn add_task_notes(status: &mut Value, view: &crate::room::actor::admission::AdmissionView) {
     let Some(tasks) = status.get_mut("tasks").and_then(Value::as_array_mut) else { return };
     let integrated: Vec<String> =
@@ -1461,9 +1462,9 @@ pub(crate) fn add_task_notes(status: &mut Value, view: &crate::room::actor::admi
         let note = if !unmet.is_empty() {
             format!("waiting for dependencies {}", unmet.join(","))
         } else if let (true, Some(p)) = (view.published, view.parallel_code.filter(|p| view.running_code >= *p)) {
-            format!("waiting for a free coder: coding lanes {}/{p}", view.running_code)
+            format!("queued; coding lanes full {}/{p}", view.running_code)
         } else {
-            "waiting for a free coder".to_string()
+            "queued; not yet picked up".to_string()
         };
         t["note"] = json!(note);
     }
@@ -1489,14 +1490,14 @@ mod waiting_note_tests {
         ] });
         add_task_notes(&mut status, &view(3));
         let note = |i: usize| status["tasks"][i]["note"].as_str().map(str::to_string);
-        assert_eq!(note(1).as_deref(), Some("waiting for a free coder: coding lanes 3/3"));
+        assert_eq!(note(1).as_deref(), Some("queued; coding lanes full 3/3"));
         assert_eq!(note(2).as_deref(), Some("waiting for dependencies t4"));
         assert_eq!(note(0), None);
         assert_eq!(note(3), None, "an owned task is not waiting");
         assert_eq!(note(4), None, "a held task says held already");
         let mut free = json!({ "tasks": [{ "id": "t2", "phase": "queued", "owner": null, "depends_on": [] }] });
         add_task_notes(&mut free, &view(1));
-        assert_eq!(free["tasks"][0]["note"], "waiting for a free coder");
+        assert_eq!(free["tasks"][0]["note"], "queued; not yet picked up", "no claim about a coder the stepper gates may be the cause of");
         let mut none = json!({ "work": {} });
         add_task_notes(&mut none, &view(1));
     }

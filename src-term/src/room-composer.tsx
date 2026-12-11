@@ -124,10 +124,23 @@ export function RoomComposer({
     }
   })
   const chips = attachmentsIn(draft)
+  // What the box reported and the screen has not handed back yet, oldest first. A draft found
+  // in it with newer reports behind it is the screen catching up with typing: not a change to show.
+  const pending = useRef<string[]>([])
   useEffect(() => {
     const current = area.current
-    if (!current || current.plainText === draft) return
+    if (!current) return
+    const queue = pending.current
+    const seen = queue.lastIndexOf(draft)
+    if (seen >= 0) {
+      queue.splice(0, seen + 1)
+      if (queue.length > 0) return
+    } else {
+      queue.length = 0
+    }
+    if (current.plainText === draft) return
     current.setText(draft)
+    queue.length = 0
     setCaretChar(current, Infinity)
     setLines(Math.max(1, draft.split("\n").length))
   }, [draft])
@@ -197,6 +210,8 @@ export function RoomComposer({
             keyBindings={keys}
             onContentChange={() => {
               const text = area.current?.plainText ?? ""
+              pending.current.push(text)
+              if (pending.current.length > 64) pending.current.shift()
               draftRef.current(text)
             }}
             onPaste={(event) => {

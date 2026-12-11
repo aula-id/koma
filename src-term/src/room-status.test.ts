@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { ago, busySummary, clip, eventCells, laneCells, laneHeader, laneWidths, phaseMark } from "./room-status.ts"
+import { ago, busySummary, chatLine, clip, eventCells, laneCells, laneHeader, laneWidths, phaseMark } from "./room-status.ts"
 import type { LaneInfo } from "./room-link.ts"
 
 const lane = (over: Partial<LaneInfo>): LaneInfo => ({ avatar: "red", display: "Red", alias: "LR", role: "red", lane: "work", phase: "running", task: "probe: check auth", started_ms: 0, last_event_ms: 0, steps: 0, last_tool: "", error: "", ...over })
@@ -74,4 +74,10 @@ test("a waiting lane says why in full ahead of its task", () => {
   const cells = laneCells(lane({ phase: "waiting", waiting: "coding lanes 1/1", task: "code: fix the login form" }), 0, 120)
   expect(cells.task.startsWith("waits: coding lanes 1/1 · code: fix")).toBe(true)
   expect(laneCells(lane({ task: "code: x" }), 0, 120).task.trim()).toBe("code: x")
+})
+
+test("the chat status puts spend before the limits so a clip drops the limits first", () => {
+  expect(chatLine("0/3 done", "$1.20 of $2", "coding 1/1 · live 2/3")).toBe("0/3 done · $1.20 of $2 · coding 1/1 · live 2/3")
+  expect(chatLine("", "$1.20", "")).toBe("$1.20")
+  expect(clip(chatLine("0/3 done", "$1.20 of $2", "coding 1/1 · live 2/3"), 25)).toContain("$1.20 of $2")
 })

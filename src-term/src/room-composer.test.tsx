@@ -90,15 +90,26 @@ test("a paste marker is put in once and a remount does not put it in again", asy
   expect(box(after).match(/\[Pasted Text #1\]/g)?.length).toBe(1)
 })
 
-/** The rule the composer used before: a draft found among the texts the box reported was an echo and skipped. */
-function oldSkips(emitted: string[], draft: string): boolean { return emitted.indexOf(draft) >= 0 }
-/** The rule now: a draft is skipped only when the box already shows exactly it. */
-function skips(boxText: string, draft: string): boolean { return boxText === draft }
-
-test("a draft that empties the box is never taken for an echo", () => {
-  // The box reported "" once (after a delete, or when it emptied itself), then showed a message.
-  const emitted = ["a", "", "hello"]
-  expect(oldSkips(emitted, "")).toBe(true) // the old rule would leave "hello" in the box
-  expect(skips("hello", "")).toBe(false)
-  expect(skips("", "")).toBe(true)
+test("typing ahead of a slow screen is not overwritten by the screen's older drafts", async () => {
+  let latest = ""
+  const seen: string[] = []
+  function Slow() {
+    const [draft, setDraft] = useState("")
+    return <RoomComposer theme={theme} draft={draft} onDraft={(t) => { latest = t; seen.push(t); setTimeout(() => setDraft(t), 20 + t.length * 5) }} onSubmit={() => {}} focused ready
+      status={{ text: "", color: theme.dim }} popupOpen={false} placeholder="say" />
+  }
+  let view!: View
+  await act(async () => { view = await testRender(<Slow />, { width: 100, height: 24 }) })
+  await act(async () => { for (const ch of "abcdef") { await view.mockInput.typeText(ch) } })
+  // Some older drafts have come back, newer ones have not: the box must still show everything typed.
+  await Bun.sleep(32)
+  const mid = box(await frame(view))
+  await Bun.sleep(150)
+  const text = await frame(view)
+  await act(async () => { await view.dispose() })
+  expect(mid).toContain("abcdef")
+  expect(latest).toBe("abcdef")
+  // The box only ever grows while typing: no older draft is put back into it.
+  expect(seen.every((t, i) => i === 0 || t.length >= seen[i - 1]!.length)).toBe(true)
+  expect(box(text)).toContain("abcdef")
 })

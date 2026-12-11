@@ -311,7 +311,7 @@ test("a land offer shows as a banner in /tasks, and l opens the review with the 
   const offer = { summary: "All three tasks are merged and the tests pass" }
   const r = await dashboard({ offer, dry }, calls)
   const listed = r.frame()
-  expect(listed).toContain("The chief offers to land this goal: All three tasks are merged and the tests pass  [l] review")
+  expect(listed).toContain("[l] review · The chief offers to land this goal: All three tasks are merged and the tests pass")
   expect(listed).toContain("l review the land offer")
   await r.key("l")
   const text = await r.shows("Land the work onto feat/login?")
@@ -510,4 +510,17 @@ test("with several repos the repo column shows and the id never touches it", asy
   expect(text).toMatch(/map-player +kantara-player +map the player/)
   expect(text).not.toContain("map-dsm5kantara")
   expect(text).toContain("$1.20")
+})
+
+test("on a narrow terminal the offer hint is shortened to keep Esc, and the banner keeps its key in front", async () => {
+  const { listHint, offerBanner } = await import("./room-tasks.tsx")
+  const wide = listHint(true, 100)
+  const narrow = listHint(true, 40)
+  expect(wide).toContain("Esc back")
+  expect([...narrow].length).toBeLessThanOrEqual(40 - 6)
+  expect(narrow.endsWith("Esc")).toBe(true)
+  expect(listHint(false, 40)).toBe("↑↓ choose · Enter open · Esc back")
+  const banner = offerBanner("All the work is merged and the whole suite passes on every lane we ran")
+  expect(banner.startsWith("[l] review")).toBe(true)
+  expect(banner.slice(0, 34)).toContain("[l] review")
 })

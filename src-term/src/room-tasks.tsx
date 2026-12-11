@@ -88,7 +88,7 @@ function ListStage({ swarm, spend, target, result, theme, cursor, lineup, offer,
   const room = Math.max(4, height - 9 - above - (tasks ? 1 : 0))
   const first = Math.max(0, Math.min(at - Math.floor(room / 2), items.length - room))
   return (
-    <Frame title="tasks" theme={theme} hint={offer ? "↑↓ choose · Enter open · l review the land offer · Esc back" : "↑↓ choose · Enter open · Esc back"}>
+    <Frame title="tasks" theme={theme} hint={listHint(!!offer, width)}>
       {offer ? <text fg={theme.accent} wrapMode="none">{clip(offerBanner(offer.summary), inner)}</text> : null}
       <text fg={theme.accent} wrapMode="none">{clip(goalLine(swarm, spend), inner)}</text>
       <text> </text>
@@ -199,11 +199,17 @@ function ConfirmStage({ confirm, theme, onAnswer }: { confirm: Confirm; theme: T
   return <PanelOverlay theme={theme}><ConfirmOverlay theme={theme} spec={spec} onAnswer={onAnswer} tone="warn" /></PanelOverlay>
 }
 
-/** The banner row for a pending land offer: what the chief said, cut short, and the key. */
+/** The banner row for a pending land offer: the key first (a clipped row loses its tail), then what the chief said, cut short. */
 export function offerBanner(summary: string): string {
   const flat = summary.replace(/\s+/g, " ").trim()
   const cut = flat.length > 70 ? `${flat.slice(0, 69)}…` : flat
-  return `The chief offers to land this goal: ${cut}  [l] review`
+  return `[l] review · The chief offers to land this goal: ${cut}`
+}
+
+/** The list's key hint. The Frame does not wrap it, so a narrow terminal gets a shorter one that still ends in Esc. */
+export function listHint(offer: boolean, width: number): string {
+  if (!offer) return "↑↓ choose · Enter open · Esc back"
+  return width >= 66 ? "↑↓ choose · Enter open · l review the land offer · Esc back" : "↑↓ · Enter · l land offer · Esc"
 }
 
 /** The dashboard. `lanes` tells which owners failed (a retry is offered for them), `target` is the goal branch that names the land row. */

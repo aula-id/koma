@@ -808,7 +808,8 @@ fn the_chief_prompt_explains_the_one_coder_limit() {
     assert!(prompt.contains("one code assignment at a time"));
     assert!(!prompt.contains("When more than one coder works at once, give"));
     assert!(prompt.contains("group_status limits.coding_lanes is above 1"));
-    assert!(tree["prompts/wake.md"].contains("waiting_why"));
+    assert!(tree["prompts/wake.md"].contains("waiting_why in group_status when it has one"));
+    assert!(prompt.contains("right after delegating there may be no entry yet"));
     assert!(tree["roles/chief/tools.toml"].contains("queues while one codes"));
 }
 
