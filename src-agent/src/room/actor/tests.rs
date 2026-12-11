@@ -1228,7 +1228,9 @@ async fn new_goal_stops_every_lane_before_touching_transcripts() {
 const RED_WITH_FOCUS: &str = "id = \"red\"\ndisplay = \"Lab Red\"\nfocus = \"{focus}\"\nshelf_allow = [\"get\", \"list\", \"put_claim\"]\n";
 
 /// A room whose registry has an overlay directory, so a test can change a role's focus and reload.
-fn team_room(name: &str) -> (RoomHandle, Arc<RegistryHandle>, std::path::PathBuf, Arc<Mutex<Vec<(String, String)>>>, Arc<Mutex<Vec<(String, usize, String)>>>) {
+type SystemLog = Arc<Mutex<Vec<(String, String)>>>;
+
+fn team_room(name: &str) -> (RoomHandle, Arc<RegistryHandle>, std::path::PathBuf, SystemLog, ImageLog) {
     let root = std::env::temp_dir().join(format!("koma-room-team-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("overlay/roles/red")).unwrap();
@@ -1244,7 +1246,7 @@ fn team_room(name: &str) -> (RoomHandle, Arc<RegistryHandle>, std::path::PathBuf
     (handle, registry, root, systems, turns)
 }
 
-async fn chief_turns(handle: &mut RoomHandle, turns: &Arc<Mutex<Vec<(String, usize, String)>>>, want: usize) -> Vec<String> {
+async fn chief_turns(handle: &mut RoomHandle, turns: &ImageLog, want: usize) -> Vec<String> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
         let seen: Vec<String> = turns.lock().unwrap().iter().filter(|t| t.0 == "chief").map(|t| t.2.clone()).collect();
