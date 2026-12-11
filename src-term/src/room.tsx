@@ -49,9 +49,10 @@ export type { Line } from "./room-turns.ts"
 export type ModelList = { choices: ModelChoice[]; lanes: LaneRow[] }
 export type Counts = { open: number; verified: number; returned: number; reports: number }
 
-/** An ultra room: its own daemon, which keeps working after `/leave`. `/leave stop` ends it. */
+/** Two Escapes inside this many milliseconds count as a double Esc. */
 const DOUBLE_ESC_MS = 600
 
+/** An ultra room: its own daemon, which keeps working after `/leave`. `/leave stop` ends it. */
 export function RoomScreen({
   id,
   theme,
@@ -83,7 +84,7 @@ export function RoomScreen({
   const [counts, setCounts] = useState<Counts>({ open: 0, verified: 0, returned: 0, reports: 0 })
   const [models, setModels] = useState<ModelList>({ choices: [], lanes: [] })
   const [notice, setNotice] = useState("")
-  // An ultra room saves a model after a yes or no; a room with no entry applies it at once.
+  // An ultra room saves a model after a yes or no; a room with no ultra entry (tests only) applies it at once.
   const [ultra, setUltra] = useState(false)
   const [proposal, setProposal] = useState<Proposal | null>(null)
   // The `/minion` panel's data: one page of rows, the one brief an edit fetched, and the last dry run.
@@ -547,7 +548,7 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   } | null
 }) {
   const baseVocab = useMemo(() => vocabFor(hello), [hello])
-  // `/budget` exists in every ultra preset, whatever its layout. The shipping /security room never offers it.
+  // `/budget` exists in every ultra preset, whatever its layout. A room without an ultra entry never offers it.
   const budgetOn = ultra && Boolean(hello?.commands?.includes("budget"))
   // `/tips` is the terminal's own and works in every /ultra room, whichever preset.
   const vocab = useMemo(() => {

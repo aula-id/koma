@@ -23,7 +23,7 @@ use super::{is_ctrl, Action};
 /// Re-reads the LIVE job registry from the foreground session BEFORE handling
 /// navigation so the cursor clamps to the current jobs (a job may have
 /// finished — or a new one started — since the last frame), exactly like the
-/// agents/security panels re-read their live state on each key.
+/// agents/tools panels re-read their live state on each key.
 pub fn handle_bash(s: &mut BashState, rest: &mut AppStateRest, key: KeyEvent) -> Action {
     // Refresh from the live registry first so the cursor + the kill target resolve
     // against current jobs. `bash_job_views` reads the foreground session's

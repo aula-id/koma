@@ -143,8 +143,8 @@ impl DaemonHub {
         &mut self,
         state: &mut AppState,
     ) {
-        if let Some((preset, legacy)) = state.rest.ultra_handoff_pending.take() {
-            self.send_to_controller(DaemonEvent::EnterUltra { preset, legacy });
+        if let Some(preset) = state.rest.ultra_handoff_pending.take() {
+            self.send_to_controller(DaemonEvent::EnterUltra { preset });
         }
     }
 

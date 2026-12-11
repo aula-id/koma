@@ -16,7 +16,7 @@ pub(super) fn handle_ultra(state: &mut AppState) -> Result<()> {
     match crate::app::runtime::ultra_entry::resolve_entry(&dir, &pwd_hash) {
         Ok(preset) => {
             state.rest.fg_mut().status = "/ultra is not part of legacy".into();
-            state.rest.ultra_handoff_pending = Some((preset, false));
+            state.rest.ultra_handoff_pending = Some(preset);
         }
         Err(e) => state.rest.fg_mut().status = format!("Could not finish the earlier wipe: {e}"),
     }
@@ -52,11 +52,11 @@ mod tests {
         let dir = tmp("handoff");
         let mut state = state_in(&dir);
         handle_ultra(&mut state).unwrap();
-        assert_eq!(state.rest.ultra_handoff_pending, Some((None, false)), "no marker: the picker");
+        assert_eq!(state.rest.ultra_handoff_pending, Some(None), "no marker: the picker");
         state.rest.ultra_handoff_pending = None;
         crate::room::ultra::entry::write_mark(&dir, "ultracode", "r1").unwrap();
         handle_ultra(&mut state).unwrap();
-        assert_eq!(state.rest.ultra_handoff_pending, Some((Some("ultracode".to_string()), false)));
+        assert_eq!(state.rest.ultra_handoff_pending, Some(Some("ultracode".to_string())));
         assert_eq!(state.rest.fg().status, "/ultra is not part of legacy");
         let _ = std::fs::remove_dir_all(&dir);
     }

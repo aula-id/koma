@@ -15,7 +15,7 @@ use crate::app::mode::settings::OAuthFlowState;
 use crate::app::mode::SettingsState;
 use crate::view::theme::Palette;
 
-/// Braille spinner frames, matching the `/security` panel's in-flight probe glyph.
+/// Braille spinner frames, matching the tools panel's in-flight probe glyph.
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 /// Return the fixed loopback port for providers that bind one, or `None` for

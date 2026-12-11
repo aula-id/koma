@@ -1141,10 +1141,10 @@ pub enum DaemonEvent {
     /// One-shot: the controller asked for the `/select` transcript dump.
     EnterSelect,
     /// One-shot: `/ultra` in the OpenTUI client. `preset` is the remembered preset, or
-    /// `None` for the picker; `legacy` asks for the migration splash. The legacy screen ignores it.
+    /// `None` for the picker. Older terminals that still
+    /// send or expect a `legacy` field are tolerated: unknown fields are ignored.
     EnterUltra {
         preset: Option<String>,
-        legacy: bool,
     },
     /// One-shot: signal the foreground client to open its LOCAL daemon swapper
     /// (the `/resume` picker). Mirrors [`EnterSelect`] — a daemon-side `/resume`

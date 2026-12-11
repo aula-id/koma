@@ -1,4 +1,4 @@
-// ─── /mcp, /help, /security, /bash, /todo and /agents full-screen panels ──────
+// ─── /mcp, /help, tools, /bash, /todo and /agents full-screen panels ──────
 
 use serde::{Deserialize, Serialize};
 
