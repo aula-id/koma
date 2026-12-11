@@ -258,6 +258,7 @@ pub fn spawn_room_in(
         open_goal: None,
         new_goal: None,
         chief_user_turn: false,
+        roster_sig: None,
         resuming: false,
         turn_images: Vec::new(),
         chief_images: Vec::new(),
@@ -331,6 +332,8 @@ struct RoomActor {
     new_goal: Option<goal::NewGoalRun>,
     /// The Chief's current turn began from something the user said, so its steps belong to the user.
     chief_user_turn: bool,
+    /// Fingerprint of the team list the chief was last shown; a different one is shown again.
+    roster_sig: Option<String>,
     /// Lanes are being started again after the room was entered anew.
     resuming: bool,
     /// Images from the user's latest message, handed to the lanes the Chief starts this turn.
@@ -1251,13 +1254,29 @@ impl RoomActor {
         let registry = self.registry.current();
         let items = self.inbox.drain();
         self.chief_user_turn = items.iter().any(|item| matches!(item, InboxItem::User(_)));
-        let task = self.build_chief_turn(items);
+        let mut task = self.build_chief_turn(items);
+        let transcript = self.transcript_for("chief", LaneKind::Chat);
+        // The team list rides in the user turn, not the system prompt: the system prompt is the
+        // cache prefix of the whole chief conversation, and the chief itself proposes team edits.
+        // It goes in on the first turn, on a change (keyed by a hash of the rendered list, so a
+        // saved lane, a changed focus and a reload all count), and again when the transcript is
+        // empty (a /clear or a wipe) so the chief never lacks it.
+        let roster = registry.roster_block();
+        if !roster.is_empty() {
+            let sig = crate::room::registry::user_layer::revision_of(roster.as_bytes());
+            let changed = self.roster_sig.as_deref().is_some_and(|old| old != sig);
+            if changed || self.roster_sig.is_none() || transcript.is_empty() {
+                let label = if changed { "Team list, updated" } else { "Team list" };
+                task = format!("[{label}]\n{roster}\n{task}");
+                self.roster_sig = Some(sig);
+            }
+        }
         let skills = self.skills_note_for(&registry, "chief", LaneKind::Chat);
         // The add-on follows the goal's state, so it swaps at the first chief turn after the state changes.
         let addon = self.coordinator.chief_addon();
         let prompt = registry.system_prompt("chief", LaneKind::Chat, &[&addon, &skills]);
         let model = registry.lane_model("chief", LaneKind::Chat);
-        let config = LaneConfig { avatar: "chief".into(), kind: LaneKind::Chat, system: prompt, task, task_images: std::mem::take(&mut self.chief_images), model, max_steps: self.config.chat_max_steps, transcript: self.transcript_for("chief", LaneKind::Chat), objective: self.coordinator.active_brief().map(|(_, goal, _)| goal).unwrap_or_default() };
+        let config = LaneConfig { avatar: "chief".into(), kind: LaneKind::Chat, system: prompt, task, task_images: std::mem::take(&mut self.chief_images), model, max_steps: self.config.chat_max_steps, transcript, objective: self.coordinator.active_brief().map(|(_, goal, _)| goal).unwrap_or_default() };
         self.chief_busy = true;
         self.start_lane(config, LaneRef { avatar: "chief".into(), kind: LaneKind::Chat, assignment_id: None, is_chief: true, is_clerk: false });
     }

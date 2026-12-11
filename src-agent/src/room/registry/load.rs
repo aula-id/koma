@@ -484,6 +484,7 @@ pub fn apply_overlay(registry: &mut Registry, overlay: Parsed, warnings: &mut Ve
                 )),
                 None => {
                     base.display = role.display;
+                    base.focus = clean_focus(role.focus).or_else(|| base.focus.take());
                     base.shelf_allow = role.shelf_allow;
                     base.skills_allow = role.skills_allow;
                     base.chat = role.chat;
