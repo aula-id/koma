@@ -415,7 +415,7 @@ export function RoomScreen({
         if (yes && token) link.current?.land(token)
       }}
       tasks={{
-        data: { diff: taskDiff, why: taskWhy, result: taskResult, dry },
+        data: { diff: taskDiff, why: taskWhy, result: taskResult, dry, offer: landOffer ? { summary: landOffer.summary } : null },
         io: {
           onDiff: (task, round) => { setTaskDiff(null); link.current?.taskDiff(task, round) },
           onWhy: (task) => { setTaskWhy(null); link.current?.taskWhy(task) },
@@ -427,9 +427,15 @@ export function RoomScreen({
           onDropGoal: () => { setTaskResult(null); link.current?.dropGoal("dropped by the user from /tasks") },
           onRetry: (task, note) => { setTaskResult(null); link.current?.retryTask(task, note) },
           onLandDry: () => { setDry(null); link.current?.landDryRun() },
-          onLandAnswer: (yes) => { const token = dry?.token; setDry(null); if (yes && token) link.current?.land(token) },
+          onLandAnswer: (yes) => {
+            const token = dry?.token
+            setDry(null)
+            if (landOffer) { if (!yes) link.current?.landOfferNo(landOffer.token); landOfferToken.current = ""; setLandOffer(null) }
+            if (yes && token) link.current?.land(token)
+          },
           onDropRead: () => { setTaskDiff(null); setTaskWhy(null) },
-          onClear: () => { setTaskDiff(null); setTaskWhy(null); setTaskResult(null); setDry(null) },
+          // A pending offer survives the panel: ask again so the overlay comes back with fresh data.
+          onClear: () => { setTaskDiff(null); setTaskWhy(null); setTaskResult(null); setDry(null); if (landOffer) link.current?.landDryRun() },
         },
       }}
       onOpenBudget={() => { setBudgetCheck(null); link.current?.getBudget() }}

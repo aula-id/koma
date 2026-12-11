@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react"
+import { useEffect, useMemo, useState, type ReactNode } from "react"
 import { useTerminalDimensions } from "@opentui/react"
 import { useKeyboard } from "./room-inert.ts"
 import type { Theme } from "./theme.ts"
@@ -15,7 +15,7 @@ import { diffLines, dropConfirm, dropGoalConfirm, goalLine, listItems, noTasksTe
  * (`data`) is dropped when it closes: the room clears it on `onClear`.
  */
 
-export type TasksData = { diff: TaskDiff | null; why: TaskWhy | null; result: TaskAction | null; dry: LandDryRun | null }
+export type TasksData = { diff: TaskDiff | null; why: TaskWhy | null; result: TaskAction | null; dry: LandDryRun | null; /** The chief's pending offer to land the goal, shown as a banner on the list. */ offer?: { summary: string } | null }
 export type TasksIo = {
   onDiff: (task: string, round?: number) => void
   onWhy: (task: string) => void
@@ -41,7 +41,7 @@ type Stage =
   | { k: "why"; id: string }
   | { k: "note"; id: string }
   | { k: "confirm"; what: "drop" | "drop_goal" | "retry"; id: string; note: string }
-  | { k: "land" }
+  | { k: "land"; fromOffer?: boolean }
 
 const inkOf = (theme: Theme, tone: Tone | "fg") => (tone === "fg" ? theme.fg : theme[tone] ?? theme.fg)
 
@@ -71,10 +71,13 @@ function useCursor(count: number, onPick: (at: number) => void, onBack: () => vo
   return [clamped, setAt]
 }
 
-function ListStage({ swarm, spend, target, result, theme, cursor, lineup, onPick, onBack }: { cursor: [number, (at: number) => void]; lineup?: LineupMember[]; swarm?: SwarmStatus; spend?: SpendInfo | null; target: string; result: TaskAction | null; theme: Theme; onPick: (item: ListItem) => void; onBack: () => void }) {
+function ListStage({ swarm, spend, target, result, theme, cursor, lineup, offer, onReview, onPick, onBack }: { offer?: { summary: string } | null; onReview: () => void; cursor: [number, (at: number) => void]; lineup?: LineupMember[]; swarm?: SwarmStatus; spend?: SpendInfo | null; target: string; result: TaskAction | null; theme: Theme; onPick: (item: ListItem) => void; onBack: () => void }) {
   const { width, height } = useTerminalDimensions()
   const items = useMemo(() => listItems(swarm, target), [swarm, target])
   const [at] = useCursor(items.length, (i) => items[i] && onPick(items[i]!), onBack, cursor)
+  useKeyboard((key) => {
+    if (key.eventType !== "release" && offer && key.name === "l" && !key.ctrl && !key.meta) onReview()
+  })
   const tasks = items.filter((i) => i.kind === "task").length
   const inner = Math.max(20, width - 6)
   const scouts = useMemo(() => scoutLines(swarm, lineup, inner), [swarm, lineup, inner])
@@ -85,7 +88,8 @@ function ListStage({ swarm, spend, target, result, theme, cursor, lineup, onPick
   const room = Math.max(4, height - 9 - above - (tasks ? 1 : 0))
   const first = Math.max(0, Math.min(at - Math.floor(room / 2), items.length - room))
   return (
-    <Frame title="tasks" theme={theme} hint="↑↓ choose · Enter open · Esc back">
+    <Frame title="tasks" theme={theme} hint={offer ? "↑↓ choose · Enter open · l review the land offer · Esc back" : "↑↓ choose · Enter open · Esc back"}>
+      {offer ? <text fg={theme.accent} wrapMode="none">{clip(offerBanner(offer.summary), inner)}</text> : null}
       <text fg={theme.accent} wrapMode="none">{clip(goalLine(swarm, spend), inner)}</text>
       <text> </text>
       {scouts ? (
@@ -195,6 +199,13 @@ function ConfirmStage({ confirm, theme, onAnswer }: { confirm: Confirm; theme: T
   return <PanelOverlay theme={theme}><ConfirmOverlay theme={theme} spec={spec} onAnswer={onAnswer} tone="warn" /></PanelOverlay>
 }
 
+/** The banner row for a pending land offer: what the chief said, cut short, and the key. */
+export function offerBanner(summary: string): string {
+  const flat = summary.replace(/\s+/g, " ").trim()
+  const cut = flat.length > 70 ? `${flat.slice(0, 69)}…` : flat
+  return `The chief offers to land this goal: ${cut}  [l] review`
+}
+
 /** The dashboard. `lanes` tells which owners failed (a retry is offered for them), `target` is the goal branch that names the land row. */
 export function TasksView({ theme, swarm, spend, lanes, lineup, target, data, io, onBack }: {
   theme: Theme; lineup?: LineupMember[]; swarm?: SwarmStatus; spend?: SpendInfo | null; lanes: LaneInfo[]; target: string; data: TasksData; io: TasksIo; onBack: () => void
@@ -207,14 +218,19 @@ export function TasksView({ theme, swarm, spend, lanes, lineup, target, data, io
   const close = () => { io.onClear(); onBack() }
   const closeRead = () => { io.onDropRead(); list() }
 
+  // An offer the chief took back while its review is open: the list again.
+  const offerGone = stage.k === "land" && stage.fromOffer === true && !data.offer
+  useEffect(() => { if (offerGone) setStage({ k: "list" }) }, [offerGone])
   if (stage.k === "land") {
-    if (!data.dry) return <Frame title="land" theme={theme} hint="Esc back"><EscOnly onBack={() => { io.onLandAnswer(false); list() }} /><text fg={theme.dim} wrapMode="none">Checking what would land…</text></Frame>
-    return <PanelOverlay theme={theme}><LandOverlay dry={data.dry} theme={theme} onAnswer={(yes) => { io.onLandAnswer(yes); list() }} /></PanelOverlay>
+    if (!data.dry) return <Frame title="land" theme={theme} hint="Esc back"><EscOnly onBack={() => { if (!stage.fromOffer) io.onLandAnswer(false); list() }} /><text fg={theme.dim} wrapMode="none">Checking what would land…</text></Frame>
+    return <PanelOverlay theme={theme}><LandOverlay dry={data.dry} theme={theme} summary={data.offer?.summary} onAnswer={(yes) => { io.onLandAnswer(yes); list() }} /></PanelOverlay>
   }
   if (stage.k === "list") {
     return (
       <ListStage
         swarm={swarm} spend={spend} target={target} result={data.result} theme={theme} cursor={cursor} lineup={lineup} onBack={close}
+        offer={data.offer}
+        onReview={() => { io.onLandDry(); setStage({ k: "land", fromOffer: true }) }}
         onPick={(item) => {
           if (item.kind === "task") return setStage({ k: "menu", id: item.task.id })
           if (item.action === "hold") { io.onHoldGoal(); return }

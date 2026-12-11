@@ -305,6 +305,62 @@ test("land says it is checking until the dry run arrives, and Esc says no", asyn
   expect(calls).toEqual([["land_dry"], ["land_answer", false]])
 })
 
+test("a land offer shows as a banner in /tasks, and l opens the review with the chief's summary", async () => {
+  const calls: Call[] = []
+  const offer = { summary: "All three tasks are merged and the tests pass" }
+  const r = await dashboard({ offer, dry }, calls)
+  const listed = r.frame()
+  expect(listed).toContain("The chief offers to land this goal: All three tasks are merged and the tests pass  [l] review")
+  expect(listed).toContain("l review the land offer")
+  await r.key("l")
+  const text = await r.shows("Land the work onto feat/login?")
+  expect(calls).toEqual([["land_dry"]])
+  expect(text).toContain("All three tasks are merged")
+  await r.key("y")
+  await r.shows("Goal  plan")
+  await r.close()
+  expect(calls).toEqual([["land_dry"], ["land_answer", true]])
+})
+
+test("no banner and no l key without an offer", async () => {
+  const calls: Call[] = []
+  const r = await dashboard({}, calls)
+  await r.key("l")
+  const text = r.frame()
+  await r.close()
+  expect(text).not.toContain("offers to land")
+  expect(calls).toEqual([])
+})
+
+test("an offer taken back while its review is open returns to the list", async () => {
+  let setOffer!: (offer: { summary: string } | null) => void
+  const calls: Call[] = []
+  const io = recorder(calls)
+  function Live() {
+    const [offer, set] = useState<{ summary: string } | null>({ summary: "ready to land" })
+    setOffer = set
+    return <Harness initial="/tasks" over={{ tasks: { data: { ...none, offer }, io } }} />
+  }
+  let view!: Awaited<ReturnType<typeof testRender>>
+  await act(async () => { view = await testRender(<Live />, { width: 120, height: 40 }) })
+  const settle = async () => { await act(async () => { await new Promise((r) => setTimeout(r, 60)); await view.renderOnce(); await new Promise((r) => setTimeout(r, 30)); await view.renderOnce() }) }
+  const until = async (text: string) => {
+    const end = Date.now() + 3000
+    while (!view.captureCharFrame().includes(text) && Date.now() < end) await settle()
+    return view.captureCharFrame()
+  }
+  await settle()
+  await act(async () => { await view.mockInput.pressEnter() })
+  await until("The chief offers to land")
+  await act(async () => { await view.mockInput.pressKeys(["l"]) })
+  expect(await until("Checking what would land…")).toContain("Checking what would land…")
+  await act(async () => { setOffer(null) })
+  const text = await until("Goal  plan")
+  await act(async () => { await view.dispose() })
+  expect(text).toContain("Goal  plan")
+  expect(text).not.toContain("offers to land")
+})
+
 test("the result of an action is shown under the list", async () => {
   const result: TaskAction = { action: "drop", task: "t2", ok: true, message: "Dropped t2. t3 and t4 are blocked.", dependents: ["t3", "t4"], dropped: [], commits_lost: false, adds: 0, dels: 0 }
   const r = await dashboard({ result })
