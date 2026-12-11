@@ -1,0 +1,46 @@
+---
+title: skills.create
+description: Write a new skill.
+method: skills.create
+---
+
+# skills.create
+
+Write a new skill.
+
+`scope` is `computer` (every project) or `project` (the folder in `workdir`). Send the `name` (at most 64 characters), a `description`, and the `instruction` text. `triggers` and `allowed_tools` are optional lists. A name that already exists in that scope is refused.
+
+```json
+{
+  "id": "1",
+  "method": "skills.create",
+  "params": {
+    "scope": "computer",
+    "name": "release-notes",
+    "description": "Draft release notes from the commits since the last tag.",
+    "instruction": "List the commits since the last tag and group them by area."
+  }
+}
+```
+
+The shared error object has code, message, and delivery. delivery is not_sent or unknown.
+
+## Python
+
+```python
+result = await host.skills_create(
+    scope="computer", name="release-notes",
+    description="Draft release notes from the commits since the last tag.",
+    instruction="List the commits since the last tag and group them by area.",
+)
+```
+
+## TypeScript
+
+```ts
+const result = await host.createSkill({
+  scope: 'computer', name: 'release-notes',
+  description: 'Draft release notes from the commits since the last tag.',
+  instruction: 'List the commits since the last tag and group them by area.',
+});
+```

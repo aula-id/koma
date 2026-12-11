@@ -1,0 +1,40 @@
+---
+title: room.attach
+description: Take the live view of a room that is already running.
+method: room.attach
+---
+
+# room.attach
+
+Take the live view of a room that is already running.
+
+:::note[Preview]
+The room methods are a preview. Their names and results may still change, so check the hello `methods` and `features` before relying on them.
+:::
+
+`session_id` names the room. Any other viewer of that room loses its stream. `tail` and `wait_ms` (0 to 15000) work as in `room.open`.
+
+```json
+{
+  "id": "1",
+  "method": "room.attach",
+  "params": {
+    "session_id": "r_91c2",
+    "tail": 20
+  }
+}
+```
+
+Errors use the shared error object: code, message, and delivery.
+
+## Python
+
+```python
+room = await host.room_attach("r_91c2", tail=20)
+```
+
+## TypeScript
+
+```ts
+const room = await host.roomAttach({ session_id: 'r_91c2', tail: 20 });
+```

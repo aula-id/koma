@@ -1,0 +1,40 @@
+---
+title: room.avatars.remove
+description: Remove a team member.
+method: room.avatars.remove
+---
+
+# room.avatars.remove
+
+Remove a team member.
+
+:::note[Preview]
+The room methods are a preview. Their names and results may still change, so check the hello `methods` and `features` before relying on them.
+:::
+
+`target` is `room` or `template` and `id` names the member. `if_revision` fails with `stale` when the team has changed since that revision.
+
+```json
+{
+  "id": "1",
+  "method": "room.avatars.remove",
+  "params": {
+    "target": "room",
+    "id": "coder-carol"
+  }
+}
+```
+
+Errors use the shared error object: code, message, and delivery.
+
+## Python
+
+```python
+await room.avatars_remove("coder-carol")
+```
+
+## TypeScript
+
+```ts
+await room.removeAvatar({ id: 'coder-carol' });
+```

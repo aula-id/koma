@@ -1,0 +1,36 @@
+---
+title: skills.remove
+description: Delete a skill.
+method: skills.remove
+---
+
+# skills.remove
+
+Delete a skill.
+
+Send the `tier` and the `name`. The result has `removed` and `now_effective`, the copy of the same name that takes over from another tier, or null. `generation` is optional and fails with `stale` when the skill has changed since you read it. The call cannot be undone.
+
+```json
+{
+  "id": "1",
+  "method": "skills.remove",
+  "params": {
+    "tier": "computer",
+    "name": "release-notes"
+  }
+}
+```
+
+The shared error object has code, message, and delivery. delivery is not_sent or unknown.
+
+## Python
+
+```python
+result = await host.skills_remove(tier="computer", name="release-notes")
+```
+
+## TypeScript
+
+```ts
+const result = await host.removeSkill({ tier: 'computer', name: 'release-notes' });
+```

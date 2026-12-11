@@ -1,0 +1,36 @@
+---
+title: config.models.delete
+description: Delete one model.
+method: config.models.delete
+---
+
+# config.models.delete
+
+Delete one model.
+
+Send the model's `model_uuid`. With `dry_run` true nothing is written and the result shows what would be removed: `removed.roles_released` lists the roles that would lose this model and `removed.main_reset` says whether the main model would be cleared. The result also has the fresh `config` view and the `propagation`. `if_revision` is optional and fails with `stale` when the configuration has changed since that revision.
+
+```json
+{
+  "id": "1",
+  "method": "config.models.delete",
+  "params": {
+    "model_uuid": "3b9f0c52-6a64-4c63-9e86-6c0f7a0e2c44",
+    "dry_run": true
+  }
+}
+```
+
+The shared error object has code, message, and delivery. delivery is not_sent or unknown.
+
+## Python
+
+```python
+preview = await host.config_models_delete(model_uuid, dry_run=True)
+```
+
+## TypeScript
+
+```ts
+const preview = await host.deleteModel({ model_uuid, dry_run: true });
+```

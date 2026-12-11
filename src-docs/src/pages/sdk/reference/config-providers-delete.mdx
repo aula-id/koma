@@ -1,0 +1,38 @@
+---
+title: config.providers.delete
+description: Delete one provider, and the models that belong to it.
+method: config.providers.delete
+---
+
+# config.providers.delete
+
+Delete one provider, and the models that belong to it.
+
+Send the provider's `provider_uuid`. With `dry_run` true nothing is written and the result shows what would be removed: `removed.models_removed` lists the models that go with the provider and `removed.main_reset` says whether the main model would be cleared. The result also has the fresh `config` view and the `propagation`. `if_revision` is optional and fails with `stale` when the configuration has changed since that revision.
+
+```json
+{
+  "id": "1",
+  "method": "config.providers.delete",
+  "params": {
+    "provider_uuid": "7d1c5c0e-2f4a-4a53-9a58-0d1f3c9a1b11",
+    "dry_run": true
+  }
+}
+```
+
+The shared error object has code, message, and delivery. delivery is not_sent or unknown.
+
+## Python
+
+```python
+preview = await host.config_providers_delete(provider_uuid, dry_run=True)
+print(preview)
+```
+
+## TypeScript
+
+```ts
+const preview = await host.deleteProvider({ provider_uuid, dry_run: true });
+console.log(preview);
+```

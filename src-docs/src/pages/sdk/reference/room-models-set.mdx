@@ -1,0 +1,42 @@
+---
+title: room.models.set
+description: Choose the model and effort of one team member's lane.
+method: room.models.set
+---
+
+# room.models.set
+
+Choose the model and effort of one team member's lane.
+
+:::note[Preview]
+The room methods are a preview. Their names and results may still change, so check the hello `methods` and `features` before relying on them.
+:::
+
+`target` is `room` or `template`. `avatar` names the member and `lane` is `chat` or `work`. `model` is a model id, or null to go back to the default; `effort` is a level. `if_revision` fails with `stale` when the team has changed since that revision.
+
+```json
+{
+  "id": "1",
+  "method": "room.models.set",
+  "params": {
+    "target": "room",
+    "avatar": "coder-alice",
+    "lane": "work",
+    "model": null
+  }
+}
+```
+
+Errors use the shared error object: code, message, and delivery.
+
+## Python
+
+```python
+await room.models_set("coder-alice", "work", model=None)
+```
+
+## TypeScript
+
+```ts
+await room.setModel({ avatar: 'coder-alice', lane: 'work', model: null });
+```

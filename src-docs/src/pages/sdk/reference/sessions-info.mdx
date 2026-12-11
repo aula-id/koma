@@ -1,0 +1,35 @@
+---
+title: sessions.info
+description: Describe the session this connection is bound to.
+method: sessions.info
+---
+
+# sessions.info
+
+Describe the session this connection is bound to.
+
+The result is `session_info`: the `name`, the `effort`, the `routes` of each role, the `limits`, the `usage` so far and the `daemon`, with `observed_at_ms` saying when it was read. It takes no params. Of two copies, the newer is the one with the higher `observed_at_ms`.
+
+```json
+{
+  "id": "1",
+  "method": "sessions.info",
+  "params": {}
+}
+```
+
+The shared error object has code, message, and delivery. delivery is not_sent or unknown.
+
+## Python
+
+```python
+info = await session.info()
+print(info.session_id)
+```
+
+## TypeScript
+
+```ts
+const info = await session.info();
+console.log(info.session_id);
+```

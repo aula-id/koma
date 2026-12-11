@@ -1,0 +1,36 @@
+---
+title: skills.read_file
+description: Read one file that ships with a skill.
+method: skills.read_file
+---
+
+# skills.read_file
+
+Read one file that ships with a skill.
+
+Send the skill `name` and the `path` of a file inside the skill's folder. The result has the `path`, its `text` and its size in `bytes`. `generation` is optional and fails with `stale` when the skill has changed since that generation.
+
+```json
+{
+  "id": "1",
+  "method": "skills.read_file",
+  "params": {
+    "name": "release-notes",
+    "path": "templates/notes.md"
+  }
+}
+```
+
+The shared error object has code, message, and delivery. delivery is not_sent or unknown.
+
+## Python
+
+```python
+file = await host.skills_read_file("release-notes", "templates/notes.md")
+```
+
+## TypeScript
+
+```ts
+const file = await host.readSkillFile({ name: 'release-notes', path: 'templates/notes.md' });
+```

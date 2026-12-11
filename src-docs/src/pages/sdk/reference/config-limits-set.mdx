@@ -1,0 +1,36 @@
+---
+title: config.limits.set
+description: Change the output and context limits.
+method: config.limits.set
+---
+
+# config.limits.set
+
+Change the output and context limits.
+
+Send only what changes, and at least one field. `max_output_tokens` is 0 (auto) or 256 to 1000000. `context_window_limit` is 0 (auto) or 1024 to 100000000. `context_model_alias` names the model the context limit is for; an empty string clears it. The new limits apply from the next model call, and the result is the limits now in force.
+
+```json
+{
+  "id": "1",
+  "method": "config.limits.set",
+  "params": {
+    "max_output_tokens": 8192,
+    "context_window_limit": 0
+  }
+}
+```
+
+The shared error object has code, message, and delivery. delivery is not_sent or unknown.
+
+## Python
+
+```python
+result = await session.limits_set(max_output_tokens=8192, context_window_limit=0)
+```
+
+## TypeScript
+
+```ts
+const result = await session.setLimits({ max_output_tokens: 8192, context_window_limit: 0 });
+```

@@ -1,0 +1,35 @@
+---
+title: sessions.stop
+description: Stop a running session.
+method: sessions.stop
+---
+
+# sessions.stop
+
+Stop a running session.
+
+Send the `session_id`. The result says `stopped` and `was_live`, false when the session was not running. The session's history stays saved and it can be resumed later.
+
+```json
+{
+  "id": "1",
+  "method": "sessions.stop",
+  "params": {
+    "session_id": "s_7f3a"
+  }
+}
+```
+
+The shared error object has code, message, and delivery. delivery is not_sent or unknown.
+
+## Python
+
+```python
+result = await host.sessions_stop("s_7f3a")
+```
+
+## TypeScript
+
+```ts
+const result = await host.stopSession({ session_id: 's_7f3a' });
+```
