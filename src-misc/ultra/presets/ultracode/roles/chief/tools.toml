@@ -15,7 +15,7 @@ assignments = { type = "array", minItems = 1, maxItems = 32, items = { type = "o
 [[tool]]
 name = "group_status"
 handler = "group_status"
-description = "Current work and the state of every task: its phase (queued, coding, review, rework, review_passed, testing, merge_ready, merging, conflict, blocked, integrated, dropped), review round, test failures, owner, why it is stuck (the block reason or the last test failure, shortened), what it depends on and what waits on it. Assignments show their first line only. Read the task phases first: a blocked task needs you. Pass task=<id> for one task's whole history (reviews, test runs with their failing output, conflicts, retries)."
+description = "Current work and the state of every task: its phase (queued, coding, review, rework, review_passed, testing, merge_ready, merging, conflict, blocked, integrated, dropped), review round, test failures, owner, the coder it prefers (if you set one in put_plan), why it is stuck (the block reason or the last test failure, shortened), what it depends on and what waits on it. Assignments show their first line only. Read the task phases first: a blocked task needs you. Pass task=<id> for one task's whole history (reviews, test runs with their failing output, conflicts, retries)."
 [tool.schema]
 type = "object"
 additionalProperties = false

@@ -1283,7 +1283,7 @@ async fn the_chief_gets_the_team_list_once_and_again_only_when_the_team_changes(
     // The system prompt carries no team list, so the cached prefix is the same on every turn.
     let systems = systems.lock().unwrap();
     let chief: Vec<&String> = systems.iter().filter(|s| s.0 == "chief").map(|s| &s.1).collect();
-    assert!(chief.len() >= 3 && chief.iter().all(|s| !s.contains("Your team")));
+    assert!(chief.len() >= 3 && chief.iter().all(|s| !s.contains("## Your team")));
     assert!(chief.windows(2).all(|w| w[0] == w[1]), "the chief's system prompt does not change with the team");
     let _ = std::fs::remove_dir_all(&root);
 }

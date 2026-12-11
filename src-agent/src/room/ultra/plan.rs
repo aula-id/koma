@@ -31,6 +31,8 @@ pub struct PlannedTask {
     pub depends_on: Vec<String>,
     /// The repo the task lives in. Empty from `parse_tasks` until `put_plan` resolves it.
     pub repo: String,
+    /// A coder lane id the chief would like to take this task (`put_plan`'s optional `prefer`).
+    pub prefer: Option<String>,
 }
 
 /// The repo a path (relative to the workspace root) falls in: the longest repo id that is the path
@@ -89,7 +91,8 @@ pub fn parse_tasks(args: &Value, cfg: &Cfg, workspace: Option<&std::path::Path>)
         }
         let depends_on = strings(item.get("depends_on"));
         let repo = item.get("repo").and_then(Value::as_str).unwrap_or("").trim().to_string();
-        out.push(PlannedTask { id, title, spec, owned_paths: owned, depends_on, repo });
+        let prefer = item.get("prefer").and_then(Value::as_str).map(str::trim).filter(|p| !p.is_empty()).map(str::to_string);
+        out.push(PlannedTask { id, title, spec, owned_paths: owned, depends_on, repo, prefer });
     }
     if out.is_empty() {
         return Err("a plan needs at least one task".to_string());
@@ -188,6 +191,13 @@ pub fn put_plan(c: &PlanCtx<'_>) -> R<(Value, Vec<Effect>)> {
     let key = c.args.get("key").and_then(Value::as_str).unwrap_or("").trim().to_string();
     let goal_key = key.strip_prefix("plan/").filter(|g| !g.is_empty()).ok_or("put_plan keys start with plan/<goal>")?.to_string();
     let mut incoming = parse_tasks(c.args, &cfg, c.workspace)?;
+    // A preferred coder must be a coder lane of this room; the error names the valid ones.
+    let coders = super::stepper::coder_ids(c.registry);
+    for t in &incoming {
+        if let Some(p) = t.prefer.as_deref().filter(|p| !coders.iter().any(|id| id == p)) {
+            return Err(format!("task '{}': prefer '{p}' is not a coder lane in this room. Valid coder ids: {}.", t.id, if coders.is_empty() { "none".to_string() } else { coders.join(", ") }));
+        }
+    }
     for t in &mut incoming {
         resolve_task(&room, &scope, t)?;
     }
@@ -208,7 +218,7 @@ pub fn put_plan(c: &PlanCtx<'_>) -> R<(Value, Vec<Effect>)> {
     let mut stands: Vec<PlannedTask> = Vec::new();
     if !replace {
         for t in existing.iter().filter(|t| t.phase != phase::DROPPED) {
-            stands.push(PlannedTask { id: t.id.clone(), title: t.title.clone(), spec: t.spec.clone(), owned_paths: t.owned_paths.clone(), depends_on: t.depends_on.clone(), repo: t.repo.clone() });
+            stands.push(PlannedTask { id: t.id.clone(), title: t.title.clone(), spec: t.spec.clone(), owned_paths: t.owned_paths.clone(), depends_on: t.depends_on.clone(), repo: t.repo.clone(), prefer: store::meta_get(conn, &format!("{}{}", super::user::PREFER, t.id)) });
         }
     }
     for t in &incoming {
@@ -296,6 +306,9 @@ pub fn put_plan(c: &PlanCtx<'_>) -> R<(Value, Vec<Effect>)> {
                 if t.repo != crate::room::git::DOT {
                     item["repo"] = json!(t.repo);
                 }
+                if let Some(p) = &t.prefer {
+                    item["prefer"] = json!(p);
+                }
                 item
             })
             .collect::<Vec<_>>()),
@@ -329,15 +342,29 @@ pub fn put_plan(c: &PlanCtx<'_>) -> R<(Value, Vec<Effect>)> {
     if replace {
         for old in &existing {
             store::delete_task(conn, &old.id)?;
+            store::meta_del(conn, &format!("{}{}", super::user::PREFER, old.id))?;
+            store::meta_del(conn, &format!("{}{}", super::user::PREFER_WAIT, old.id))?;
         }
     }
     let mut seq = store::all_tasks(conn)?.iter().map(|t| t.seq).max().unwrap_or(0);
     for t in &stands {
-        if existing.iter().any(|e| e.id == t.id) && !replace {
+        if let Some(old) = existing.iter().find(|e| e.id == t.id).filter(|_| !replace) {
+            // A task that is still waiting for a coder may change whom it prefers; a started one keeps what it had.
+            if old.phase == phase::QUEUED && old.owner.is_none() {
+                if let Some(p) = &t.prefer {
+                    if store::meta_get(conn, &format!("{}{}", super::user::PREFER, t.id)).as_deref() != Some(p.as_str()) {
+                        store::meta_set(conn, &format!("{}{}", super::user::PREFER, t.id), p)?;
+                        store::meta_del(conn, &format!("{}{}", super::user::PREFER_WAIT, t.id))?;
+                    }
+                }
+            }
             continue;
         }
         seq += 1;
         store::insert_task(conn, &NewTask { id: &t.id, work_id: &work.id, seq, title: &t.title, spec: &t.spec, owned_paths: &t.owned_paths, depends_on: &t.depends_on, repo: &t.repo })?;
+        if let Some(p) = &t.prefer {
+            store::meta_set(conn, &format!("{}{}", super::user::PREFER, t.id), p)?;
+        }
     }
     for (id, reason) in &drops {
         store::drop_task(conn, id, reason)?;
