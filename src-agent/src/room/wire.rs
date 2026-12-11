@@ -175,6 +175,9 @@ pub struct MinionDraft {
     pub alias: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brief: Option<String>,
+    /// One line (at most 120 characters) saying what the lane is for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tools: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -197,6 +200,9 @@ pub struct MinionRow {
     /// `preset` or `user`.
     pub origin: String,
     pub brief_bytes: usize,
+    /// The effective focus: the lane's own, else its brief's first line, else the role's. Empty when none.
+    #[serde(default)]
+    pub focus: String,
     /// The model label of each lane, or `-` when the member has no such lane.
     pub chat: String,
     pub work: String,
@@ -407,6 +413,9 @@ pub enum RoomServer {
     Minion {
         id: String,
         brief: String,
+        /// The stored focus (not the brief-derived fallback), so the edit card edits what is saved.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        focus: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tools: Option<Vec<String>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

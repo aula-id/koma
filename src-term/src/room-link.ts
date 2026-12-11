@@ -404,15 +404,15 @@ export type ModelChoice = { id: string; name: string; model_id: string; provider
 export type Proposal = { id: string; what: string; title: string; body: string; warnings: string[]; base_revision: string; draft?: Record<string, unknown> }
 
 /** One row of the `/minion` panel. No brief: only its size. `chat`/`work` are model labels, `-` for a lane the member lacks. */
-export type MinionRow = { id: string; display: string; alias: string; kind: string; origin: string; brief_bytes: number; chat: string; work: string }
+export type MinionRow = { id: string; display: string; alias: string; kind: string; origin: string; brief_bytes: number; focus: string; chat: string; work: string }
 /** A kind of lane the preset lets the user add; `used` is a count for display, not a limit. */
 export type MinionKind = { kind: string; prefix: string; used: number; tools: string[]; shelf: string[] }
 /** One page of the team (at most 48 rows), with the revision of `minions.toml` it was read from. */
 export type MinionsPage = { rows: MinionRow[]; kinds: MinionKind[]; total: number; offset: number; revision: string }
 /** One minion's brief and narrowing, fetched for the edit card and dropped when it closes. */
-export type MinionBrief = { id: string; brief: string; tools?: string[]; shelf?: string[] }
+export type MinionBrief = { id: string; brief: string; focus?: string; tools?: string[]; shelf?: string[] }
 /** A minion as the add and edit steps build it. The role is never sent: it comes from the kind. */
-export type MinionDraft = { id: string; kind: string; display?: string; alias?: string; brief?: string; tools?: string[]; shelf?: string[]; chat_model?: string; work_model?: string }
+export type MinionDraft = { id: string; kind: string; display?: string; alias?: string; brief?: string; focus?: string; tools?: string[]; shelf?: string[]; chat_model?: string; work_model?: string }
 export type DraftError = { field: string; text: string }
 /** The daemon's dry run of a minion: what is wrong, the alias the name would get, and the draft id it answers (stale answers are dropped). */
 export type DraftResult = { ok: boolean; errors: DraftError[]; alias?: string; id?: string }
@@ -639,7 +639,7 @@ export function parseRoomFrame(value: unknown): RoomFrame | null {
       type: "minions",
       rows: rows.map((r) => ({
         id: String(r.id ?? ""), display: String(r.display ?? ""), alias: String(r.alias ?? ""), kind: String(r.kind ?? ""),
-        origin: String(r.origin ?? "preset"), brief_bytes: Number(r.brief_bytes ?? 0), chat: String(r.chat ?? "-"), work: String(r.work ?? "-"),
+        origin: String(r.origin ?? "preset"), brief_bytes: Number(r.brief_bytes ?? 0), focus: String(r.focus ?? ""), chat: String(r.chat ?? "-"), work: String(r.work ?? "-"),
       })),
       kinds: kinds.map((k) => ({ kind: String(k.kind ?? ""), prefix: String(k.prefix ?? ""), used: Number(k.used ?? 0), tools: strings(k.tools), shelf: strings(k.shelf) })),
       total: Number(minions.total ?? rows.length),
@@ -650,7 +650,7 @@ export function parseRoomFrame(value: unknown): RoomFrame | null {
   const minion = body("minion")
   if (minion) {
     const list = (value: unknown) => Array.isArray(value) ? (value as unknown[]).map(String) : undefined
-    return { type: "minion", id: String(minion.id ?? ""), brief: String(minion.brief ?? ""), tools: list(minion.tools), shelf: list(minion.shelf) }
+    return { type: "minion", id: String(minion.id ?? ""), brief: String(minion.brief ?? ""), focus: minion.focus === undefined || minion.focus === null ? undefined : String(minion.focus), tools: list(minion.tools), shelf: list(minion.shelf) }
   }
   const pasted = body("pasted")
   if (pasted) return { type: "pasted", insert: String(pasted.insert ?? "") }

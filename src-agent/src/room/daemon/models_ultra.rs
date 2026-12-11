@@ -117,6 +117,10 @@ impl Proposer for ModelBook {
         self.list_minions_json(offset)
     }
 
+    fn read_minion_brief(&self, id: &str) -> Result<String, String> {
+        self.read_minion_brief_json(id)
+    }
+
     fn propose_remove_minion(&self, id: &str) -> Result<Proposed, String> {
         self.propose_remove_for(id, true)
     }
@@ -147,7 +151,7 @@ impl ModelBook {
     }
 
     /// [`ModelBook::ultra`], plugged into `slot` so the room's chief is offered the five tools
-    /// (`list_models`, `list_minions`, `propose_minion`, `propose_model`, `propose_remove_minion`).
+    /// (`list_models`, `list_minions`, `read_minion_brief`, `propose_minion`, `propose_model`, `propose_remove_minion`).
     /// The daemon builds its ultra book this way and no other.
     pub fn ultra_with_proposer(
         config: &AppConfig,

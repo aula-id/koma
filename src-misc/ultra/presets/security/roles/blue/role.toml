@@ -1,5 +1,6 @@
 id = "blue"
 display = "Lab Blue"
+focus = "defensive view: detections, hardening, mitigations"
 shelf_allow = ["get", "list", "put", "put_result", "put_asset", "put_trajectory"]
 
 [chat]

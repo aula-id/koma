@@ -27,6 +27,9 @@ const MAX_IDENT: usize = 48;
 struct RoleToml {
     id: String,
     display: String,
+    /// One line saying what the role is for; shown to the chief in the team list.
+    #[serde(default)]
+    focus: Option<String>,
     shelf_allow: Vec<String>,
     /// Skill names (or `prefix-*`) this role may find and load. Empty means every skill.
     #[serde(default)]
@@ -67,6 +70,8 @@ struct AvatarToml {
     role: String,
     display: Option<String>,
     alias: Option<String>,
+    #[serde(default)]
+    focus: Option<String>,
     #[serde(default)]
     chat: LaneModel,
     #[serde(default)]
@@ -236,12 +241,20 @@ fn parse_avatars(text: &str) -> Result<Vec<Avatar>, String> {
                 .map(|d| d.trim().to_string())
                 .filter(|d| !d.is_empty()),
             alias: a.alias.map(|s| s.trim().to_uppercase()).filter(|s| !s.is_empty() && s.chars().count() <= 3 && s.chars().all(|c| c.is_ascii_alphanumeric())),
+            focus: clean_focus(a.focus),
             chat: a.chat,
             work: a.work,
             ..Default::default()
         });
     }
     Ok(out)
+}
+
+/// A preset focus: trimmed, first line only, at most 120 characters; empty means none.
+fn clean_focus(f: Option<String>) -> Option<String> {
+    let line = f?.lines().next().unwrap_or("").trim().chars().take(super::user_layer::MAX_FOCUS_CHARS).collect::<String>();
+    let line = line.trim().to_string();
+    (!line.is_empty()).then_some(line)
 }
 
 fn parse_role(dir_id: &str, text: &str) -> Result<RoleToml, String> {
@@ -396,6 +409,7 @@ pub fn build_base(preset_id: &str, tree: &Tree) -> Result<Registry, String> {
             Role {
                 id,
                 display: role.display,
+                focus: clean_focus(role.focus),
                 shelf_allow: role.shelf_allow,
                 skills_allow: role.skills_allow,
                 chat: role.chat,
@@ -526,6 +540,7 @@ fn merge_avatar(lower: &Avatar, upper: Avatar) -> Avatar {
     Avatar {
         display: upper.display.or_else(|| lower.display.clone()),
         alias: upper.alias.or_else(|| lower.alias.clone()),
+        focus: upper.focus.or_else(|| lower.focus.clone()),
         chat: merge_lane(&lower.chat, upper.chat),
         work: merge_lane(&lower.work, upper.work),
         id: upper.id,

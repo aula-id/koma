@@ -1,5 +1,6 @@
 id = "code-reviewer"
 display = "Code reviewer"
+focus = "reviews finished code changes for bugs and quality"
 shelf_allow = ["get", "list", "put_review", "shelf_put", "shelf_find", "shelf_get"]
 
 [chat]

@@ -176,9 +176,9 @@ const BIG = 1 << 20
 
 /** The team the panel pages through: the locked lineup, then user lanes, every 70th with a 1 MiB brief. */
 export function team(total = TOTAL_LANES): MinionRow[] {
-  const locked: MinionRow[] = hello.lineup.map((m) => ({ id: m.avatar, display: m.display, alias: m.alias, kind: m.role, origin: "preset", brief_bytes: 0, chat: "Opus", work: "Haiku" }))
+  const locked: MinionRow[] = hello.lineup.map((m) => ({ id: m.avatar, display: m.display, alias: m.alias, kind: m.role, origin: "preset", brief_bytes: 0, focus: "", chat: "Opus", work: "Haiku" }))
   const mine = Array.from({ length: total - locked.length }, (_, i): MinionRow => ({
-    id: `coder-n${String(i).padStart(3, "0")}`, display: `n${i}`, alias: `N${i % 10}`, kind: "coder", origin: "user", brief_bytes: i % 70 === 0 ? BIG : 40, chat: "default", work: "Sonnet",
+    id: `coder-n${String(i).padStart(3, "0")}`, display: `n${i}`, alias: `N${i % 10}`, kind: "coder", origin: "user", brief_bytes: i % 70 === 0 ? BIG : 40, focus: "", chat: "default", work: "Sonnet",
   }))
   return [...locked, ...mine]
 }

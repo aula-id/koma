@@ -209,6 +209,7 @@ impl RoomToolRouter {
                 let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
                 return Self::listed(proposer.list_minions(offset));
             }
+            "read_minion_brief" => return Self::listed(proposer.read_minion_brief(&text("id"))),
             "propose_minion" => proposer.propose_minion(args),
             "propose_remove_minion" => proposer.propose_remove_minion(&text("id")),
             _ => proposer.propose_model(&text("avatar"), &text("lane"), &text("model")),

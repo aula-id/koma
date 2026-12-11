@@ -308,7 +308,7 @@ async fn the_minion_frames_page_check_propose_and_save_only_after_a_yes() {
 
     write(&mut w, &RoomClient::GetMinion { id: "red-x".into() }).await;
     let got = next_matching(&mut r, &mut reader, |f| matches!(f, RoomServer::Minion { .. } | RoomServer::Notice { .. })).await;
-    assert_eq!(got, RoomServer::Minion { id: "red-x".into(), brief: "Only billing.".into(), tools: None, shelf: None });
+    assert_eq!(got, RoomServer::Minion { id: "red-x".into(), brief: "Only billing.".into(), focus: None, tools: None, shelf: None });
 
     // Deleting asks first, too; a locked member is refused.
     write(&mut w, &RoomClient::RemoveMinion { id: "red".into() }).await;

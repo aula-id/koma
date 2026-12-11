@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test"
-import { ALWAYS_TOOL, MAX_ID_LEN, PAGE, addedLine, blockers, briefError, displayError, discardTitle, draftOf, editForm, errorsFor, fieldsOf, formFromDraft, filterTools, freshCheck, isDirty, lockGlyph, modelOptions, moveField, nameError, newForm, pageStart, rebase, rowLine, toggleTool, toolWindow } from "./room-minion.ts"
+import { ALWAYS_TOOL, MAX_ID_LEN, PAGE, addedLine, blockers, briefError, displayError, discardTitle, draftOf, editForm, errorsFor, fieldsOf, focusError, formFromDraft, filterTools, freshCheck, isDirty, lockGlyph, modelOptions, moveField, nameError, newForm, pageStart, rebase, rowLine, toggleTool, toolWindow } from "./room-minion.ts"
 import type { MinionKind, MinionRow } from "./room-link.ts"
 
 const coder: MinionKind = { kind: "coder", prefix: "coder-", used: 1, tools: ["read", "write", "bash", ALWAYS_TOOL], shelf: ["get"] }
 const red: MinionKind = { kind: "red", prefix: "red-", used: 0, tools: ["read"], shelf: [] }
-const row = (over: Partial<MinionRow> = {}): MinionRow => ({ id: "coder-dana", display: "Dana", alias: "DA", kind: "coder", origin: "user", brief_bytes: 312, chat: "default", work: "Sonnet", ...over })
+const row = (over: Partial<MinionRow> = {}): MinionRow => ({ id: "coder-dana", display: "Dana", alias: "DA", kind: "coder", origin: "user", brief_bytes: 312, focus: "", chat: "default", work: "Sonnet", ...over })
 
 test("a preset with one kind starts typing the name; with several it asks the kind first", () => {
   expect(newForm([coder])).toMatchObject({ mode: "name", field: "name", kind: "coder" })
@@ -14,12 +14,14 @@ test("a preset with one kind starts typing the name; with several it asks the ki
 test("an edit starts on the brief in the field list, keeps its name and kind, and the name row is skipped", () => {
   const form = editForm(row(), [coder])
   expect(form).toMatchObject({ editing: true, mode: "list", field: "brief", kind: "coder", suffix: "dana", chat: null, work: null })
-  expect(fieldsOf(true)).toEqual(["brief", "tools", "chat", "work", "save"])
-  expect(fieldsOf(false)[0]).toBe("name")
-  expect(moveField(true, "brief", -1)).toBe("brief")
+  expect(fieldsOf(true)).toEqual(["focus", "brief", "tools", "chat", "work", "save"])
+  expect(fieldsOf(false).slice(0, 3)).toEqual(["name", "focus", "brief"])
+  expect(moveField(true, "brief", -1)).toBe("focus")
+  expect(moveField(true, "focus", -1)).toBe("focus")
   expect(moveField(true, "work", 1)).toBe("save")
   expect(moveField(true, "save", 1)).toBe("save")
-  expect(moveField(false, "brief", -1)).toBe("name")
+  expect(moveField(false, "brief", -1)).toBe("focus")
+  expect(moveField(false, "focus", -1)).toBe("name")
 })
 
 test("a form is dirty once something differs from what it opened with, and the loaded brief rebases it", () => {
@@ -156,4 +158,31 @@ test("formFromDraft maps a drafted minion to the form: suffix, brief, narrowed t
   expect(isDirty(form)).toBe(true)
   const plain = formFromDraft({ id: "coder-x", kind: "coder", chat_model: "unknown" }, kinds, choices)
   expect(plain).toMatchObject({ tools: null, chat: "", work: "", brief: "" })
+})
+
+test("a focus is one line of at most 120 characters, in the daemon's words, and blocks Save", () => {
+  expect(focusError("")).toBe("")
+  expect(focusError("frontend: React/TS, UI")).toBe("")
+  expect(focusError("x".repeat(120))).toBe("")
+  const msg = "A focus is one line of at most 120 characters."
+  expect(focusError("x".repeat(121))).toBe(msg)
+  expect(focusError("a\nb")).toBe(msg)
+  expect(focusError("a {{ b")).toBe(msg)
+  expect(focusError("a\u202eb")).toBe(msg)
+  const form = { ...newForm([coder]), suffix: "mia", focus: "a\nb" }
+  expect(blockers(form, [coder], null)).toContain(msg)
+  expect(blockers({ ...form, focus: "ok" }, [coder], null)).not.toContain(msg)
+})
+
+test("the focus rides in the draft, trimmed, and round-trips through the form from a chief's draft", () => {
+  const form = { ...newForm([coder]), suffix: "mia", focus: "  frontend: React/TS  " }
+  expect(draftOf(form, [coder], false)).toMatchObject({ id: "coder-mia", focus: "frontend: React/TS" })
+  expect(draftOf({ ...form, focus: "  " }, [coder], false).focus).toBeUndefined()
+  const back = formFromDraft({ id: "coder-mia", kind: "coder", focus: "frontend: React/TS" }, [coder], [])
+  expect(back.focus).toBe("frontend: React/TS")
+  expect(draftOf(back, [coder], false).focus).toBe("frontend: React/TS")
+  expect(isDirty(back)).toBe(true)
+  const edit = editForm(row(), [coder])
+  expect(isDirty({ ...edit, focus: "x" })).toBe(true)
+  expect(isDirty(rebase({ ...edit, focus: "x" }))).toBe(false)
 })
