@@ -206,7 +206,12 @@ export function RoomComposer({
               if (!focused) return
               pasteRef.current(new TextDecoder().decode(event.bytes))
             }}
-            onSubmit={() => submitRef.current()}
+            onSubmit={() => {
+              // A send empties the draft. Whatever was typed before it is history, never an echo
+              // to wave through: the emptied draft must reach the box even if "" was emitted before.
+              emitted.current = []
+              submitRef.current()
+            }}
           />
         </box>
       </box>
