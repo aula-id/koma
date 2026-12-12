@@ -92,7 +92,7 @@ export function encodeNodeChangeWithVariables<NodeChange extends NodeChangeWithV
   }
 
   const baseBytes = codec.encodeNodeChange(cleanNodeChange)
-  let hex = Buffer.from(baseBytes).toString('hex')
+  let hex = bytesToHex(baseBytes)
 
   const fillBinding = nodeChange.fillPaints?.[0]?.colorVariableBinding
   if (hasFillBinding && fillBinding) {
@@ -137,7 +137,7 @@ function injectVariableBinding(hex: string, marker: string, binding: VariableBin
     0x00,
     0x00
   ]
-  const varHex = Buffer.from(varBytes).toString('hex')
+  const varHex = bytesToHex(varBytes)
 
   const beforeVar = hex.slice(0, insertPoint)
   let afterIdx = insertPoint
@@ -157,4 +157,8 @@ function hexToBytes(hex: string): Uint8Array {
     bytes[index] = Number.parseInt(hex.slice(index * 2, index * 2 + 2), 16)
   }
   return bytes
+}
+
+function bytesToHex(bytes: ArrayLike<number>): string {
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
 }

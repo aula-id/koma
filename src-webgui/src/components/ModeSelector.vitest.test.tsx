@@ -24,7 +24,7 @@ it('shows a live SDLC session as SDLC and leaves SDLC out of the menu', () => {
   expect(screen.getByRole('button', { name: 'Auto' }).className).toContain('opacity-75')
 
   fireEvent.mouseDown(screen.getByRole('button', { name: 'Auto' }))
-  expect(window.ipc.postMessage).toHaveBeenCalledWith(
+  expect(window.ipc!.postMessage).toHaveBeenCalledWith(
     JSON.stringify({ t: 'req', r: 'SetMode', mode: 'auto' }),
   )
 })

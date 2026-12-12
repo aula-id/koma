@@ -73,6 +73,10 @@ pub(crate) fn apply_global_catalogue_reload(state: &mut AppState) {
         sess.rebuild_system();
     }
 
+    // Resize this daemon's heavy-slot pool from the reloaded override
+    // (live; a no-op until the limiter has been built).
+    crate::room::heavy::apply_saved_slots();
+
     // 3. Refresh open Settings/Agents modes where cheap.
     //    Uses take/put-back pattern (NOT mode_mut) because we need state.rest
     //    while the mode is owned outside the borrow.
@@ -160,6 +164,9 @@ pub(crate) fn apply_global_catalogue_reload(state: &mut AppState) {
 /// providers, theme, etc.).
 pub(crate) fn save_config_and_broadcast(config: &AppConfig) -> Result<()> {
     config.save()?;
+    // This daemon's own heavy-slot pool resizes now (live, no restart);
+    // peers resize when their reload lands below.
+    crate::room::heavy::apply_saved_slots();
     // Spawn broadcast off the event loop so N socket connects can't stall us.
     std::thread::spawn(|| {
         crate::app::runtime::manage::broadcast_reload_global_catalogue();

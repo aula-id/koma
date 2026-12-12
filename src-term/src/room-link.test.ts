@@ -59,7 +59,7 @@ test("a message sent before the daemon answers is delivered once it connects", a
   await Bun.sleep(60)
   link.close()
   server.close()
-  expect(got).toEqual(["hello", { user: { text: "first words" } }, { paste: { text: "pasted" } }])
+  expect(got).toEqual(["hello", "fallback_ready", { user: { text: "first words" } }, { paste: { text: "pasted" } }])
 })
 
 test("a hello from an older daemon is the bare kind; a newer one names its layout, commands and roster", () => {
@@ -116,7 +116,7 @@ test("proposeModel and decide send their frames, queued until the daemon connect
   link.close()
   server.close()
   expect(got).toEqual([
-    "hello",
+    "hello", "fallback_ready",
     { propose_model: { avatar: "chief", lane: "chat", choice: "m1" } },
     { propose_model: { avatar: "chief", lane: "chat", choice: "" } },
     { decide: { id: "p1", yes: true, base_revision: "ab12" } },
@@ -170,7 +170,27 @@ test("landPreview and land send their frames", async () => {
   await Bun.sleep(60)
   link.close()
   server.close()
-  expect(got).toEqual(["hello", "land_preview", { land: { token: "l1-2" } }])
+  expect(got).toEqual(["hello", "fallback_ready", "land_preview", { land: { token: "l1-2" } }])
+})
+
+test("a keep names the lanes the prompt showed", async () => {
+  const sock = process.platform === "win32" ? String.raw`\\.\pipe\koma-link-ack-${process.pid}-${Date.now()}` : `${mkdtempSync("/tmp/koma-link-")}/s.sock`
+  const got: unknown[] = []
+  const server = createServer((c) => {
+    const reader = new FrameReader()
+    c.on("data", (d: Buffer) => { for (const f of reader.push(d)) got.push(f) })
+  })
+  await new Promise<void>((r) => server.listen(sock, () => r()))
+  const link = new RoomLink(() => {}, () => {})
+  link.fallbackAck(true, [{ avatar: "red", lane: "work", extra: "x" } as { avatar: string; lane: string }])
+  link.fallbackAck(false)
+  const socket = createConnection({ path: sock })
+  await new Promise<void>((r) => socket.once("connect", () => r()))
+  link.attach(socket)
+  await Bun.sleep(60)
+  link.close()
+  server.close()
+  expect(got).toEqual(["hello", "fallback_ready", { fallback_ack: { keep: true, lanes: [{ avatar: "red", lane: "work" }] } }, { fallback_ack: { keep: false, lanes: [] } }])
 })
 
 test("the /tasks user frames send exactly the shapes the daemon reads", async () => {
@@ -200,7 +220,7 @@ test("the /tasks user frames send exactly the shapes the daemon reads", async ()
   link.close()
   server.close()
   expect(got).toEqual([
-    "hello", "land_dry_run", { hold_task: { task: "t1" } }, { resume_task: { task: "t1" } }, "hold_goal", "resume_goal",
+    "hello", "fallback_ready", "land_dry_run", { hold_task: { task: "t1" } }, { resume_task: { task: "t1" } }, "hold_goal", "resume_goal",
     { drop_task: { task: "t2", reason: "wrong plan" } }, { drop_goal: { reason: "all of it" } }, { retry_task: { task: "t3", note: "use v2" } },
     { task_diff: { task: "t1" } }, { task_diff: { task: "t1", round: 2 } }, { task_why: { task: "t1" } },
   ])
@@ -318,4 +338,16 @@ test("land_offer and land_offer_closed parse with every field defaulted", () => 
   expect(parseRoomFrame({ land_offer: { summary: "Login shipped.", token: "l1" } })).toEqual({ type: "land_offer", summary: "Login shipped.", token: "l1" })
   expect(parseRoomFrame({ land_offer: {} })).toEqual({ type: "land_offer", summary: "", token: "" })
   expect(parseRoomFrame({ land_offer_closed: { token: "l1" } })).toEqual({ type: "land_offer_closed", token: "l1" })
+})
+
+test("a status frame carries the admission gauge, and an older daemon's has none", () => {
+  const base = { digest: "", timeline: "", shelf: "", trajectory: "", open: 0, verified: 0, returned: 0, reports: 0 }
+  const frame = parseRoomFrame({ status: { ...base, limits: { live: 3, running: 2, coding: 1, running_code: 1 }, lanes: [{ avatar: "coder", phase: "waiting", waiting: "coding lanes 1/1" }] } })
+  if (!frame || frame.type !== "status") throw new Error("not a status frame")
+  expect(frame.limits).toEqual({ live: 3, running: 2, coding: 1, running_code: 1 })
+  expect(frame.lanes[0]!.waiting).toBe("coding lanes 1/1")
+  const open = parseRoomFrame({ status: { ...base, limits: { live: 16, running: 1, running_code: 0 } } })
+  expect(open && open.type === "status" && open.limits).toEqual({ live: 16, running: 1, running_code: 0 })
+  const old = parseRoomFrame({ status: base })
+  expect(old && old.type === "status" && "limits" in old).toBe(false)
 })

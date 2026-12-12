@@ -205,7 +205,29 @@ pub fn spawn(bin: &Path, argv: &[OsString], cwd: &Path) -> std::io::Result<tokio
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     cmd.process_group(0);
     super::env::apply_child_env(&mut cmd);
+    #[cfg(test)]
+    {
+        // Tests fork from many threads; a child forked while another thread still holds a write fd
+        // on a script can make the exec fail with ETXTBSY. Retry briefly (never in production).
+        let mut tries = 0;
+        loop {
+            match cmd.spawn() {
+                Err(e) if is_text_busy(&e) && tries < 5 => {
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                r => return r,
+            }
+        }
+    }
+    #[cfg(not(test))]
     cmd.spawn()
+}
+
+/// `ETXTBSY` ("text file busy"): the binary is still open for writing somewhere.
+#[cfg(test)]
+fn is_text_busy(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::ExecutableFileBusy || e.raw_os_error() == Some(26)
 }
 
 /// SIGKILL the whole process group `pgid` (the claude child, its MCP shim and

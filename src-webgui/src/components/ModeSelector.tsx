@@ -9,7 +9,7 @@ import { useKoma } from '../store/koma'
 // authoritative session.mode token the host projects on every Snapshot; picking
 // a mode fires GuiReq SetMode{mode}, and the host's set_agent_mode choke-point
 // (Plan enter/leave + system-prompt swap) re-projects the new token back.
-// The menu omits Yolo (double-gated /security-armed) and SDLC (TUI `/mode` and
+// The menu omits Yolo (double-gated and armed from the tools settings) and SDLC (TUI `/mode` and
 // Shift+Tab only). A live SDLC session still shows SDLC on the closed trigger.
 const MODES: { value: string; label: string; Icon: LucideIcon }[] = [
   { value: 'auto', label: 'Auto', Icon: Sparkles },

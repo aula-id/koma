@@ -236,3 +236,20 @@ test("the agent rows of an idle coder carry no sub line, a coder with a task doe
   const coders = agentRows(table, undefined, undefined, false).coders
   expect(coders.map((c) => [c.name, c.sub])).toEqual([["alice", "token refresh"], ["bob", ""]])
 })
+
+test("casual: a lane waiting for the coding lane reads queue, any other wait reads wait", () => {
+  const lineup = [member("coder", "coder"), member("coder-bob", "coder")]
+  const table = [lane("coder", "coder", { phase: "running" }), lane("coder-bob", "coder", { phase: "waiting", waiting: "coding lanes 1/1", task: "code: fix it" })]
+  const rows = agentRows(table, lineup, undefined, false)
+  expect(rows.coders.map((r) => [r.name, r.state])).toEqual([["coder", "work"], ["bob", "queue"]])
+  expect(rows.coders[1]).toMatchObject({ glyph: "◷", tone: "warn" })
+  const live = agentRows([lane("coder-bob", "coder", { phase: "waiting", waiting: "live lanes 3/3" })], lineup, undefined, false)
+  expect(live.coders.find((r) => r.name === "bob")!.state).toBe("wait")
+})
+
+test("/lane's card carries the full waiting text only while the lane waits", () => {
+  const lineup = [member("coder-bob", "coder")]
+  const waiting = laneCard([lane("coder-bob", "coder", { phase: "waiting", waiting: "coding lanes 1/1" })], lineup, undefined, "coder-bob", false)
+  expect(waiting?.waits).toBe("coding lanes 1/1")
+  expect(laneCard([lane("coder-bob", "coder", { phase: "running" })], lineup, undefined, "coder-bob", false)).not.toHaveProperty("waits")
+})

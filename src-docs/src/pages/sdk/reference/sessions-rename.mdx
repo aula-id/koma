@@ -1,0 +1,36 @@
+---
+title: sessions.rename
+description: Give a saved session a new name.
+method: sessions.rename
+---
+
+# sessions.rename
+
+Give a saved session a new name.
+
+Send the `session_id` and the new `name`, at most 200 characters. The result has the renamed `session` row. A session that does not exist is `not_found`.
+
+```json
+{
+  "id": "1",
+  "method": "sessions.rename",
+  "params": {
+    "session_id": "s_7f3a",
+    "name": "Fix the login redirect"
+  }
+}
+```
+
+The shared error object has code, message, and delivery. delivery is not_sent or unknown.
+
+## Python
+
+```python
+result = await host.sessions_rename("s_7f3a", "Fix the login redirect")
+```
+
+## TypeScript
+
+```ts
+const result = await host.renameSession({ session_id: 's_7f3a', name: 'Fix the login redirect' });
+```

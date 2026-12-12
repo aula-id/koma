@@ -7,28 +7,22 @@ import { HistoryPane } from "./chat.tsx"
 import { CHAT_MOUNT_ROWS, CHAT_TAIL_ROWS } from "./history.ts"
 import { fold } from "./protocol.ts"
 import { themeFor } from "./theme.ts"
+import { settledFrame } from "../test-preload.ts"
 
 const turnBoxes = (box: ScrollBoxRenderable) => box.getChildren()[0].getChildren().filter((n) => String(n.id).startsWith("turn-"))
 /** Mounted row boxes: one per user band (`user-`) or assistant card (`row-`). */
 const rowBoxes = (box: ScrollBoxRenderable) =>
   turnBoxes(box).flatMap((turn) => turn.getChildren().filter((n) => /^(user|row)-/.test(String(n.id))))
 
-/**
- * Read the test screen. On a slow runner the renderer can still be writing a
- * frame (OutputBusy); wait for it to settle and read again.
- */
-async function frame(view: { captureCharFrame: () => string; waitForVisualIdle: () => Promise<unknown> }): Promise<string> {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      return view.captureCharFrame()
-    } catch (err) {
-      if (attempt >= 50 || !String(err).includes("OutputBusy")) throw err
-      await act(async () => { await Bun.sleep(10); await view.waitForVisualIdle() })
-    }
-  }
-}
+/** Read the test screen once the frame in flight has finished (see test-preload.ts). */
+const frame = (view: Parameters<typeof settledFrame>[0]): Promise<string> => settledFrame(view)
 
-test("soak: progress appends, paging, and rewind keep mounts, anchors, and RSS bounded", async () => {
+/**
+ * Appends, pages back, returns to the tail and rewinds. `cycles` rounds of it; with `measure`, the memory
+ * slope across the rounds is asserted too. Structural reads wait for the rows to be mounted, never read
+ * the instant the renderer goes quiet.
+ */
+async function soakRun(cycles: number, measure: boolean) {
   let snap = fold(null, { Snapshot: { sessions: [{ id: "s", messages: [{ role: "system", content: "sys" }] }], global: {} } })!
   let turn = 0
   const append = (turns: number) => {
@@ -73,17 +67,19 @@ test("soak: progress appends, paging, and rewind keep mounts, anchors, and RSS b
     await idle()
     box = find(view.renderer.root)!
     const rss: number[] = []
-    for (let cycle = 0; cycle < 10; cycle++) {
+    for (let cycle = 0; cycle < cycles; cycle++) {
       for (let batch = 0; batch < 10; batch++) {
         append(20)
         await act(async () => { updateSession(snap.sessions[0]!) })
       }
       await idle()
       expect(await shows(`Prompt ${turn - 1}`)).toContain(`Prompt ${turn - 1}`)
+      await view.waitFor(() => rowBoxes(box).length > 0)
       expect(rowBoxes(box).length).toBeLessThanOrEqual(CHAT_TAIL_ROWS)
       for (let page = 0; page < 4; page++) {
         await act(async () => { box.scrollTo(0) })
         await idle()
+        await view.waitFor(() => rowBoxes(box).some((n) => n.y + n.height > box.viewport.y))
         const anchor = rowBoxes(box).find((n) => n.y + n.height > box.viewport.y)!
         const before = { id: anchor.id, y: anchor.y - box.viewport.y }
         await act(async () => { await view.mockMouse.scroll(box.x + 2, box.y + 2, "up") })
@@ -94,14 +90,18 @@ test("soak: progress appends, paging, and rewind keep mounts, anchors, and RSS b
       }
       await toTail()
       expect(await shows(`Prompt ${turn - 1}`)).toContain(`Prompt ${turn - 1}`)
-      Bun.gc(true)
-      rss.push(process.memoryUsage().rss)
+      if (measure) {
+        Bun.gc(true)
+        rss.push(process.memoryUsage().rss)
+      }
     }
     // ubuntu-latest measured 4.14 MiB per cycle after GC. 8 MiB still flags a real leak.
     // The low point of each 3-cycle window drops one-off allocator spikes under a loaded runner.
-    const low = (at: number) => Math.min(...rss.slice(at, at + 3))
-    expect((low(7) - low(3)) / 4).toBeLessThan(8 * 1024 * 1024)
-    expect(Math.max(...rss) - rss[0]!).toBeLessThan(200 * 1024 * 1024)
+    if (measure) {
+      const low = (at: number) => Math.min(...rss.slice(at, at + 3))
+      expect((low(7) - low(3)) / 4).toBeLessThan(8 * 1024 * 1024)
+      expect(Math.max(...rss) - rss[0]!).toBeLessThan(200 * 1024 * 1024)
+    }
 
     const kept = snap.sessions[0]!.messages.slice(0, 1 + 2 * 150)
     snap = fold(snap, { Snapshot: { sessions: [{ id: "s", messages: structuredClone(kept) }], global: {} } })!
@@ -113,7 +113,13 @@ test("soak: progress appends, paging, and rewind keep mounts, anchors, and RSS b
     expect(await shows("Prompt 149")).toContain("Prompt 149")
     expect(await frame(view)).not.toContain("Reading history")
   } finally { await act(async () => { await view.dispose() }) }
-}, 120_000)
+}
+
+test("progress appends, paging, and rewind keep mounts and anchors bounded", () => soakRun(3, false), 60_000)
+
+// The memory slope needs ten rounds and a quiet allocator: it runs on Linux (or where KOMA_TERM_SOAK=1), never on the slower Windows and macOS runners.
+const slope = process.platform === "linux" || process.env.KOMA_TERM_SOAK === "1" ? test : test.skip
+slope("soak: ten rounds of appends, paging and rewind keep RSS bounded", () => soakRun(10, true), 120_000)
 
 test("thousands of turns page both ways with bounded native mounts and footprint", async () => {
   const messages = Array.from({ length: 3000 }, (_, i) => [

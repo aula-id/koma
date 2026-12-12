@@ -1,0 +1,33 @@
+---
+title: config.limits.get
+description: Read the output and context limits.
+method: config.limits.get
+---
+
+# config.limits.get
+
+Read the output and context limits.
+
+The result has `max_output_tokens`, `context_window_limit`, `context_model_alias` and `effective_window`. A limit of 0 means auto, and `effective_window` is the window koma works with, or null when it is not known yet.
+
+```json
+{
+  "id": "1",
+  "method": "config.limits.get",
+  "params": {}
+}
+```
+
+The shared error object has code, message, and delivery. delivery is not_sent or unknown.
+
+## Python
+
+```python
+limits = await session.limits_get()
+```
+
+## TypeScript
+
+```ts
+const limits = await session.getLimits();
+```

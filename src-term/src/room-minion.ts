@@ -9,9 +9,9 @@ export const ALWAYS_TOOL = "group_task_complete"
 export const LOCKED = "Preset members are locked. m changes the model."
 
 /** The fields of the form, top to bottom. `save` is the row that asks to save for every project. */
-export type Field = "name" | "brief" | "tools" | "chat" | "work" | "save"
+export type Field = "name" | "focus" | "brief" | "tools" | "chat" | "work" | "save"
 /** What the form is showing: the kind pick, the field list, one typing field, one field's own screen, or the discard card. */
-export type Mode = "kind" | "list" | "name" | "brief" | "tools" | "chat" | "work" | "discard"
+export type Mode = "kind" | "list" | "name" | "focus" | "brief" | "tools" | "chat" | "work" | "discard"
 
 /** What the add and edit form holds. The brief lives in the editor until it is closed. */
 export type Form = {
@@ -22,6 +22,8 @@ export type Form = {
   kind: string
   /** What follows the kind's prefix. */
   suffix: string
+  /** One line saying what the lane is for (at most 120 characters); empty means none. */
+  focus: string
   brief: string
   /** The kind's tools the lane keeps; `null` keeps all of them (no narrowing). */
   tools: string[] | null
@@ -32,12 +34,12 @@ export type Form = {
   base: string
 }
 
-const signature = (f: Pick<Form, "suffix" | "brief" | "tools" | "chat" | "work">): string => JSON.stringify([f.suffix, f.brief, f.tools, f.chat, f.work])
+const signature = (f: Pick<Form, "suffix" | "focus" | "brief" | "tools" | "chat" | "work">): string => JSON.stringify([f.suffix, f.focus, f.brief, f.tools, f.chat, f.work])
 
 /** A new minion: the kind first when the preset has several, else straight into typing the name. */
 export function newForm(kinds: MinionKind[]): Form {
   const only = kinds.length === 1 ? kinds[0]! : null
-  const form = { editing: false, mode: (only ? "name" : "kind") as Mode, field: "name" as Field, kind: only?.kind ?? "", suffix: "", brief: "", tools: null, chat: "", work: "" }
+  const form = { editing: false, mode: (only ? "name" : "kind") as Mode, field: "name" as Field, kind: only?.kind ?? "", suffix: "", focus: "", brief: "", tools: null, chat: "", work: "" }
   return { ...form, base: signature(form) }
 }
 
@@ -57,18 +59,18 @@ export function formFromDraft(draft: MinionDraft, kinds: MinionKind[], choices: 
   }
   const all = kind?.tools ?? []
   const narrowed = draft.tools && draft.tools.length < all.length ? all.filter((t) => draft.tools!.includes(t) || t === ALWAYS_TOOL) : null
-  const base = signature({ suffix: "", brief: "", tools: null, chat: "", work: "" })
+  const base = signature({ suffix: "", focus: "", brief: "", tools: null, chat: "", work: "" })
   return {
     editing: false, mode: "list", field: "name", kind: draft.kind,
     suffix: draft.id.startsWith(prefix) ? draft.id.slice(prefix.length) : draft.id,
-    brief: draft.brief ?? "", tools: narrowed, chat: pick(draft.chat_model), work: pick(draft.work_model), base,
+    focus: draft.focus ?? "", brief: draft.brief ?? "", tools: narrowed, chat: pick(draft.chat_model), work: pick(draft.work_model), base,
   }
 }
 
 /** An edit starts on the brief: the name and kind of a minion do not change. */
 export function editForm(row: MinionRow, kinds: MinionKind[]): Form {
   const prefix = kinds.find((k) => k.kind === row.kind)?.prefix ?? ""
-  const form = { editing: true, mode: "list" as Mode, field: "brief" as Field, kind: row.kind, suffix: row.id.startsWith(prefix) ? row.id.slice(prefix.length) : row.id, brief: "", tools: null, chat: null, work: null }
+  const form = { editing: true, mode: "list" as Mode, field: "brief" as Field, kind: row.kind, suffix: row.id.startsWith(prefix) ? row.id.slice(prefix.length) : row.id, focus: "", brief: "", tools: null, chat: null, work: null }
   return { ...form, base: signature(form) }
 }
 
@@ -79,7 +81,7 @@ export const rebase = (f: Form): Form => ({ ...f, base: signature(f) })
 export const isDirty = (f: Form): boolean => signature(f) !== f.base
 
 /** The rows of the field list: an edit leaves the name out, since it does not change. */
-export const fieldsOf = (editing: boolean): Field[] => editing ? ["brief", "tools", "chat", "work", "save"] : ["name", "brief", "tools", "chat", "work", "save"]
+export const fieldsOf = (editing: boolean): Field[] => editing ? ["focus", "brief", "tools", "chat", "work", "save"] : ["name", "focus", "brief", "tools", "chat", "work", "save"]
 
 /** One row up or down, stopping at both ends. */
 export function moveField(editing: boolean, field: Field, by: -1 | 1): Field {
@@ -96,6 +98,16 @@ export function nameError(prefix: string, suffix: string): string {
   if (!suffix) return ""
   const ok = /^[a-z][a-z0-9_]*$/.test(suffix) && (prefix + suffix).length <= MAX_ID_LEN
   return ok ? "" : `Name must be ${prefix}<name>.`
+}
+
+/** The most characters of a focus line (the daemon's limit). */
+export const MAX_FOCUS = 120
+
+/** The focus rule the daemon enforces (one line, at most 120 characters), in its words; `""` when fine or empty. */
+export function focusError(focus: string): string {
+  const f = focus.trim()
+  if (f && ([...f].length > MAX_FOCUS || f.includes("{{") || hasBlocked(f))) return `A focus is one line of at most ${MAX_FOCUS} characters.`
+  return ""
 }
 
 /** The brief rules the daemon enforces (`{{` and control bytes), in its words; `""` when the brief is fine. */
@@ -133,6 +145,8 @@ export function blockers(form: Form, kinds: MinionKind[], check: DraftResult | n
     const e = nameError(prefix, form.suffix)
     if (e) out.push(e)
   }
+  const fe = focusError(form.focus)
+  if (fe) out.push(fe)
   const be = briefError(form.brief)
   if (be) out.push(be)
   for (const e of freshCheck(check, id)?.errors ?? []) if (!out.includes(e.text)) out.push(e.text)
@@ -167,6 +181,7 @@ export const kindOf = (form: Form, kinds: MinionKind[]): MinionKind | undefined 
 export function draftOf(form: Form, kinds: MinionKind[], withBrief: boolean): MinionDraft {
   const kind = kindOf(form, kinds)
   const draft: MinionDraft = { id: `${kind?.prefix ?? ""}${form.suffix}`, kind: form.kind }
+  if (form.focus.trim()) draft.focus = form.focus.trim()
   if (withBrief && form.brief.trim()) draft.brief = form.brief
   if (form.tools) draft.tools = form.tools
   if (form.chat) draft.chat_model = form.chat
@@ -186,7 +201,7 @@ export function toggleTool(all: string[], current: string[] | null, name: string
 
 /** The daemon's errors that belong to one field, so each shows on the row that caused it. */
 export function errorsFor(field: Field, errors: DraftError[]): DraftError[] {
-  const fields: Record<Field, string[]> = { name: ["kind", "name", "alias", "display"], brief: ["brief"], tools: ["tools", "shelf"], chat: ["models"], work: ["models"], save: [] }
+  const fields: Record<Field, string[]> = { name: ["kind", "name", "alias", "display"], focus: ["focus"], brief: ["brief"], tools: ["tools", "shelf"], chat: ["models"], work: ["models"], save: [] }
   return errors.filter((e) => fields[field].includes(e.field))
 }
 
@@ -197,7 +212,8 @@ export function discardTitle(form: Form, kinds: MinionKind[]): string {
 }
 
 /** The row's current value as one line: a size, a count or a model name. */
-export function fieldValue(form: Form, kinds: MinionKind[], choices: ModelChoice[], field: "brief" | "tools" | "chat" | "work", bytes: (s: string) => string): string {
+export function fieldValue(form: Form, kinds: MinionKind[], choices: ModelChoice[], field: "focus" | "brief" | "tools" | "chat" | "work", bytes: (s: string) => string): string {
+  if (field === "focus") return form.focus.trim() || "none"
   if (field === "brief") return form.brief.trim() ? bytes(form.brief) : "none"
   if (field === "tools") return form.tools ? `${form.tools.length} of ${kindOf(form, kinds)?.tools.length ?? 0}` : "all"
   const options = modelOptions(choices, form.editing)

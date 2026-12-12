@@ -1,6 +1,6 @@
 # /ultra architecture
 
-Status: describes the shipped `/ultra` code. `/ultra` is available to everyone. The live `/security` room is unchanged and is described in [ARCH_SECURITY.md](ARCH_SECURITY.md).
+Status: describes the shipped `/ultra` code. `/ultra` is available to everyone. The security preset is described in [ARCH_SECURITY.md](ARCH_SECURITY.md). The standalone `/security` command and its secure room are gone: security work lives in the `security` preset, and an old secure room left on disk is not read or moved.
 
 Section 7.5 (test gate, merge queue, conflicts, finish, land) and section 7.6 (`/tasks`) were checked against the code at M15. Where the code and the design differ, the code is right. Check them again before R.
 
@@ -28,6 +28,7 @@ The ids are compiled in (`room/ultra/entry.rs`, `PRESET_IDS`). `casual` is the d
 A preset is an embedded asset directory `src-misc/ultra/presets/<id>/` holding `preset.toml`, `avatars.toml`, `roles/` and `prompts/`. The manifest is parsed and validated at load (`registry/preset.rs`); a mistake is fatal because the file is embedded.
 
 - `workflow` names a compiled `PresetPolicy` in `room/policy/mod.rs` (`POLICIES`, `WORKFLOW_IDS`). Data selects among code and never defines it. An unknown workflow is a hard error.
+- `role.toml` and `avatars.toml` may carry a one-line `focus` (at most 120 characters); a user minion's `focus` lives in `minions.toml` (rule L15; an older store without it loads, a store with it does not load in an older binary). `Registry::focus_of` gives the effective focus: the lane's own, else a user lane's brief's first non-empty line, else none (`registry/roster.rs`).
 - `lineup`, `singles` and `[[extend]]` define the built-in members and the prefixes under which a user may add lanes (`coder-`, `red-`, `blue-`). There is no count cap and no brief size cap.
 - `[routing]` maps a kind of assignment to the roles that may take it, and `[messages]` holds the refusal wording for each kind.
 - `[limits]` holds the concurrency defaults (`max_live_lanes`, `max_parallel_code`, review and conflict rounds). It holds no spend limits.
@@ -50,20 +51,19 @@ The user's team for a preset lives outside any project, under `<data>/ultra/`:
   presets/<preset>/minions.toml    user-added minions
   budget.toml                      limits and concurrency, for every preset
   store.lock                       advisory lock, locked and never read or written
-  migrations.toml                  ledger of the one-time template migration
 ```
 
 `room/ultra/preset_store.rs` is the only writer. A write takes the OS lock on `store.lock`, re-reads the target and compares its sha256 with the revision the user's decision was based on, applies and validates strictly, writes a temp file beside the target and renames it over it. Readers never lock. `room/ultra/layer.rs` reads leniently: a bad entry is skipped with a warning, and a file that cannot be read keeps the last good registry, so a hand-edited file never empties a room. `UserSource` is the live poll, so a save in one room reaches other rooms and projects.
 
-`proposer.rs` carries the chief's `propose_minion` and `propose_model`. A proposal is only a question: the one place that writes is the user's Decide on the room socket, and its default is No.
-
-`migrate.rs` moves the old `<data>/room` template into the security preset once, classifying every entry and recording the result in `migrations.toml`. It copies (`Mode::Copy`); `Mode::Rename` also moves the old template aside. `legacy.rs` moves a legacy secure room into `Ultra · Security` with idempotent, ordered steps. Its activation is wired in R.
+`proposer.rs` carries the chief's `propose_minion` and `propose_model`, and the read-only `list_models`, `list_minions` (rows carry the effective `focus`) and `read_minion_brief` (a lane's full brief, or a built-in lane's role focus). These are compiled tools offered only to the chief of a room with a proposer, so non-chief lanes are refused. The chief also gets a "Your team" block (`Registry::roster_block`: lane id, kind, focus; at most 40 rows and 4 KB, then `+N more, see list_minions`; user text fenced). It is injected into the chief's user turn when its hash changes or the transcript is empty (`maybe_start_chief`), not written into the system prompt, so a team edit does not invalidate the cached prefix. A proposal is only a question: the one place that writes is the user's Decide on the room socket, and its default is No.
 
 ## 5. Admission and budgets
 
 Defined lanes are unlimited. Running work lanes are bounded, by a queue and never a refusal (`room/actor/admission.rs`, `AdmissionQueue`). A request is admitted when running work lanes are below `live_lanes`, and, for `code`, running code lanes are below `parallel_code`. The clerk is exempt and chat lanes are not counted. Review and test requests outrank new code. In ultracode one live slot stays reserved for review and test.
 
 A waiting request is a state: `assignment_lane` is inserted only on admission, `Observation::queued` keeps the reconciler from reading a missing lane as an ended one, and queued avatars count as busy so nothing is dispatched twice. The queue is in memory and is rebuilt through the resume path after a restart. Admission re-checks the target slot and the spend limits when a request is admitted.
+
+The actor publishes an `AdmissionView` (the limits, what runs, and a `Wait` for every queued assignment) to a shared gauge on the coordinator after every admission pass and status frame. The chief's `group_status` reads it, so it says at this moment why an assignment waits (`waiting`, `waiting_why`, a `limits` block, and a `note` on queued ultracode tasks); it never asks the actor. `Wait::Reserved` is the live slot kept for review and test. The status frame carries the same limits to the terminal (`coding 1/1 · live 2/3`) and every waiting lane row names its wait in full.
 
 Defaults come from the manifest (`max_live_lanes`: casual 3, ultracode 5, security 16; `max_parallel_code`: casual 1, ultracode 3). `/budget` can tune `live_lanes` within 1-16 (`LIVE_LANES_CEILING`) and `parallel_code` within 1-`live_lanes`.
 
@@ -96,7 +96,7 @@ Task phases: `queued`, `coding`, `review`, `rework`, `review_passed`, `testing`,
 
 ### 7.1 Plan
 
-The chief calls `put_plan` (`ultra/plan.rs`). Everything is validated before anything is written, and the goal gate is the first check (no confirmed goal: refused, and the chief is told to `propose_goal`). Each task must sit in exactly one repo in scope. A plan is any number of tasks, each with a spec, `owned_paths` and `depends_on` (acyclic). Overlap between concurrent tasks is a warning. Recording a plan freezes each repo's base commit, creates `ultra/<room8>/integration` in every repo in scope through the journal and opens the goal. ClaudeAI (Plan) is never used in a room: a Plan route is refused when it is chosen and again at lane start.
+The chief calls `put_plan` (`ultra/plan.rs`). Everything is validated before anything is written, and the goal gate is the first check (no confirmed goal: refused, and the chief is told to `propose_goal`). Each task must sit in exactly one repo in scope. A plan is any number of tasks, each with a spec, `owned_paths` and `depends_on` (acyclic). A task may carry an optional `prefer` (a coder avatar id): put_plan rejects the call when it is not a coder lane of the room, naming the valid ids. It is kept in meta `prefer:<task>`. The stepper (`fan_out`) gives a task to its preferred coder when that coder is free; when it is busy the task waits (meta `prefer_wait:<task>`, counted in stepper passes in which another coder is idle) up to `PREFER_WAIT_ROUNDS` (120), then any free coder takes it, and the wait does not hold up other tasks. The avoid rule of a retried task wins over `prefer`. `group_status` shows `prefer`. Overlap between concurrent tasks is a warning. Recording a plan freezes each repo's base commit, creates `ultra/<room8>/integration` in every repo in scope through the journal and opens the goal. ClaudeAI (Plan) is never used in a room: a Plan route is refused when it is chosen and again at lane start.
 
 ### 7.2 The stepper
 
@@ -145,6 +145,15 @@ A `code-reviewer` who is not the author gets a read-only `review` assignment roo
 ### 7.7 Several repos (M16)
 
 A room may open in a folder that is not a repo. Repos below it are found up to 3 levels deep (skipping `node_modules`, `target`, `dist`, `build`, `vendor` and anything inside a found repo). A goal has a scope (a set of repos) and one branch name for all of them; only the user's yes fills the slot. Each repo in scope has its own integration branch, test lease, merge queue and worktrees. `/land` is all-or-nothing: every touched repo is checked first (clean tree, fresh tests, fast-forward possible), one failing repo stops all, and a single journaled op moves every repo, so a crash between two fast-forwards finishes the rest once on restart. Nothing is cleaned when a goal ends; starting the next goal lists and does the cleanup after one yes. The end-to-end tests are in `room/ultra/multi_repo_e2e_tests.rs`, and `--daemon-selftest` for ultracode also runs a two-repo pass.
+
+## 8a. A lane whose model cannot be used
+
+A lane never runs on the free model (`koma/apple`) without the user's say-so. Two things hold it:
+
+- Before a call, the lane's connection and model are checked against the config (provider removed, model removed, no key, not signed in).
+- After a call, a provider reply of 401, 403 or an unknown model (404 naming the model) is treated the same way, as `key_rejected`. An expired or revoked key passes the first check and fails here.
+
+A held lane sends nothing. The terminal asks: Enter picks another model (a guided walk over the held lanes), `y` then Enter keeps the free model for this room session only, Esc asks later. A skipped lane stays held and is asked about again after a while. A keep covers only the lanes the prompt showed (`fallback_ack` carries them as `lanes`). A client that never sends `fallback_ready`, such as the SDK or `koma room attach`, cannot answer, so the lane stops with an error that says nothing was sent to the free model. There is no programmatic opt-in to the free model.
 
 ## 8. Wipe
 

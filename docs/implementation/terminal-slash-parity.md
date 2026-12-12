@@ -47,7 +47,6 @@ Notification and session refreshes preserve selected entity identity.
 | `/extension`, `/extensions` | extension input/actions | extension and screen snapshots | Installed list → dedicated page; running/activation/grants/contributions/workspace, selectable screens, global/on-demand controls, uninstall confirmation |
 | `/store` | store input/actions | `ExtStoreSnapshot` | Catalogue → product page → install confirmation; versions, requirements, installed/authentication/loading/error/installing states |
 | Extension screens | extension screen input/invoke | opaque screen snapshot, document renderer | Every v1 node (`text`, `kv`, `divider`, `menu`), ordered actions, selection visibility, pending/error/footer |
-| `/security` | security input/actions | `SecuritySnapshot` | Daemon/YOLO controls, domain-grouped tools, separate tier-ordered dependencies, install/repair/domain/restart |
 | `/remote`, `/new remote`, `/resume remote` | remote host actions and headless SSH helper | host snapshot + helper events, `remote-screen.tsx` | Host CRUD/import, auth retry, bootstrap stages, directories, live/history discovery, session open/new/kill/delete, reconnect, connection loss, detach/return to hub; same OpenTUI session UI |
 | `/resume`, `/sessions` | local discovery/lifecycle commands | `hub.tsx`, session hub snapshot | Real IDs, current/working states, native search, live refresh, visible controls, named kill/delete confirmation, return to session |
 | `/usage` | usage navigation/ledger collection | `UsageSnapshot`, analytics composition | Global and runtime session totals, range/metric, theme heat intensities, token bars/model breakdown, role split, scrolling |
@@ -101,7 +100,7 @@ release acceptance solely from the automated suite.
 
 - Every runtime `awaiting_approval` park uses the paused call at `tool_idx`.
   Producers audited: generic Normal/TAC gates and classifier outage fallback in
-  `src-agent/src/app/runtime/stream/tools/approval.rs`, destructive/security intercepts in
+  `src-agent/src/app/runtime/stream/tools/approval.rs`, destructive and tool-guard intercepts in
   `src-agent/src/app/runtime/stream/tools/intercepts/guard.rs`, plan gates in `intercepts/plan.rs`,
   and mission/human gates in `intercepts/sdlc.rs` (same directory).
   Their automatic allow/block policies are unchanged. The terminal uses the existing

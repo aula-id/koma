@@ -27,6 +27,9 @@ const MAX_IDENT: usize = 48;
 struct RoleToml {
     id: String,
     display: String,
+    /// One line saying what the role is for; shown to the chief in the team list.
+    #[serde(default)]
+    focus: Option<String>,
     shelf_allow: Vec<String>,
     /// Skill names (or `prefix-*`) this role may find and load. Empty means every skill.
     #[serde(default)]
@@ -68,6 +71,8 @@ struct AvatarToml {
     display: Option<String>,
     alias: Option<String>,
     #[serde(default)]
+    focus: Option<String>,
+    #[serde(default)]
     chat: LaneModel,
     #[serde(default)]
     work: LaneModel,
@@ -96,36 +101,6 @@ pub struct Parsed {
     skills: BTreeMap<String, Skill>,
     /// Raw `preset.toml`, if the tree has one.
     preset: Option<String>,
-}
-
-impl Parsed {
-    /// The avatars a template defined, for the one-time template migration (`ultra::migrate`).
-    pub(crate) fn avatars(&self) -> &[Avatar] {
-        self.avatars.as_deref().unwrap_or(&[])
-    }
-
-    /// One line per role, prompt and skill the file tree defined, and per role-level model.
-    /// None of them is carried into the global store; the migrator lists them as dropped.
-    pub(crate) fn non_avatar_entries(&self) -> Vec<String> {
-        let mut out = Vec::new();
-        for (id, parts) in &self.roles {
-            for (present, file) in [(parts.role.is_some(), "role.toml"), (parts.tools.is_some(), "tools.toml"), (parts.prompt.is_some(), "prompt.md")] {
-                if present {
-                    out.push(format!("roles/{id}/{file}"));
-                }
-            }
-            if let Some(role) = &parts.role {
-                for (lane, model) in [("chat", &role.chat), ("work", &role.work)] {
-                    if model.model.is_some() || model.provider.is_some() || model.effort.is_some() {
-                        out.push(format!("role-level {lane} model of {id}"));
-                    }
-                }
-            }
-        }
-        out.extend(self.prompts.keys().map(|k| format!("prompts/{k}")));
-        out.extend(self.skills.keys().map(|k| format!("skills/{k}")));
-        out
-    }
 }
 
 pub(super) fn valid_ident(s: &str, allow_dash: bool) -> bool {
@@ -236,12 +211,20 @@ fn parse_avatars(text: &str) -> Result<Vec<Avatar>, String> {
                 .map(|d| d.trim().to_string())
                 .filter(|d| !d.is_empty()),
             alias: a.alias.map(|s| s.trim().to_uppercase()).filter(|s| !s.is_empty() && s.chars().count() <= 3 && s.chars().all(|c| c.is_ascii_alphanumeric())),
+            focus: clean_focus(a.focus),
             chat: a.chat,
             work: a.work,
             ..Default::default()
         });
     }
     Ok(out)
+}
+
+/// A preset focus: trimmed, first line only, at most 120 characters; empty means none.
+fn clean_focus(f: Option<String>) -> Option<String> {
+    let line = f?.lines().next().unwrap_or("").trim().chars().take(super::user_layer::MAX_FOCUS_CHARS).collect::<String>();
+    let line = line.trim().to_string();
+    (!line.is_empty()).then_some(line)
 }
 
 fn parse_role(dir_id: &str, text: &str) -> Result<RoleToml, String> {
@@ -396,6 +379,7 @@ pub fn build_base(preset_id: &str, tree: &Tree) -> Result<Registry, String> {
             Role {
                 id,
                 display: role.display,
+                focus: clean_focus(role.focus),
                 shelf_allow: role.shelf_allow,
                 skills_allow: role.skills_allow,
                 chat: role.chat,
@@ -470,6 +454,7 @@ pub fn apply_overlay(registry: &mut Registry, overlay: Parsed, warnings: &mut Ve
                 )),
                 None => {
                     base.display = role.display;
+                    base.focus = clean_focus(role.focus).or_else(|| base.focus.take());
                     base.shelf_allow = role.shelf_allow;
                     base.skills_allow = role.skills_allow;
                     base.chat = role.chat;
@@ -526,6 +511,7 @@ fn merge_avatar(lower: &Avatar, upper: Avatar) -> Avatar {
     Avatar {
         display: upper.display.or_else(|| lower.display.clone()),
         alias: upper.alias.or_else(|| lower.alias.clone()),
+        focus: upper.focus.or_else(|| lower.focus.clone()),
         chat: merge_lane(&lower.chat, upper.chat),
         work: merge_lane(&lower.work, upper.work),
         id: upper.id,

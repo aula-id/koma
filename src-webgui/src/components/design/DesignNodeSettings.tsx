@@ -76,6 +76,7 @@ import {
   type DesignDoc,
   type DesignLayout,
   type DesignLayoutGrid,
+  type DesignBlend,
   type DesignNode,
   type DesignPaint,
   type DesignReshapeKind,
@@ -1069,7 +1070,7 @@ export function NodeSettings({
               value={node.blend ?? 'normal'}
               onChange={(event) => {
                 const blend = event.target.value
-                setField(blend === 'normal' ? {} : { blend }, blend === 'normal' ? ['blend'] : [])
+                setField(blend === 'normal' ? {} : { blend: blend as DesignBlend }, blend === 'normal' ? ['blend'] : [])
               }}
               className="h-7 min-w-0 flex-1 px-1.5 text-[12px]"
             >

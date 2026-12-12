@@ -11,7 +11,7 @@ Ultracode is for bigger changes. The chief writes a plan of tasks. Coders work o
 
 ## The steps
 
-1. **Plan.** The chief writes tasks. Each names the files it owns and what it waits for. You can have any number of tasks.
+1. **Plan.** The chief writes tasks. Each names the files it owns and what it waits for. You can have any number of tasks. The chief sees each coder's focus (set it in `/minion`) and may name a preferred coder for a task. The task waits a short while for that coder if it is busy, then any free coder takes it.
 2. **Code.** Coders take tasks. Koma makes every commit for the team's work. The coders never run git. (With no goal the chief can run git for you, like a normal coding chat.)
 3. **Review.** A reviewer who did not write the code tries to find a reason it must not merge. A rejection sends the task back to its coder.
 4. **Test.** Koma runs your test command on the combined result. A tester also judges the tests. Both must pass.

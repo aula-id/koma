@@ -36,8 +36,8 @@ pub struct HelloPreset {
 }
 
 impl HelloPreset {
-    /// The hello of the shipping `/security` room: the same manifest, minus the commands only an
-    /// ultra room answers, so the terminal draws exactly the room it always did.
+    /// The hello of a room served without a preset (the tests' bench): the same manifest, minus the
+    /// commands only an ultra room answers.
     pub fn for_secure_room(mut self) -> Self {
         self.commands.retain(|c| !matches!(c.as_str(), "minion" | "budget" | "clear"));
         self

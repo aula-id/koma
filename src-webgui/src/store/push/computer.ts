@@ -19,9 +19,10 @@ export function pushComputer(set: StoreSet, get: StoreGet, env: PushEnvelope): b
       case 'ScreenBrowser':
         // Accept status for this session, or a blank session "stopped" wipe.
         if (!env.status.session || env.status.session === get().session.id) {
-          const next = env.status.session
-            ? env.status
-            : { ...env.status, session: get().session.id }
+          const stated = env.status.session
+          const next = stated
+            ? { ...env.status, session: stated }
+            : { ...env.status, session: get().session.id ?? '' }
           set({
             screenBrowser: next.enabled ? next : { ...next, enabled: false },
             screenBrowserError: null,

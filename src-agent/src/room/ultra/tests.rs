@@ -1329,3 +1329,6 @@ mod fix4_tests;
 
 #[path = "fix5_tests.rs"]
 mod fix5_tests;
+
+#[path = "prefer_tests.rs"]
+mod prefer_tests;

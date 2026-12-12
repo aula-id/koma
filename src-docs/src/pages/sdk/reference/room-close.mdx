@@ -1,0 +1,39 @@
+---
+title: room.close
+description: Let go of the room, and stop it when asked.
+method: room.close
+---
+
+# room.close
+
+Let go of the room, and stop it when asked.
+
+:::note[Preview]
+The room methods are a preview. Their names and results may still change, so check the hello `methods` and `features` before relying on them.
+:::
+
+Without `stop` the room keeps working and can be attached again. With `stop` true it ends too.
+
+```json
+{
+  "id": "1",
+  "method": "room.close",
+  "params": {
+    "stop": false
+  }
+}
+```
+
+Errors use the shared error object: code, message, and delivery.
+
+## Python
+
+```python
+await room.close()
+```
+
+## TypeScript
+
+```ts
+await room.close();
+```

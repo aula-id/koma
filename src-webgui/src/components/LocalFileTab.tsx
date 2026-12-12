@@ -9,7 +9,8 @@ type LocalFileTab = Extract<Tab, { kind: 'localFile' }>
 export default function LocalFileTab({ tab }: { tab: LocalFileTab }) {
   const kind = viewerKindForPath(tab.absPath)
   return (
-    <EditorChrome path={tab.absPath} status="Attachment preview">
+    <div className="flex min-h-0 flex-1 flex-col">
+      <EditorChrome path={tab.absPath} status="Attachment preview" />
       <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-koma-bg p-4">
         {kind === 'image' ? (
           <img
@@ -23,6 +24,6 @@ export default function LocalFileTab({ tab }: { tab: LocalFileTab }) {
           </p>
         )}
       </div>
-    </EditorChrome>
+    </div>
   )
 }

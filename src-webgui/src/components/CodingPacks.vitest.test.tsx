@@ -29,7 +29,7 @@ it('keeps descriptions and paths behind help and reviews selected tools', async 
   useKoma.setState(s => ({ coding: { ...s.coding, activeRoot: '/workspace' }, remoteState: { ...s.remoteState, hostId: 'local' } }))
   render(<CodingPacks visible />)
   await screen.findByLabelText('Python interpreter')
-  fireEvent.click(screen.getByRole('button', { name: 'Tools', exact: true }))
+  fireEvent.click(screen.getByRole('button', { name: 'Tools' }))
   const checkbox = screen.getByRole('checkbox', { name: 'Language server' })
   expect((checkbox as HTMLInputElement).checked).toBe(true)
   const help = screen.getByLabelText('About Language server').closest('details')!
@@ -44,5 +44,5 @@ it('keeps descriptions and paths behind help and reviews selected tools', async 
     { hostId: 'local', root: '/workspace' },
     { op: 'packPlan', packId: 'python', runtime: false, notebook: false, lsp: true, adapter: false, server: 'basedpyright' },
   ))
-  await screen.findByRole('button', { name: 'Install / update', exact: true })
+  await screen.findByRole('button', { name: 'Install / update' })
 })

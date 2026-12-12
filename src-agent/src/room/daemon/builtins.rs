@@ -283,7 +283,7 @@ impl CtxBuiltins {
 }
 
 /// What a lane is told when it asks for git. The room keeps git out on purpose.
-const NO_GIT: &str = "error: git is not available in the secure room";
+const NO_GIT: &str = "error: git is not available in this room";
 
 /// What the chief is told when it asks for `git init` or `git clone`: only the user's yes runs it.
 const NO_GIT_INIT: &str = "error: only the user's Yes on the git-init overlay creates a repo (call propose_git_init)";
@@ -467,7 +467,7 @@ impl BuiltinHost for CtxBuiltins {
                 if ctx.workspaces.is_empty() || ctx.workspace.as_os_str().is_empty() {
                     return "error: no writable workspace root; cannot run bash".into();
                 }
-                // `bash` refuses git, and the secure room has no git tool: a background job must refuse it too.
+                // `bash` refuses git, and the room has no git tool: a background job must refuse it too.
                 if crate::tool::shell::invokes_git(command) && !self.git_allowed(avatar, kind, command) {
                     return self.git_refusal(avatar, kind, command).into();
                 }

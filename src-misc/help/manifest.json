@@ -446,17 +446,6 @@
       "file": "tui-store.md"
     },
     {
-      "id": "tui-security",
-      "title": "/security",
-      "aliases": [
-        "/security",
-        "security"
-      ],
-      "navigation": "help",
-      "workflows": [],
-      "file": "tui-security.md"
-    },
-    {
       "id": "tui-ultra",
       "title": "/ultra",
       "aliases": [

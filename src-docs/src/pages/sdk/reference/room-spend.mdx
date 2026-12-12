@@ -1,0 +1,37 @@
+---
+title: room.spend
+description: Read what the room has spent.
+method: room.spend
+---
+
+# room.spend
+
+Read what the room has spent.
+
+:::note[Preview]
+The room methods are a preview. Their names and results may still change, so check the hello `methods` and `features` before relying on them.
+:::
+
+`goal` narrows the result to one goal.
+
+```json
+{
+  "id": "1",
+  "method": "room.spend",
+  "params": {}
+}
+```
+
+Errors use the shared error object: code, message, and delivery.
+
+## Python
+
+```python
+spend = await room.spend()
+```
+
+## TypeScript
+
+```ts
+const spend = await room.spend();
+```

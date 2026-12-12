@@ -48,22 +48,9 @@ fn temp_dir(tag: &str) -> PathBuf {
 }
 
 fn config(dir: &Path, max_sessions: usize, slots: &Path) -> RegistryConfig {
-    let wrapper = dir.join("claude");
-    // Write under a temp name, flush and close it, then rename into place: no writable handle to
-    // the final path exists when it is executed (a write handle gives ETXTBSY on exec).
-    let staged = dir.join("claude.tmp");
-    {
-        use std::io::Write;
-        let mut f = std::fs::File::create(&staged).unwrap();
-        f.write_all(format!("#!/bin/sh\nexec python3 {TESTDATA}/fake_claude.py \"$@\"\n").as_bytes()).unwrap();
-        f.sync_all().unwrap();
-    }
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    std::fs::rename(&staged, &wrapper).unwrap();
+    // The wrapper is committed under testdata: nothing is written at test time, so no write fd can
+    // leak into a forked child and make a parallel exec fail with ETXTBSY.
+    let wrapper = PathBuf::from(TESTDATA).join("claude");
     RegistryConfig {
         run_dir: dir.join("run"),
         slot_dir: slots.to_path_buf(),

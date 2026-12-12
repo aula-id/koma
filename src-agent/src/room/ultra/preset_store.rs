@@ -447,7 +447,7 @@ pub fn minions_text(preset_id: &str, layer: &UserLayer) -> String {
         let mut t = toml::Table::new();
         t.insert("id".into(), m.id.clone().into());
         t.insert("kind".into(), m.kind.clone().into());
-        for (key, value) in [("display", &m.display), ("alias", &m.alias), ("brief", &m.brief)] {
+        for (key, value) in [("display", &m.display), ("alias", &m.alias), ("focus", &m.focus), ("brief", &m.brief)] {
             if let Some(v) = value.as_deref().filter(|v| !v.is_empty()) {
                 t.insert(key.into(), v.to_string().into());
             }

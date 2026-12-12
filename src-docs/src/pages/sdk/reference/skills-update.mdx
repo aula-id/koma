@@ -1,0 +1,39 @@
+---
+title: skills.update
+description: Change parts of an existing skill.
+method: skills.update
+---
+
+# skills.update
+
+Change parts of an existing skill.
+
+Send the `tier`, the `name` and a `patch` with only the fields to change: `name`, `description`, `triggers`, `allowed_tools` or `instruction`. The result has the updated `skill`, `renamed` and the `propagation`. `generation` is optional and fails with `stale` when the skill has changed since you read it.
+
+```json
+{
+  "id": "1",
+  "method": "skills.update",
+  "params": {
+    "tier": "computer",
+    "name": "release-notes",
+    "patch": {
+      "description": "Draft release notes."
+    }
+  }
+}
+```
+
+The shared error object has code, message, and delivery. delivery is not_sent or unknown.
+
+## Python
+
+```python
+result = await host.skills_update(tier="computer", name="release-notes", patch={"description": "Draft release notes."})
+```
+
+## TypeScript
+
+```ts
+const result = await host.updateSkill({ tier: 'computer', name: 'release-notes', patch: { description: 'Draft release notes.' } });
+```

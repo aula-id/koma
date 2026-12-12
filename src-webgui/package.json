@@ -6,7 +6,8 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "vite build && vitest run",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run typecheck && vite build && vitest run",
     "test:logic": "vitest run --project logic",
     "test:browser": "vite build && vitest run --project chromium"
   },

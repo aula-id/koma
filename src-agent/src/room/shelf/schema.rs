@@ -195,6 +195,7 @@ pub fn typed_tool(kind: &str) -> Option<(String, Value)> {
                     "spec": { "type": "string", "description": "What to build and how to know it is done" },
                     "owned_paths": { "type": "array", "items": { "type": "string" }, "description": "Files or folders only this task may change, relative to the workspace folder (start with the repo folder when there are several repos)" },
                     "repo": { "type": "string", "description": "The repo this task lives in. Needed only when owned_paths do not say" },
+                    "prefer": { "type": "string", "description": "Optional: a coder lane id from your team list that should take this task. The task waits a while for that coder if it is busy, then any free coder takes it. Use it only for a clear fit" },
                     "depends_on": { "type": "array", "items": { "type": "string" }, "description": "Ids of tasks that must land first" } } } }),
                 true,
             );
@@ -204,7 +205,7 @@ pub fn typed_tool(kind: &str) -> Option<(String, Value)> {
                     "properties": { "id": { "type": "string" }, "reason": { "type": "string", "description": "At least 20 characters" } } } }),
                 false,
             );
-            "Record the plan: the tasks, the paths each owns, and what each waits for. Needs a goal the user has confirmed."
+            "Record the plan: the tasks, the paths each owns, what each waits for, and optionally which coder each prefers. Needs a goal the user has confirmed."
         }
         "review" => {
             f.add("verdict", choice(REVIEW_VERDICTS, "approve to let it merge, reject to send it back"), true);

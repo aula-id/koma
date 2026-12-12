@@ -1,0 +1,37 @@
+---
+title: skills.get
+description: Read one skill: its description, triggers, allowed tools and instruction.
+method: skills.get
+---
+
+# skills.get
+
+Read one skill: its description, triggers, allowed tools and instruction.
+
+Send the skill `name`. `tier` and `workdir` pick which copy when the same name exists in more than one tier. `include_raw` adds the file as it is on disk. The result has the `instruction`, the declared tools, the names of the companion files and a `generation` you pass back to update or remove the skill, so a change made meanwhile is not overwritten.
+
+```json
+{
+  "id": "1",
+  "method": "skills.get",
+  "params": {
+    "name": "release-notes"
+  }
+}
+```
+
+The shared error object has code, message, and delivery. delivery is not_sent or unknown.
+
+## Python
+
+```python
+skill = await host.skills_get("release-notes")
+print(skill.generation)
+```
+
+## TypeScript
+
+```ts
+const skill = await host.getSkill({ name: 'release-notes' });
+console.log(skill.generation);
+```

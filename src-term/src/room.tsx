@@ -10,7 +10,7 @@ import { syntaxStyles } from "./syntax.ts"
 import { capLines, forSide, mountedFrom, reduceLines, say, teamCount, userCount, type Item, type Line, type Screen } from "./room-turns.ts"
 import { saveScreen, savedScreen, splitLayout } from "./room-screen.ts"
 import { RoomLink, type BudgetEdit, type BudgetView, type FieldError, type SpendInfo, type ChecklistSlot, type DraftError, type DraftResult, type EventInfo, type HelloInfo, type LaneInfo, type LandDryRun, type LaneRow, type MinionBrief, type MinionDraft, type MinionsPage, type ModelChoice, type NoteRow, type Proposal, type RoomFrame, type SwarmStatus, type GitInitAsk, type GoalPreview, type TaskAction, type TaskDiff, type TaskWhy } from "./room-link.ts"
-import { busySummary, clip, eventCells, laneCells, laneHeader, phaseMark, standing } from "./room-status.ts"
+import { busySummary, chatLine, clip, eventCells, gaugeLine, laneCells, laneHeader, phaseMark, standing } from "./room-status.ts"
 import { classify } from "./room-suggest.ts"
 import { paletteWindowRows } from "./palette.ts"
 import { ModelPicker } from "./room-model.tsx"
@@ -20,15 +20,16 @@ import { SaveOverlay } from "./room-save.tsx"
 import { ConfirmOverlay } from "./room-overlay.tsx"
 import type { OverlaySpec } from "./room-overlay.ts"
 import { BrowseScreen, type BrowseData, type OpenItem } from "./room-browse.tsx"
-import { openRoom, openUltraRoom, retireUltraRoom, roomRunning, stopRoom, stopUltraRoom } from "./paths.ts"
+import { openUltraRoom, retireUltraRoom, stopUltraRoom } from "./paths.ts"
 import type { UltraCard } from "./protocol.ts"
-import { EMPTY_SHELF, FALLBACK_CARDS, LEGACY_SPLASH, clearSpec, escBacksOut, wipeFailure, wipeSplash } from "./ultra-pick.ts"
-import { LegacyStop, PresetPicker } from "./ultra-pick.tsx"
-import type { WipeInfo } from "./room-link.ts"
+import { EMPTY_SHELF, FALLBACK_CARDS, clearSpec, escBacksOut, wipeFailure, wipeSplash } from "./ultra-pick.ts"
+import { PresetPicker } from "./ultra-pick.tsx"
+import type { AdmissionGauge, FallbackLane, WipeInfo } from "./room-link.ts"
 import { LaneView, LandOverlay, SwarmBody } from "./room-swarm.tsx"
 import { GoalOverlay } from "./room-goal.tsx"
+import { fallbackChip, fallbackSpec, guidedLanes, guidedSummary, type GuidedLane } from "./room-fallback.ts"
 import { answerGoal, gitInitSpec } from "./room-goal.ts"
-import { activityParts, findLane, landOfferStep } from "./room-swarm.ts"
+import { activityParts, findLane, reduceOffer } from "./room-swarm.ts"
 import { casualWidths, changeRows, laneCard, swarmWidths, tooSmall } from "./room-agents.ts"
 import { UltraTooSmall } from "./room-agents.tsx"
 import { TasksView, type TasksData, type TasksIo } from "./room-tasks.tsx"
@@ -49,9 +50,10 @@ export type { Line } from "./room-turns.ts"
 export type ModelList = { choices: ModelChoice[]; lanes: LaneRow[] }
 export type Counts = { open: number; verified: number; returned: number; reports: number }
 
-/** The secure room: its own daemon, which keeps hunting after `/leave`. `/leave stop` ends it. */
+/** Two Escapes inside this many milliseconds count as a double Esc. */
 const DOUBLE_ESC_MS = 600
 
+/** An ultra room: its own daemon, which keeps working after `/leave`. `/leave stop` ends it. */
 export function RoomScreen({
   id,
   theme,
@@ -60,16 +62,19 @@ export function RoomScreen({
   ctrlC,
   entry,
   onPreset,
+  deps,
 }: {
   id: string
   theme: Theme
   syntaxStyle?: SyntaxStyle
   onLeave: () => void
   ctrlC?: { current: () => void }
-  /** Set by /ultra: the remembered preset (null shows the picker), whether to migrate a legacy room, and the picker's rows. Absent for /security. */
-  entry?: { preset: string | null; legacy: boolean; cards: UltraCard[] }
+  /** Set by /ultra: the remembered preset (null shows the picker), and the picker's rows. */
+  entry?: { preset: string | null; cards: UltraCard[] }
   /** The preset the room runs, once chosen (the chat's mark). */
   onPreset?: (preset: string | null) => void
+  /** A test's way in: its own link and its own way of opening the room. Production passes none. */
+  deps?: { open?: (id: string, preset: string | null) => Promise<string>; makeLink?: (onFrame: (frame: RoomFrame) => void, onError: (text: string) => void) => RoomLink }
 }) {
   const [lines, setLines] = useState<Line[]>([])
   const [lanes, setLanes] = useState("")
@@ -80,7 +85,7 @@ export function RoomScreen({
   const [counts, setCounts] = useState<Counts>({ open: 0, verified: 0, returned: 0, reports: 0 })
   const [models, setModels] = useState<ModelList>({ choices: [], lanes: [] })
   const [notice, setNotice] = useState("")
-  // An ultra room saves a model after a yes or no; a secure room applies it at once.
+  // An ultra room saves a model after a yes or no; a room with no ultra entry (tests only) applies it at once.
   const [ultra, setUltra] = useState(false)
   const [proposal, setProposal] = useState<Proposal | null>(null)
   // The `/minion` panel's data: one page of rows, the one brief an edit fetched, and the last dry run.
@@ -101,6 +106,9 @@ export function RoomScreen({
   const [checklist, setChecklist] = useState<ChecklistSlot[]>([])
   // The goal overlay (chief proposal or `/target`) and the git-init question, until answered.
   const [goal, setGoal] = useState<GoalPreview | null>(null)
+  // Lanes that wait for a choice between the free model and another one; Esc hides the question until the daemon asks again.
+  const [waiting, setWaiting] = useState<FallbackLane[]>([])
+  const [later, setLater] = useState(false)
   const [gitAsk, setGitAsk] = useState<GitInitAsk | null>(null)
   // How many repos the room has, as far as the daemon has said (0 = not known yet).
   const [repoCount, setRepoCount] = useState(0)
@@ -121,29 +129,22 @@ export function RoomScreen({
   const [taskWhy, setTaskWhy] = useState<TaskWhy | null>(null)
   const [taskResult, setTaskResult] = useState<TaskAction | null>(null)
   const setScreen = (next: Screen) => { setScreenNow(next); saveScreen(next, hello?.preset) }
-  const [phase, setPhase] = useState("starting the secure daemon")
+  const [phase, setPhase] = useState("starting the room daemon")
   // The loading screen covers the wait on both sides: until the room answers, and from the
   // moment `/leave` is typed until the coding daemon is back.
   const [ready, setReady] = useState(false)
   const [failed, setFailed] = useState(false)
   const [going, setGoing] = useState(false)
-  // /ultra: which preset runs, the legacy gate and the /clear wipe. All hooks stay above the early returns.
+  // /ultra: which preset runs and the /clear wipe. All hooks stay above the early returns.
   const ultraEntry = entry !== undefined
   const cards = entry?.cards.length ? entry.cards : FALLBACK_CARDS
   const [chosen, setChosen] = useState<string | null>(entry?.preset ?? null)
-  const [legacy, setLegacy] = useState<"probe" | "ask" | "go">(entry?.legacy ? "probe" : "go")
   type Switch = { stage: "ask" } | { stage: "confirm"; info: WipeInfo } | { stage: "wiping" }
   const [sw, setSw] = useState<Switch | null>(null)
   const swRef = useRef<Switch | null>(null)
   swRef.current = sw
   const picking = ultraEntry && chosen === null
   useEffect(() => { if (ultraEntry) onPreset?.(chosen) }, [ultraEntry, chosen])
-  useEffect(() => {
-    if (legacy !== "probe") return
-    let dead = false
-    void roomRunning(id).then((up) => { if (!dead) setLegacy(up ? "ask" : "go") }).catch(() => { if (!dead) setLegacy("go") })
-    return () => { dead = true }
-  }, [legacy, id])
   useEffect(() => {
     if (!flash) return
     const timer = setTimeout(() => setFlash(""), 5000)
@@ -156,7 +157,7 @@ export function RoomScreen({
 
   useEffect(() => {
     let dead = false
-    const room = new RoomLink(
+    const room = (deps?.makeLink ?? ((onFrame, onError) => new RoomLink(onFrame, onError)))(
       (frame) => {
         if (dead) return
         if (frame.type === "hello") setUltra(frame.kind === "ultra")
@@ -176,14 +177,14 @@ export function RoomScreen({
         }
         if (frame.type === "land_dry_run") { setDry(frame.dry); return }
         if (frame.type === "land_offer" || frame.type === "land_offer_closed") {
-          const step = landOfferStep(landOfferToken.current, frame)
-          if (step === "open" && frame.type === "land_offer") {
+          const next = reduceOffer(landOfferToken.current ? { token: landOfferToken.current, summary: "" } : null, frame)
+          if (next.askDry && next.offer) {
             // The same report as `/land`, asked for now; a resend of the same offer (a reconnect) keeps the answer in progress.
-            landOfferToken.current = frame.token
-            setLandOffer({ token: frame.token, summary: frame.summary })
+            landOfferToken.current = next.offer.token
+            setLandOffer(next.offer)
             setDry(null)
             room.landDryRun()
-          } else if (step === "close") {
+          } else if (!next.offer && landOfferToken.current) {
             landOfferToken.current = ""
             setLandOffer(null)
             setDry(null)
@@ -221,13 +222,13 @@ export function RoomScreen({
           if (frame.preview.available.length) { setRepoCount(frame.preview.available.length); setNoRepo(false) }
         } else if (frame.type === "goal_closed") setGoal((current) => current && (!frame.token || current.token === frame.token) ? null : current)
         else if (frame.type === "git_init_proposal") { setGitAsk(frame.ask); setNoRepo(true) }
-        applyFrame(frame, setLines, setLanes, setSwim, setShelf, setMap, setPhase, setCounts, setModels, setNotice, setRoster, setFlash, setInserted, setBrowse, setItem, setNotes)
+        applyFrame(frame, setLines, setLanes, setSwim, setShelf, setMap, setPhase, setCounts, setModels, setNotice, setRoster, setFlash, setInserted, setBrowse, setItem, setNotes, (lanes) => { setWaiting(lanes); setLater(false) })
       },
       (text) => { if (!dead && !leaving.current) setPhase(text) },
     )
     link.current = room
-    if (ultraEntry && (!chosen || legacy !== "go")) return () => { dead = true; room.close() }
-    void (ultraEntry ? openUltraRoom(id, chosen!) : openRoom(id))
+    if (ultraEntry && !chosen) return () => { dead = true; room.close() }
+    void (deps?.open ? deps.open(id, chosen) : chosen ? openUltraRoom(id, chosen) : Promise.reject(new Error("no room was chosen")))
       .then((roomId) => room.start(roomId))
       .then(() => { if (!dead) setReady(true) })
       .catch((error: unknown) => { if (!dead) { setFailed(true); setPhase(error instanceof Error ? error.message : String(error)) } })
@@ -235,7 +236,7 @@ export function RoomScreen({
       dead = true
       room.close()
     }
-  }, [id, chosen, legacy])
+  }, [id, chosen])
 
   // `WipeDone`: the room has exited. The retire driver deletes it, then the picker opens (any preset, the same one too).
   const wipeDone = useRef(() => {})
@@ -264,7 +265,7 @@ export function RoomScreen({
     leaving.current = true
     setGoing(true)
     link.current?.close()
-    void (stop ? (ultraEntry && chosen ? stopUltraRoom(id, chosen) : stopRoom(id)) : Promise.resolve()).then(onLeave).catch((error: unknown) => {
+    void (stop && chosen ? stopUltraRoom(id, chosen) : Promise.resolve()).then(onLeave).catch((error: unknown) => {
       leaving.current = false
       setGoing(false)
       setFailed(true)
@@ -276,7 +277,7 @@ export function RoomScreen({
   leaveRef.current = leave
   // On the loading screen there is no prompt to answer: Ctrl+C or Esc leaves at once.
   const waitingRef = useRef(false)
-  waitingRef.current = !ready && !failed && !going && !picking && legacy === "go" && !sw
+  waitingRef.current = !ready && !failed && !going && !picking && !sw
   const interruptRef = useRef<() => void>(() => {})
   interruptRef.current = () => link.current?.interrupt()
   useKeyboard((key) => { if (waitingRef.current && key.name === "escape") leaveRef.current() })
@@ -311,11 +312,11 @@ export function RoomScreen({
       startClear()
       return
     }
-    if (/^\/(security|leave)\s+stop$/i.test(text)) {
+    if (/^\/leave\s+stop$/i.test(text)) {
       leave(true)
       return
     }
-    if (/^\/(security|leave)(\s+switch)?$/i.test(text)) {
+    if (/^\/leave(\s+switch)?$/i.test(text)) {
       leave()
       return
     }
@@ -324,14 +325,6 @@ export function RoomScreen({
   }
 
   if (narrow) return <UltraTooSmall theme={theme} width={termWidth} height={termHeight} />
-  if (ultraEntry && legacy === "ask") {
-    return <LegacyStop theme={theme} onAnswer={(yes) => {
-      if (!yes) { onLeave(); return }
-      setLegacy("probe")
-      void stopRoom(id).then(() => setLegacy("go")).catch((error: unknown) => { setFailed(true); setPhase(error instanceof Error ? error.message : String(error)) })
-    }} />
-  }
-  if (ultraEntry && legacy === "probe") return <LegacySplash theme={theme} />
   if (picking) {
     return <PresetPicker
       theme={theme}
@@ -343,7 +336,7 @@ export function RoomScreen({
     />
   }
   if (sw?.stage === "ask") return <OpeningSplash theme={theme} escBack />
-  if (sw?.stage === "wiping" && chosen) return <LegacySplash theme={theme} lines={[wipeSplash(cards, chosen)]} />
+  if (sw?.stage === "wiping" && chosen) return <Splash theme={theme} lines={[wipeSplash(cards, chosen)]} />
   if (going || (!ready && !failed)) return <OpeningSplash theme={theme} escBack={!going} />
 
   const wipe = sw?.stage === "confirm" && chosen ? sw.info : null
@@ -369,6 +362,7 @@ export function RoomScreen({
       notice={notice}
       flash={flash}
       inserted={inserted}
+      onInserted={() => setInserted(null)}
       onPaste={(text) => link.current?.paste(text)}
       onPasteImage={() => link.current?.pasteImage()}
       onInterrupt={() => link.current?.interrupt()}
@@ -378,6 +372,17 @@ export function RoomScreen({
       onBrowse={() => link.current?.browse()}
       onOpenItem={(key) => link.current?.open(key)}
       onStop={(who) => link.current?.stop(who)}
+      fallback={waiting.length > 0 ? {
+        lanes: waiting,
+        asking: !later,
+        onKeep: () => { setLater(true); link.current?.fallbackAck(true, waiting) },
+        onLater: () => { setLater(true); link.current?.fallbackAck(false) },
+        onDone: (answered, skipped) => {
+          setNotice(guidedSummary(answered, skipped)); setFlash(guidedSummary(answered, skipped))
+          // A walk that leaves lanes held asks later, so the same prompt does not come straight back.
+          if (skipped > 0) { setLater(true); link.current?.fallbackAck(false) }
+        },
+      } : null}
       onOpenModels={() => link.current?.requestModels()}
       onSetModel={(avatar, lane, model) => { setNotice(""); link.current?.setModel(avatar, lane, model) }}
       hello={hello}
@@ -414,7 +419,7 @@ export function RoomScreen({
         if (yes && token) link.current?.land(token)
       }}
       tasks={{
-        data: { diff: taskDiff, why: taskWhy, result: taskResult, dry },
+        data: { diff: taskDiff, why: taskWhy, result: taskResult, dry, offer: landOffer ? { summary: landOffer.summary } : null },
         io: {
           onDiff: (task, round) => { setTaskDiff(null); link.current?.taskDiff(task, round) },
           onWhy: (task) => { setTaskWhy(null); link.current?.taskWhy(task) },
@@ -426,9 +431,15 @@ export function RoomScreen({
           onDropGoal: () => { setTaskResult(null); link.current?.dropGoal("dropped by the user from /tasks") },
           onRetry: (task, note) => { setTaskResult(null); link.current?.retryTask(task, note) },
           onLandDry: () => { setDry(null); link.current?.landDryRun() },
-          onLandAnswer: (yes) => { const token = dry?.token; setDry(null); if (yes && token) link.current?.land(token) },
+          onLandAnswer: (yes) => {
+            const token = dry?.token
+            setDry(null)
+            if (landOffer) { if (!yes) link.current?.landOfferNo(landOffer.token); landOfferToken.current = ""; setLandOffer(null) }
+            if (yes && token) link.current?.land(token)
+          },
           onDropRead: () => { setTaskDiff(null); setTaskWhy(null) },
-          onClear: () => { setTaskDiff(null); setTaskWhy(null); setTaskResult(null); setDry(null) },
+          // A pending offer survives the panel: ask again so the overlay comes back with fresh data.
+          onClear: () => { setTaskDiff(null); setTaskWhy(null); setTaskResult(null); setDry(null); if (landOffer) link.current?.landDryRun() },
         },
       }}
       onOpenBudget={() => { setBudgetCheck(null); link.current?.getBudget() }}
@@ -455,11 +466,11 @@ export function RoomScreen({
 export type Inserted = { id: number; text: string }
 let insertSeq = 0
 
-export type Roster = { table: LaneInfo[]; events: EventInfo[]; nowMs: number }
+export type Roster = { table: LaneInfo[]; events: EventInfo[]; nowMs: number; limits?: AdmissionGauge }
 export type Panes = { lanes: string; swim: string; shelf: string; map: string } & Partial<Roster>
 
 /** The room, drawn from plain data. The screen above owns the link; this owns the layout. */
-export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScreen = () => {}, panes, counts, phase, draft, onDraft, onSend, models = { choices: [], lanes: [] }, notice = "", flash = "", inserted = null, onPaste = () => {}, onPasteImage = () => {}, onInterrupt = () => {}, onStop = () => {}, browse = null, item = null, notes, onBrowse = () => {}, onOpenItem = () => {}, onOpenModels = () => {}, onSetModel = () => {}, hello = null, checklist = [], goal = null, gitInit = null, repos = 0, noRepo = false, onAskTarget = () => {}, onGetChecklist = () => {}, ultra = false, proposal = null, onPropose = () => {}, onDecide = () => {}, onClear, budget = null, budgetCheck = null, spend = null, onOpenBudget = () => {}, onBudgetDraft = () => {}, onProposeBudget = () => {}, onGoalBudget = () => {}, minion = null, swarm, dry = null, onLandDry = () => {}, onLandAnswer = () => {}, landSummary = "", tasks, overlay = null }: {
+export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScreen = () => {}, panes, counts, phase, draft, onDraft, onSend, models = { choices: [], lanes: [] }, notice = "", flash = "", inserted = null, onInserted = () => {}, onPaste = () => {}, onPasteImage = () => {}, onInterrupt = () => {}, onStop = () => {}, browse = null, item = null, notes, onBrowse = () => {}, onOpenItem = () => {}, onOpenModels = () => {}, onSetModel = () => {}, hello = null, checklist = [], goal = null, gitInit = null, repos = 0, noRepo = false, onAskTarget = () => {}, onGetChecklist = () => {}, ultra = false, proposal = null, onPropose = () => {}, onDecide = () => {}, onClear, budget = null, budgetCheck = null, spend = null, onOpenBudget = () => {}, onBudgetDraft = () => {}, onProposeBudget = () => {}, onGoalBudget = () => {}, minion = null, swarm, dry = null, onLandDry = () => {}, onLandAnswer = () => {}, landSummary = "", tasks, overlay = null, fallback = null }: {
   theme: Theme
   syntaxStyle?: SyntaxStyle
   lines: Line[]
@@ -478,6 +489,8 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   flash?: string
   /** Text the daemon says to put at the caret (a pasted marker). */
   inserted?: Inserted | null
+  /** The paste text is in the box: drop it so a remount does not put it in again. */
+  onInserted?: () => void
   onPaste?: (text: string) => void
   onPasteImage?: () => void
   /** Esc: stop what the Chief and the specialists are saying. */
@@ -534,6 +547,8 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   tasks?: { data: TasksData; io: TasksIo }
   /** A confirm the screen opens (`/clear`): drawn full width just above the composer, and it owns the keys until answered. */
   overlay?: { spec: OverlaySpec; onAnswer: (yes: boolean) => void } | null
+  /** Lanes that cannot use their model and wait for the user: keep the free model, pick another (the walk), or ask later (Esc). */
+  fallback?: { lanes: FallbackLane[]; asking: boolean; onKeep: () => void; onLater: () => void; onDone: (answered: number, skipped: number) => void } | null
   /** The `/minion` panel's data and calls. None: the room has no such panel. */
   minion?: {
     page: MinionsPage | null
@@ -550,7 +565,7 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   } | null
 }) {
   const baseVocab = useMemo(() => vocabFor(hello), [hello])
-  // `/budget` exists in every ultra preset, whatever its layout. The shipping /security room never offers it.
+  // `/budget` exists in every ultra preset, whatever its layout. A room without an ultra entry never offers it.
   const budgetOn = ultra && Boolean(hello?.commands?.includes("budget"))
   // `/tips` is the terminal's own and works in every /ultra room, whichever preset.
   const vocab = useMemo(() => {
@@ -563,6 +578,8 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   const swarmLayout = vocab.layout === "swarm"
   // Both layouts of the code presets have a target slot and a checklist.
   const coded = chat || swarmLayout
+  // `coding 1/1 · live 2/3`, while a lane waits or coding is full: the swarm's goal box and the chat's status line show it.
+  const limitsText = gaugeLine(panes.limits, panes.table ?? [])
   const renderer = useRenderer()
   const { width, height } = useTerminalDimensions()
   // The mounted transcript scrollboxes, so paging keys reach them while the composer holds focus.
@@ -581,6 +598,8 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   const tick = useSpinner(coded && (working || activity.length > 0))
   useIdleCollect(() => !working, IDLE_COLLECT_MS)
   const [full, setFull] = useState<FullView | null>(null)
+  // The walk through the lanes that wait for a model; its lanes are fixed when it starts.
+  const [walk, setWalk] = useState<GuidedLane[] | null>(null)
   // A minion proposal the user chose to edit by hand: the form opens with its draft.
   const [prefill, setPrefill] = useState<MinionDraft | null>(null)
   const editProposal = () => {
@@ -596,12 +615,19 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   // Every yes/no outside a panel is one overlay above the composer (spec section 5). A panel (budget, model, minion, tasks) shows its own.
   const saveOpen = Boolean(proposal) && (proposal!.what === "goal_budget" ? full !== "budget" : ultra && full !== "budget" && full !== "model" && full !== "minion")
   const landOpen = Boolean(dry) && swarmLayout && full !== "tasks"
+  const fallbackOpen = Boolean(fallback) && fallback!.asking && fallback!.lanes.length > 0 && full === null && !proposal
   const overlayNode: ReactNode = overlay
     ? <ConfirmOverlay theme={theme} spec={overlay.spec} onAnswer={overlay.onAnswer} />
     : goal && swarmLayout ? <GoalOverlay theme={theme} preview={goal.preview} onDraft={goal.onDraft} onAnswer={goal.onAnswer} />
     : gitInit && swarmLayout ? <ConfirmOverlay theme={theme} spec={gitInitSpec(gitInit.ask)} onAnswer={gitInit.onAnswer} />
     : saveOpen ? <SaveOverlay theme={theme} proposal={proposal!} onAnswer={onDecide} onEdit={minion ? editProposal : undefined} />
     : landOpen ? <LandOverlay dry={dry!} theme={theme} onAnswer={onLandAnswer} summary={landSummary} />
+    : fallbackOpen ? <ConfirmOverlay theme={theme} tone="warn" guarded spec={fallbackSpec(fallback!.lanes)} onDismiss={fallback!.onLater} onAnswer={(keep) => {
+        if (keep) return fallback!.onKeep()
+        setWalk(guidedLanes(fallback!.lanes))
+        onOpenModels()
+        setFull("model")
+      }} />
     : null
   const [popup, setPopup] = useState<PopupState>(CLOSED)
   const options = popupView(draft, popup, vocab.roster)
@@ -676,6 +702,8 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
     return () => clearTimeout(timer)
   }, [hint])
   const run = (text: string) => {
+    // Anything sent or run is a new start: an older Esc Esc must not come back on Up.
+    cleared.current = ""
     if (ultra && isTipsCommand(text)) {
       setHint(tipsNotice(toggleTips()))
       onDraft("")
@@ -786,13 +814,16 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
   const headSpend = ultra ? spendLabel(spend) : ""
   const banner = ultra ? spend?.banner ?? null : null
   const spendInk = banner?.tone === "hard" ? theme.error : banner?.tone === "soft" ? theme.warn : theme.dim
+  const withChatLine = (status: { text: string; color: string }) => ({ text: chatLine(status.text, headSpend, chat ? limitsText : ""), color: banner && headSpend ? spendInk : status.color })
+  const chip = fallbackChip(fallback?.lanes ?? [])
+  const withChip = (status: { text: string; color: string }) => chip ? { text: [status.text, chip].filter(Boolean).join(" · "), color: theme.warn } : status
   const withSpend = (status: { text: string; color: string }) => headSpend ? { text: [status.text, headSpend].filter(Boolean).join(" · "), color: banner ? spendInk : status.color } : status
   const view = full
   if (view === "budget") {
     return <BudgetPanel theme={theme} view={budget} check={budgetCheck} proposal={proposal} onDraft={onBudgetDraft} onSave={onProposeBudget} onDecide={onDecide} onBack={() => setFull(null)} />
   }
   if (view === "model") {
-    return <ModelPicker theme={theme} choices={models.choices} lanes={models.lanes} notice={notice} onSet={onSetModel} onBack={() => setFull(null)} ultra={ultra} proposal={proposal} onPropose={onPropose} onDecide={onDecide} />
+    return <ModelPicker theme={theme} choices={models.choices} lanes={models.lanes} notice={notice} onSet={onSetModel} onBack={() => { if (walk) fallback?.onLater(); setWalk(null); setFull(null) }} ultra={ultra} proposal={proposal} onPropose={onPropose} onDecide={onDecide} guided={walk ? { lanes: walk, onDone: (answered, skipped) => { setWalk(null); setFull(null); fallback?.onDone(answered, skipped) } } : undefined} />
   }
   if (view === "minion" && minion) {
     return (
@@ -867,6 +898,7 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
             tick={tick}
             strip={targetStrip(checklist, repos, noRepo)}
             banner={banner}
+            limits={limitsText}
             transcript={<RoomBody screen={screen} lines={lines} theme={theme} syntaxStyle={ownStyle} reduced={pressure.reduced} scrollers={scrollers.current} empty={vocab.empty} ink={vocab.ink} columns={(w) => w - swarmWidths(w).agents - swarmWidths(w).goal} />}
           />
         ) : chat ? (
@@ -906,6 +938,7 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
         focused={!overlayNode}
         ready={ready}
         inserted={inserted}
+        onInserted={onInserted}
         onPaste={onPaste}
         onPasteImage={onPasteImage}
         head={vocab.head}
@@ -920,7 +953,7 @@ export function RoomView({ theme, syntaxStyle, lines, screen = "combine", onScre
           </box>
         }
         hint={hint ? { text: hint, color: theme.warn } : flash ? { text: flash, color: theme.warn } : banner && !coded ? { text: banner.text, color: spendInk } : null}
-        status={escNotice ? { text: "Esc again clears the draft", color: theme.warn } : ready ? withSpend(coded ? chatStatus(checklist, theme) : { text: `${tally(counts, width - 4 >= 70)}${mark}`, color: theme.success }) : { text: phase, color: phase === "the room closed" ? theme.warn : theme.dim }}
+        status={escNotice ? { text: "Esc again clears the draft", color: theme.warn } : ready ? (coded ? withChip(withChatLine(chatStatus(checklist, theme))) : withChip(withSpend({ text: `${tally(counts, width - 4 >= 70)}${mark}`, color: theme.success }))) : { text: phase, color: phase === "the room closed" ? theme.warn : theme.dim }}
         popupOpen={options.open && !overlayNode}
         popup={options.open && !overlayNode ? (
           <SuggestPopup
@@ -1314,10 +1347,11 @@ function applyFrame(
   setBrowse: (data: BrowseData) => void,
   setItem: (item: OpenItem) => void,
   setNotes: (notes: NoteRow[]) => void,
+  setFallback: (lanes: FallbackLane[]) => void,
 ): void {
   switch (frame.type) {
     case "hello":
-      setPhase(frame.kind === "secure" || frame.kind === "ultra" ? "connected" : `daemon kind is ${frame.kind}`)
+      setPhase(frame.kind === "ultra" ? "connected" : `daemon kind is ${frame.kind}`)
       break
     case "chief":
     case "lane":
@@ -1330,11 +1364,14 @@ function applyFrame(
       setSwim(frame.timeline)
       setShelf(frame.shelf)
       setMap(frame.trajectory)
-      setRoster({ table: frame.lanes, events: frame.events, nowMs: frame.now_ms })
+      setRoster({ table: frame.lanes, events: frame.events, nowMs: frame.now_ms, ...(frame.limits ? { limits: frame.limits } : {}) })
       setCounts({ open: frame.open, verified: frame.verified, returned: frame.returned, reports: frame.reports })
       break
     case "models":
       setModels({ choices: frame.choices, lanes: frame.lanes })
+      break
+    case "fallback":
+      setFallback(frame.lanes)
       break
     case "notice":
       setNotice(frame.text)
@@ -1358,8 +1395,8 @@ function applyFrame(
   }
 }
 
-/** A splash with its own text: the legacy move and the wipe. */
-function LegacySplash({ theme, lines = LEGACY_SPLASH }: { theme: Theme; lines?: string[] }) {
+/** A splash with its own text: the wipe. */
+function Splash({ theme, lines }: { theme: Theme; lines: string[] }) {
   return (
     <box flexDirection="column" flexGrow={1} backgroundColor={theme.bg} paddingTop={1} paddingLeft={2} gap={1}>
       {lines.map((line, at) => <text key={at} fg={at === 0 ? theme.accent : theme.dim} wrapMode="word">{line}</text>)}

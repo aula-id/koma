@@ -22,8 +22,8 @@ use ratatui::text::Line;
 /// - `Yolo`: *risky* tools run inline with NO classifier call and NO `y/n`
 ///   prompt — the harness is fully bypassed. The deterministic workspace path
 ///   guard (WC) still applies, so writes stay inside the project. This mode is
-///   double-gated: it can only be ENTERED while `yolo_armed` is set (armed from
-///   the `/security` panel), so it can never be reached by accident.
+///   double-gated: it can only be ENTERED while `yolo_armed` is set (armed by the
+///   `SetYoloArmed` request), so it can never be reached by accident.
 ///
 /// Toggled with Shift+Tab or `/mode`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

@@ -19,6 +19,7 @@ export function draftFacts(proposal: Proposal): string[] {
   const list = (value: unknown) => Array.isArray(value) ? (value as unknown[]).map(String) : null
   const tools = list(draft.tools)
   const lines = [`${String(draft.id ?? "")}  (${String(draft.kind ?? "")})${draft.alias ? ` · alias ${String(draft.alias)}` : ""}`]
+  if (typeof draft.focus === "string" && draft.focus.trim()) lines.push(`Focus: ${draft.focus.trim()}`)
   const models = [draft.chat_model ? `chat ${String(draft.chat_model)}` : "", draft.work_model ? `work ${String(draft.work_model)}` : ""].filter(Boolean)
   if (models.length) lines.push(`Models: ${models.join(" · ")}`)
   lines.push(tools ? `Tools: ${tools.length ? tools.join(", ") : "none beyond the work protocol"}` : "Tools: all of the kind's tools")

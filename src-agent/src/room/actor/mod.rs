@@ -22,7 +22,7 @@
 //! A bare user line goes to the Chief. `@avatar` opens that specialist's chat
 //! lane. The clerk has no chat lane: it only speaks to the Chief.
 
-mod admission;
+pub(crate) mod admission;
 mod budget;
 mod goal;
 mod message;
@@ -45,7 +45,7 @@ use tokio::task::{AbortHandle, JoinHandle};
 
 #[allow(unused_imports)]
 pub use admission::wait_reason;
-pub use admission::{AdmissionLimits, AdmissionQueue, BudgetLimits, Queued, Running, SpendView, Wait};
+pub use admission::{AdmissionGauge, AdmissionLimits, AdmissionQueue, AdmissionView, BudgetLimits, Queued, Running, SpendView, Wait};
 #[allow(unused_imports)]
 pub use budget::{Banner, BudgetAll, BudgetApply, BudgetConcurrency, BudgetLane, BudgetView};
 pub use message::{ActorMsg, EventInfo, LaneInfo, LanePart, PhaseSpend, RoomEvent, SpendInfo, StatusSnapshot};
@@ -258,6 +258,7 @@ pub fn spawn_room_in(
         open_goal: None,
         new_goal: None,
         chief_user_turn: false,
+        roster_sig: None,
         resuming: false,
         turn_images: Vec::new(),
         chief_images: Vec::new(),
@@ -331,6 +332,8 @@ struct RoomActor {
     new_goal: Option<goal::NewGoalRun>,
     /// The Chief's current turn began from something the user said, so its steps belong to the user.
     chief_user_turn: bool,
+    /// Fingerprint of the team list the chief was last shown; a different one is shown again.
+    roster_sig: Option<String>,
     /// Lanes are being started again after the room was entered anew.
     resuming: bool,
     /// Images from the user's latest message, handed to the lanes the Chief starts this turn.
@@ -1162,8 +1165,30 @@ impl RoomActor {
         admission::wait_reason(&self.limits, running, q.code, held, over_budget, self.avatar_work_live(&q.assignment.avatar))
     }
 
-    /// Start every waiting lane a free slot allows, review and test before code.
+    /// Start every waiting lane a free slot allows, review and test before code. The gauge is
+    /// republished after every pass, so `group_status` never reads older state than the panel.
     fn admit(&mut self) {
+        self.admit_waiting();
+        self.publish_admission();
+    }
+
+    /// Write the admission limits, what runs and why each waiting request waits to the gauge the
+    /// coordinator reads. Copies out under a short lock; never held across anything else.
+    fn publish_admission(&self) {
+        let running = self.running_counts();
+        let spend = (!self.budget.is_empty()).then(|| self.spend_peek());
+        let mut waiting = BTreeMap::new();
+        for index in 0..self.admission.len() {
+            let q = self.admission.get(index);
+            if let Some(wait) = self.wait_for(q, running, spend.as_ref()) {
+                waiting.insert(q.assignment.id.clone(), wait);
+            }
+        }
+        let view = AdmissionView::new(&self.limits, running, waiting);
+        *self.coordinator.admission().lock().unwrap_or_else(|e| e.into_inner()) = view;
+    }
+
+    fn admit_waiting(&mut self) {
         if self.new_goal.is_some() {
             return;
         }
@@ -1251,13 +1276,29 @@ impl RoomActor {
         let registry = self.registry.current();
         let items = self.inbox.drain();
         self.chief_user_turn = items.iter().any(|item| matches!(item, InboxItem::User(_)));
-        let task = self.build_chief_turn(items);
+        let mut task = self.build_chief_turn(items);
+        let transcript = self.transcript_for("chief", LaneKind::Chat);
+        // The team list rides in the user turn, not the system prompt: the system prompt is the
+        // cache prefix of the whole chief conversation, and the chief itself proposes team edits.
+        // It goes in on the first turn, on a change (keyed by a hash of the rendered list, so a
+        // saved lane, a changed focus and a reload all count), and again when the transcript is
+        // empty (a /clear or a wipe) so the chief never lacks it.
+        let roster = registry.roster_block();
+        if !roster.is_empty() {
+            let sig = crate::room::registry::user_layer::revision_of(roster.as_bytes());
+            let changed = self.roster_sig.as_deref().is_some_and(|old| old != sig);
+            if changed || self.roster_sig.is_none() || transcript.is_empty() {
+                let label = if changed { "Team list, updated" } else { "Team list" };
+                task = format!("[{label}]\n{roster}\n{task}");
+                self.roster_sig = Some(sig);
+            }
+        }
         let skills = self.skills_note_for(&registry, "chief", LaneKind::Chat);
         // The add-on follows the goal's state, so it swaps at the first chief turn after the state changes.
         let addon = self.coordinator.chief_addon();
         let prompt = registry.system_prompt("chief", LaneKind::Chat, &[&addon, &skills]);
         let model = registry.lane_model("chief", LaneKind::Chat);
-        let config = LaneConfig { avatar: "chief".into(), kind: LaneKind::Chat, system: prompt, task, task_images: std::mem::take(&mut self.chief_images), model, max_steps: self.config.chat_max_steps, transcript: self.transcript_for("chief", LaneKind::Chat), objective: self.coordinator.active_brief().map(|(_, goal, _)| goal).unwrap_or_default() };
+        let config = LaneConfig { avatar: "chief".into(), kind: LaneKind::Chat, system: prompt, task, task_images: std::mem::take(&mut self.chief_images), model, max_steps: self.config.chat_max_steps, transcript, objective: self.coordinator.active_brief().map(|(_, goal, _)| goal).unwrap_or_default() };
         self.chief_busy = true;
         self.start_lane(config, LaneRef { avatar: "chief".into(), kind: LaneKind::Chat, assignment_id: None, is_chief: true, is_clerk: false });
     }
@@ -1475,6 +1516,7 @@ impl RoomActor {
     }
 
     fn emit_status(&self) {
+        self.publish_admission();
         let items = self.shelf.list_items(&[], true, 40).unwrap_or_default();
         let counts = self.coordinator.policy().gate_counts(&self.shelf.list_items(&[], true, 400).unwrap_or_default());
         let shelf = items.iter().map(|item| item.key.as_str()).collect::<Vec<_>>().join("\n");
@@ -1505,6 +1547,7 @@ impl RoomActor {
                 spend
             },
             swarm: self.swarm_with_spend(),
+            limits: Some(AdmissionGauge::of(&self.limits, self.running_counts())),
         }));
     }
 
@@ -1542,10 +1585,7 @@ impl RoomActor {
             None => crate::room::ledger::load(&self.shelf, &goal),
         });
         let running = self.running_counts();
-        let spend = (!self.budget.is_empty()).then(|| {
-            let total_usd = book.as_ref().map_or(0.0, |b| b.total().cost);
-            SpendView { total_usd, by_avatar: book.iter().flat_map(|b| b.by_avatar.iter().map(|(k, e)| (k.clone(), e.cost))).collect() }
-        });
+        let spend = (!self.budget.is_empty()).then(|| self.spend_peek());
         for avatar in registry.all_avatars() {
             let own = book.as_ref().and_then(|b| b.by_avatar.get(&avatar.id)).copied().unwrap_or_default();
             let limit = if self.budget.lane_hard.get(&avatar.id).is_some_and(|h| own.cost >= *h) && avatar.id != "chief" {

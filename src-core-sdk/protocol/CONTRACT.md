@@ -96,7 +96,7 @@ immediate submit result. On resume the current/latest turn can already be final.
   after session binding and requested policy have succeeded.
 * `resume`: `{session_id, policy?, external_approvals?}`. Preserve persisted policy if omitted;
   explicit policy is installed before success. Return `{state}`.
-  `resume` on a secure-room session id is unsupported and unsafe: room sessions
+  `resume` on a room session id is unsupported and unsafe: room sessions
   are not coding sessions. When the room is not running, `resume` starts a
   coding session on the room's directory. Use `sessions.list` and its `kind`
   to tell the two apart, and never pass a room's id to `resume`.
@@ -908,7 +908,7 @@ SessionRow = {session_id: string, name: string|null, workdir: string|null, kind:
               room_session_id: string|null, room_live: bool}
 ```
 
-* `kind` is `room` for a secure-room session. `working` is `null` for rooms,
+* `kind` is `room` for a room session. `working` is `null` for rooms,
   because a room has no single working state.
 * `live` says that a daemon for the session is running; `locked` says that the
   process holding the session's lock is alive; `bound` says that this adapter
@@ -1229,7 +1229,7 @@ changes made by other processes are not observed until you list again.
 
 ## Room methods
 
-A secure room is a session of its own, started from a coding session (its
+A room is a session of its own, started from a coding session (its
 parent). Its id is derived from the parent's id, and `sessions.list` lists it
 with `kind:"room"`. All room methods need feature `bindings.room`.
 
@@ -2004,7 +2004,7 @@ alone cannot express byte budgets, method/result correlation or lifecycle rules.
 An adapter that has these lists the methods in `hello.methods` and the features
 `budget` and `proposals` in `hello.features`; an older adapter answers them like any unknown method. A client checks
 `hello.features` before it relies on them. All four are ROOM(live) methods and need a room that has a budget (a `casual`,
-`ultracode` or `security` room; a secure room refuses them with `proposal_refused`).
+`ultracode` or `security` room).
 
 ### `room.budget.get`
 

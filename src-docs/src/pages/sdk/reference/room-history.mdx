@@ -1,0 +1,41 @@
+---
+title: room.history
+description: Read the room's lines, a page at a time.
+method: room.history
+---
+
+# room.history
+
+Read the room's lines, a page at a time.
+
+:::note[Preview]
+The room methods are a preview. Their names and results may still change, so check the hello `methods` and `features` before relying on them.
+:::
+
+`epoch` names the view you are reading (the room's `epoch`). `after_line_seq` and `before_line_seq` bound the page, `limit` is 1 to 200, and `kinds` and `author` filter the lines.
+
+```json
+{
+  "id": "1",
+  "method": "room.history",
+  "params": {
+    "epoch": "e1",
+    "after_line_seq": 0,
+    "limit": 50
+  }
+}
+```
+
+Errors use the shared error object: code, message, and delivery.
+
+## Python
+
+```python
+page = await room.history(limit=50)
+```
+
+## TypeScript
+
+```ts
+const page = await room.history({ limit: 50 });
+```

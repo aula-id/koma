@@ -1,4 +1,4 @@
-//! The ROOM binding: one adapter attached to a secure room daemon.
+//! The ROOM binding: one adapter attached to a room daemon.
 //!
 //! `room.open` and `room.attach` take over the room's single live stream. A
 //! reader task then owns the socket's read half for the whole binding and feeds
@@ -563,7 +563,6 @@ fn room_rows(
                 rooms.push((row, dir));
             }
         } else {
-            parents.insert(crate::room::room_session_id(&row.uuid), row);
             for preset in crate::room::ultra::entry::PRESET_IDS {
                 parents.insert(crate::room::ultra_room_id(&row.uuid, preset), row);
             }

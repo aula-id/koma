@@ -24,18 +24,8 @@ pub(crate) fn python_ok() -> bool {
 /// Registry settings pointing at the fake claude under `dir` (slots, sockets
 /// and configs all inside `dir`).
 pub(crate) fn fake_config(dir: &Path) -> RegistryConfig {
-    let wrapper = dir.join("claude");
-    std::fs::write(
-        &wrapper,
-        format!("#!/bin/sh\nexec python3 {TESTDATA}/fake_claude.py \"$@\"\n"),
-    )
-    .expect("write fake claude wrapper");
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755))
-            .expect("chmod fake claude wrapper");
-    }
+    // Committed wrapper (see transport_tests): never written at test time.
+    let wrapper = PathBuf::from(TESTDATA).join("claude");
     RegistryConfig {
         run_dir: dir.join("run"),
         slot_dir: dir.join("slots"),

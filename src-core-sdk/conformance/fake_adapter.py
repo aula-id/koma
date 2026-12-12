@@ -674,10 +674,8 @@ KNOWN_WORKDIRS = ('/fake/workspace', '/fake/other', '/fake/empty')
 WITH_WORLD = a.scenario in WORLD_SCENARIOS or a.binding == 'room_closed'
 WITH_LEDGER = WITH_WORLD
 
-def room_session_id(parent, preset=None):
-    if preset is not None:
-        return uuid.uuid5(uuid.NAMESPACE_OID, 'ultra:%s:%s' % (preset, parent)).hex
-    return uuid.uuid5(uuid.NAMESPACE_OID, 'secure-room:' + parent).hex
+def room_session_id(parent, preset):
+    return uuid.uuid5(uuid.NAMESPACE_OID, 'ultra:%s:%s' % (preset, parent)).hex
 
 def casual_room_id(parent):
     return room_session_id(parent, 'casual')
@@ -724,8 +722,8 @@ def is_bound(sid):
 
 def session_row(r):
     coding = r['kind'] == 'coding'
-    rid = room_session_id(r['id'], r.get('ultra')) if coding else None
-    room_row = find_row(rid) if coding else None
+    rid = room_session_id(r['id'], r['ultra']) if coding and r.get('ultra') else None
+    room_row = find_row(rid) if rid else None
     row = dict(session_id=r['id'], name=r['name'], workdir=r['workdir'], kind=r['kind'], created_at=r['created'],
                updated_at=r['updated'], live=r['live'], working=r['working'] if coding else None,
                locked=r['locked'], bound=is_bound(r['id']), parent_session_id=None if coding else r['parent'],

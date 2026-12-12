@@ -24,6 +24,8 @@ use super::model::{Avatar, LaneKind, LaneModel, Origin, Registry, SINGLE_ROLES};
 pub const MAX_ID_LEN: usize = 48;
 /// The longest display name, in characters.
 pub const MAX_DISPLAY_CHARS: usize = 32;
+/// The longest focus line, in characters.
+pub const MAX_FOCUS_CHARS: usize = 120;
 /// Size limit of `models.toml` and `budget.toml` (L11). `minions.toml` has none.
 pub const MAX_SMALL_FILE_BYTES: usize = 64 * 1024;
 /// The coordination tool a lane always keeps: the work protocol needs it.
@@ -53,6 +55,9 @@ pub struct UserMinion {
     pub display: Option<String>,
     pub alias: Option<String>,
     pub brief: Option<String>,
+    /// One line saying what the lane is for; absent in stores written before it existed.
+    #[serde(default)]
+    pub focus: Option<String>,
     pub tools: Option<Vec<String>>,
     pub shelf: Option<Vec<String>>,
     /// RFC 3339 text; only its order matters.
@@ -115,6 +120,7 @@ pub struct Accepted {
     pub display: Option<String>,
     pub alias: String,
     pub brief: Option<String>,
+    pub focus: Option<String>,
     pub tool_allow: Option<BTreeSet<String>>,
     pub shelf_allow: Option<BTreeSet<String>>,
     pub created: String,
@@ -168,6 +174,7 @@ impl Normalized {
                     origin: Origin::User,
                     kind: Some(e.kind),
                     brief: e.brief,
+                    focus: e.focus,
                     tool_allow: e.tool_allow,
                     shelf_allow: e.shelf_allow,
                 },
@@ -402,6 +409,15 @@ fn check_entry<'a>(base: &Registry, m: &'a UserMinion, ids: &mut BTreeSet<&'a st
             return Err(bad(id, "L10", format!("A display name is at most {MAX_DISPLAY_CHARS} printable characters.")));
         }
     }
+    let focus = m.focus.as_deref().map(str::trim).filter(|f| !f.is_empty());
+    if let Some(f) = focus {
+        if f.chars().count() > MAX_FOCUS_CHARS
+            || f.contains("{{")
+            || f.chars().any(|c| c.is_control() || is_format_char(c))
+        {
+            return Err(bad(id, "L15", format!("A focus is one line of at most {MAX_FOCUS_CHARS} characters.")));
+        }
+    }
     Ok(Accepted {
         id: id.to_string(),
         role: ext.role.clone(),
@@ -409,6 +425,7 @@ fn check_entry<'a>(base: &Registry, m: &'a UserMinion, ids: &mut BTreeSet<&'a st
         display: display.map(str::to_string),
         alias: String::new(),
         brief: m.brief.clone().filter(|b| !b.trim().is_empty()),
+        focus: focus.map(str::to_string),
         tool_allow,
         shelf_allow,
         created: m.created.clone(),

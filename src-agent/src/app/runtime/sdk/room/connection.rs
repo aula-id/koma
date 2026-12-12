@@ -33,7 +33,7 @@ pub struct Hello {
 impl Hello {
     fn parse(frame: &Value) -> Option<Self> {
         let hello = frame.get("hello")?;
-        if !matches!(hello.get("kind").and_then(Value::as_str), Some("secure" | "ultra")) {
+        if !matches!(hello.get("kind").and_then(Value::as_str), Some("ultra")) {
             return None;
         }
         Some(Self {
@@ -68,7 +68,7 @@ impl Hello {
 pub enum OpenError {
     /// Nothing accepts on the socket.
     NotRunning,
-    /// Something accepts, but it did not answer like a secure room.
+    /// Something accepts, but it did not answer like a room.
     NotARoom,
 }
 

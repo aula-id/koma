@@ -1,0 +1,39 @@
+---
+title: room.team.get
+description: Read the team: the members, their roles and their models.
+method: room.team.get
+---
+
+# room.team.get
+
+Read the team: the members, their roles and their models.
+
+:::note[Preview]
+The room methods are a preview. Their names and results may still change, so check the hello `methods` and `features` before relying on them.
+:::
+
+`target` is `room` (this room's team, the default) or `template` (the team new rooms start from).
+
+```json
+{
+  "id": "1",
+  "method": "room.team.get",
+  "params": {
+    "target": "room"
+  }
+}
+```
+
+Errors use the shared error object: code, message, and delivery.
+
+## Python
+
+```python
+team = await room.team_get()
+```
+
+## TypeScript
+
+```ts
+const team = await room.team();
+```

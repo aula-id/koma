@@ -1,0 +1,40 @@
+---
+title: room.open
+description: Start the room of a coding chat if it is not running, and take its live view.
+method: room.open
+---
+
+# room.open
+
+Start the room of a coding chat if it is not running, and take its live view.
+
+:::note[Preview]
+The room methods are a preview. Their names and results may still change, so check the hello `methods` and `features` before relying on them.
+:::
+
+`parent_session_id` names the chat. `tail` (0 to 200) is how many recent lines to replay and `wait_ms` (0 to 30000) how long to wait for the room to come up.
+
+```json
+{
+  "id": "1",
+  "method": "room.open",
+  "params": {
+    "parent_session_id": "s_7f3a",
+    "tail": 20
+  }
+}
+```
+
+Errors use the shared error object: code, message, and delivery.
+
+## Python
+
+```python
+room = await host.room_open("s_7f3a", tail=20)
+```
+
+## TypeScript
+
+```ts
+const room = await host.roomOpen({ parent_session_id: 's_7f3a', tail: 20 });
+```

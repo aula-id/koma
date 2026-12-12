@@ -296,7 +296,7 @@ fn main() -> anyhow::Result<()> {
         std::process::exit(lsp::run_cli(cmd));
     }
 
-    // --- short-circuit: `koma room …` read-only secure-room views (no TUI, no daemon) ---
+    // --- short-circuit: `koma room …` read-only room views (no TUI, no daemon) ---
     if let Some(cmd) = opts.room {
         std::process::exit(room::cli::run(cmd));
     }
@@ -397,16 +397,13 @@ fn main() -> anyhow::Result<()> {
     // real daemon_loop hub) over a real socket: a client attaches, submits, sees
     // the resulting delta, then quits the daemon. Never returns (OK/FAIL exit).
     if let Some(kind) = opts.kind.as_deref() {
-        if kind != "secure" && kind != "ultra" {
+        if kind != "ultra" {
             eprintln!("error: unknown daemon kind '{kind}'");
             std::process::exit(1);
         }
     }
 
     if opts.daemon_selftest {
-        if opts.kind.as_deref() == Some("secure") {
-            return room::daemon::run_secure_daemon(opts);
-        }
         if opts.kind.as_deref() == Some("ultra") {
             return room::daemon::run_ultra_daemon(opts);
         }
@@ -487,16 +484,13 @@ fn main() -> anyhow::Result<()> {
     // Owns the agent runtime with no terminal; a TUI attaches as a thin client via
     // `--attach`. Stays in this branch (loops forever) until QuitDaemon / Ctrl-C.
     if opts.daemon {
-        if opts.kind.as_deref() == Some("secure") {
-            return room::daemon::run_secure_daemon(opts);
-        }
         if opts.kind.as_deref() == Some("ultra") {
             return room::daemon::run_ultra_daemon(opts);
         }
         return app::run_daemon(opts);
     }
-    if let Some(kind @ ("secure" | "ultra")) = opts.kind.as_deref() {
-        eprintln!("error: --kind {kind} requires --daemon");
+    if opts.kind.as_deref() == Some("ultra") {
+        eprintln!("error: --kind ultra requires --daemon");
         std::process::exit(1);
     }
 

@@ -17,6 +17,7 @@ impl SettingsState {
             SettingField::Name => Some(&mut self.name),
             SettingField::SubagentMaxTurns => Some(&mut self.subagent_max_turns),
             SettingField::MaxOutputTokens => Some(&mut self.max_output_tokens),
+            SettingField::HeavySlots => Some(&mut self.heavy_slots),
             SettingField::Workdir
             | SettingField::AllowedFolders
             | SettingField::Accent

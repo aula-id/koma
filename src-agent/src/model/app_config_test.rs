@@ -197,3 +197,34 @@ fn app_config_upsert_model_delegates_role_steal_to_global_catalogue() {
         "the promoted entry keeps its existing role AND gains Main"
     );
 }
+
+/// The `/settings` heavy-slots override round-trips, and a GUI-style save
+/// (a theme/palette change through the normal config save path) preserves
+/// it — the key is absent while unset so an unchanged install's config
+/// stays byte-identical.
+#[test]
+fn heavy_slots_round_trips_and_survives_a_theme_save() {
+    let mut config = AppConfig::default();
+    assert_eq!(config.heavy_slots, None);
+    let unset = serde_json::to_value(&config).unwrap();
+    assert!(unset.get("heavy_slots").is_none(), "unset stays absent: {unset}");
+
+    config.heavy_slots = Some(100_000);
+    let saved = serde_json::to_value(&config).unwrap();
+    assert_eq!(saved["heavy_slots"], 100_000);
+    let back: AppConfig = serde_json::from_value(saved).unwrap();
+    assert_eq!(back.heavy_slots, Some(100_000));
+
+    // A theme/palette save (the GUI set_theme path mutates only palette,
+    // then `save_config_and_broadcast`) must not clobber the override.
+    let mut edited = back.clone();
+    edited.palette = "monokai".to_string();
+    let text = serde_json::to_string(&edited).unwrap();
+    let reloaded: AppConfig = serde_json::from_str(&text).unwrap();
+    assert_eq!(reloaded.heavy_slots, Some(100_000));
+    assert_eq!(reloaded.palette, "monokai");
+
+    // An older config without the key loads unset.
+    let old: AppConfig = serde_json::from_str(r#"{"palette":"dark"}"#).unwrap();
+    assert_eq!(old.heavy_slots, None);
+}

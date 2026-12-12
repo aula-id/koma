@@ -98,7 +98,7 @@ impl Fake {
     }
 
     fn add_room(&self, parent: &str, updated_at: i64) -> String {
-        let id = crate::room::room_session_id(parent);
+        let id = crate::room::ultra_room_id(parent, "casual");
         let dir = self.add(&id, updated_at);
         std::fs::write(crate::room::room_db_path(&dir), b"").unwrap();
         id

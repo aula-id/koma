@@ -32,7 +32,7 @@ for (const [width, height] of [[50, 24], [80, 18], [100, 40], [160, 45]]) {
       expect(text).not.toContain("Edit / toggle")
       expect(text.match(/Toggle \(enter\)/g)?.length).toBe(1)
       expect(text).toContain("Back (esc)")
-      if (width! < 100) expect(text).toContain("/ 13")
+      if (width! < 100) expect(text).toContain("/ 14")
       if (width === 50) expect(text).toContain("/ 10")
       const frame = view.captureSpans()
       const spans = frame.lines.flatMap((line) => line.spans)

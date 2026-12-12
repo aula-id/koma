@@ -365,6 +365,21 @@ pub(super) fn rework(c: &StepCtx<'_>, t: &Task, cfg: &super::Cfg, must_fix: Vec<
     Ok(start(c.registry, c.work, a))
 }
 
+/// How many stepper passes a task waits for its preferred coder, while another coder sits idle,
+/// before any free coder may take it. Counted in passes, not time (one pass per reconcile tick,
+/// about a second), so the same database state always gives the same assignment and a test only
+/// has to call `step` in a loop. A pass where no other coder is idle does not count: nothing is
+/// wasted by waiting then.
+pub const PREFER_WAIT_ROUNDS: u32 = 120;
+
+/// The coder lanes of this room, in lineup order: avatars whose role takes code assignments.
+pub(super) fn coder_ids(registry: &crate::room::registry::Registry) -> Vec<String> {
+    let roles = crate::room::policy::resolve(&registry.preset.workflow)
+        .map(|p| p.roles_for(AssignmentKind::Code, registry))
+        .unwrap_or_default();
+    registry.order.iter().filter(|id| registry.avatar(id).is_some_and(|a| roles.contains(&a.role))).cloned().collect()
+}
+
 /// Queued tasks whose dependencies are integrated go to idle coders.
 fn fan_out(c: &StepCtx<'_>, cfg: &super::Cfg, used: &mut HashSet<String>, holds: &super::user::Holds) -> R<Vec<Effect>> {
     let Some(room) = room_of(c.conn) else { return Ok(Vec::new()) };
@@ -394,7 +409,7 @@ fn fan_out(c: &StepCtx<'_>, cfg: &super::Cfg, used: &mut HashSet<String>, holds:
     // Prefer tasks that do not overlap running ones; plan order otherwise.
     ready.sort_by_key(|t| {
         let clash = t.owned_paths.iter().any(|p| running_paths.iter().any(|(repo, r)| **repo == t.repo && crate::room::policy::paths::overlaps(p, r)));
-        (clash, t.seq)
+        (clash, store::meta_get(c.conn, &format!("{}{}", super::user::PREFER, t.id)).is_none(), t.seq)
     });
     // A lane whose task just landed is still being freed (reset, detached, its branch deleted): not yet idle.
     let releasing = |t: &Task| t.phase == phase::INTEGRATED && journal::state_of(c.conn, &format!("release:{}", t.id)).as_deref() == Some(journal::INTENT);
@@ -413,13 +428,31 @@ fn fan_out(c: &StepCtx<'_>, cfg: &super::Cfg, used: &mut HashSet<String>, holds:
         // A retried task prefers another coder than the one it failed with; it goes back to the same
         // one only when there is no other coder in the team at all.
         let avoid = store::meta_get(c.conn, &format!("{}{}", super::user::AVOID, t.id));
-        let free_coder = |skip: Option<&str>| coders.iter().copied().find(|id| Some(id.as_str()) != skip && !holders.contains(id.as_str()) && !taken.contains(id.as_str()) && !used.contains(id.as_str()) && (c.lane_idle)(id));
-        let coder = match avoid.as_deref() {
-            Some(a) if coders.iter().any(|id| id.as_str() != a) => match free_coder(Some(a)) {
+        let is_free = |id: &String| !holders.contains(id.as_str()) && !taken.contains(id.as_str()) && !used.contains(id.as_str()) && (c.lane_idle)(id);
+        let free_coder = |skip: Option<&str>| coders.iter().copied().find(|id| Some(id.as_str()) != skip && is_free(id));
+        // The chief's preferred coder counts only while it is still a coder, and the avoid rule
+        // wins: a retried task does not go back to the coder it failed with when another exists.
+        let prefer = store::meta_get(c.conn, &format!("{}{}", super::user::PREFER, t.id))
+            .and_then(|p| coders.iter().copied().find(|id| **id == p))
+            .filter(|p| !(avoid.as_deref() == Some(p.as_str()) && coders.iter().any(|id| id.as_str() != p.as_str())));
+        let coder = match (prefer, avoid.as_deref()) {
+            (Some(p), _) if is_free(p) => Some(p),
+            (Some(_), a) => {
+                // Busy: wait for it while nothing else is lost, then let any free coder take the task.
+                let Some(other) = free_coder(a.filter(|a| coders.iter().any(|id| id.as_str() != *a))) else { continue };
+                let wait_key = format!("{}{}", super::user::PREFER_WAIT, t.id);
+                let waited = store::meta_get(c.conn, &wait_key).and_then(|n| n.parse::<u32>().ok()).unwrap_or(0) + 1;
+                if waited < PREFER_WAIT_ROUNDS {
+                    store::meta_set(c.conn, &wait_key, &waited.to_string())?;
+                    continue;
+                }
+                Some(other)
+            }
+            (None, Some(a)) if coders.iter().any(|id| id.as_str() != a) => match free_coder(Some(a)) {
                 Some(id) => Some(id),
                 None => continue,
             },
-            _ => free_coder(None),
+            (None, _) => free_coder(None),
         };
         let Some(coder) = coder else { break };
         // The integration branch of the task's repo exists (the filter above), so its env exists too.
@@ -433,6 +466,7 @@ fn fan_out(c: &StepCtx<'_>, cfg: &super::Cfg, used: &mut HashSet<String>, holds:
         .in_repo(&t.repo);
         store::assign(c.conn, &t.id, coder, &env.task_branch(&t.id))?;
         store::meta_del(c.conn, &format!("{}{}", super::user::AVOID, t.id))?;
+        store::meta_del(c.conn, &format!("{}{}", super::user::PREFER_WAIT, t.id))?;
         journal::insert_intent(c.conn, &op)?;
         taken.insert(coder.clone());
         used.insert(coder.clone());

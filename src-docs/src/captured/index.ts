@@ -126,7 +126,5 @@ import storeData from "./store.json"
 export const store = storeData as CapturedFrame
 import remoteData from "./remote.json"
 export const remote = remoteData as CapturedFrame
-import securityData from "./security.json"
-export const security = securityData as CapturedFrame
 import tooNarrowData from "./too-narrow.json"
 export const tooNarrow = tooNarrowData as CapturedFrame

@@ -40,7 +40,7 @@ pub mod recovery;
 mod screen_browser;
 pub mod sdlc;
 pub mod search;
-pub mod secure_shelf;
+mod room_shelf;
 pub mod ultra_shelf;
 pub mod seqthink;
 pub mod shell;
@@ -104,7 +104,6 @@ pub(crate) fn tool_allowed_in_plan(name: &str) -> bool {
             | "recall"
             | "message_find"
             | "message_load"
-            | "secure_shelf"
             | "ultra_shelf"
             | "skill_find"
             | "skill_load"
@@ -548,7 +547,7 @@ pub struct ToolCtx {
     pub session_dir: Option<PathBuf>,
     /// Absolute paths of currently loaded dir-form skill directories.
     pub active_skill_dirs: Vec<PathBuf>,
-    /// Which skills this caller may find and load. `None` means all (the chat); a secure-room role
+    /// Which skills this caller may find and load. `None` means all (the chat); a room role
     /// narrows it to its own.
     pub skill_scope: Option<crate::model::skill::search::Scope>,
     /// Re-orders `skill_find` candidates by intent with one model call: (request, [(name, description)])
@@ -665,7 +664,6 @@ pub fn all_tools() -> Vec<Box<dyn Tool>> {
         Box::new(skill::SkillModify),
         Box::new(history::MessageFind),
         Box::new(history::MessageLoad),
-        Box::new(secure_shelf::SecureShelf),
         Box::new(task::Task),
         Box::new(task::TaskOutput),
         Box::new(task::TaskKill),
@@ -698,7 +696,7 @@ pub fn all_tools() -> Vec<Box<dyn Tool>> {
         Box::new(sdlc::MissionIntegrate),
         Box::new(seqthink::SeqThink),
     ];
-    // The additive rename of `secure_shelf` (design section 13).
+    // Read-only view of what a room found.
     tools.push(Box::new(ultra_shelf::UltraShelf));
     tools
 }
@@ -777,7 +775,6 @@ pub const DEFERRED_TOOLS: &[&str] = &[
     "message_find",
     "message_load",
     "skill_find",
-    "secure_shelf",
     "ultra_shelf",
     "web_fetch",
     "web_search",

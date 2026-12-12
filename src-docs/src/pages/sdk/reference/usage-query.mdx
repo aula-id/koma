@@ -1,0 +1,39 @@
+---
+title: usage.query
+description: Add up tokens and cost over a span of time.
+method: usage.query
+---
+
+# usage.query
+
+Add up tokens and cost over a span of time.
+
+All params are optional. `from_at` and `to_at` bound the span. `session_id` or `workdir` narrows it. `group_by` is `none`, `model`, `role` or `session`; `bucket` is `none`, `hour`, `day` or `week`, cut at the offset `tz_offset_minutes` (-720 to 840). `limit` is 1 to 500 rows. The result has the totals and, when you grouped or bucketed, the rows.
+
+```json
+{
+  "id": "1",
+  "method": "usage.query",
+  "params": {
+    "group_by": "model",
+    "bucket": "day",
+    "tz_offset_minutes": 420
+  }
+}
+```
+
+The shared error object has code, message, and delivery. delivery is not_sent or unknown.
+
+## Python
+
+```python
+report = await host.usage_query(group_by="model", bucket="day", tz_offset_minutes=420)
+print(report.totals)
+```
+
+## TypeScript
+
+```ts
+const report = await host.queryUsage({ group_by: 'model', bucket: 'day', tz_offset_minutes: 420 });
+console.log(report.totals);
+```

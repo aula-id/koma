@@ -2,7 +2,7 @@
 //!
 //! The digest shows each lane's current state and the shelf shows what was
 //! proved; neither keeps a history. This records a milestone per lane as the
-//! events arrive, so the Secure UI can show the room's activity over time, one
+//! events arrive, so the room UI can show the room's activity over time, one
 //! row per avatar.
 //!
 //! It lives in the actor's memory (the shelf and the work tables are the

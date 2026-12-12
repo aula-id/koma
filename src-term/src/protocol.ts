@@ -178,8 +178,7 @@ export type Control =
   | { kind: "select" }
   | { kind: "remote"; remote: RemoteHandoff }
   | { kind: "update" }
-  | { kind: "secure" }
-  | { kind: "ultra"; preset: string | null; legacy: boolean }
+  | { kind: "ultra"; preset: string | null }
   | { kind: "error"; text: string }
 
 export function modeName(mode: unknown): string {
@@ -204,13 +203,12 @@ export function foregroundSession(snap: Snapshot): SessionSnap | null {
 export function controlOf(event: unknown): Control {
   if (event === "OpenSwapper") return { kind: "home" }
   if (event === "EnterSelect") return { kind: "select" }
-  if (event === "EnterSecure") return { kind: "secure" }
   if (event === "RunUpdate") return { kind: "update" }
   if (!event || typeof event !== "object" || Array.isArray(event)) return { kind: "frame" }
   const record = event as Record<string, unknown>
   if ("EnterUltra" in record) {
-    const body = (record.EnterUltra && typeof record.EnterUltra === "object" ? record.EnterUltra : {}) as { preset?: unknown; legacy?: unknown }
-    return { kind: "ultra", preset: typeof body.preset === "string" ? body.preset : null, legacy: body.legacy === true }
+    const body = (record.EnterUltra && typeof record.EnterUltra === "object" ? record.EnterUltra : {}) as { preset?: unknown }
+    return { kind: "ultra", preset: typeof body.preset === "string" ? body.preset : null }
   }
   if ("Error" in record) return { kind: "error", text: String(record.Error ?? "") }
   if ("NewSession" in record) {

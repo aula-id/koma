@@ -1,0 +1,36 @@
+---
+title: skills.install
+description: Install a skill from a folder or an archive.
+method: skills.install
+---
+
+# skills.install
+
+Install a skill from a folder or an archive.
+
+`scope` is `computer` or `project`. Send either `path`, a skill folder or archive on the machine koma runs on, or `data_b64`, the archive itself, base64 encoded. `name` overrides the name in the skill's own file. An existing skill of that name is not replaced.
+
+```json
+{
+  "id": "1",
+  "method": "skills.install",
+  "params": {
+    "scope": "computer",
+    "path": "/home/me/downloads/release-notes.zip"
+  }
+}
+```
+
+The shared error object has code, message, and delivery. delivery is not_sent or unknown.
+
+## Python
+
+```python
+result = await host.skills_install(scope="computer", path="/home/me/downloads/release-notes.zip")
+```
+
+## TypeScript
+
+```ts
+const result = await host.installSkill({ scope: 'computer', path: '/home/me/downloads/release-notes.zip' });
+```

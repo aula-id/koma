@@ -144,6 +144,8 @@ pub struct ToolDef {
 pub struct Role {
     pub id: String,
     pub display: String,
+    /// One line saying what the role is for; `None` when the role is generic.
+    pub focus: Option<String>,
     pub shelf_allow: Vec<String>,
     /// Skills this role may find and load: names or `prefix-*`. Empty means all.
     pub skills_allow: Vec<String>,
@@ -164,6 +166,8 @@ pub struct Avatar {
     pub display: Option<String>,
     /// A short tag for tight places, such as the strip under the composer (`LR`).
     pub alias: Option<String>,
+    /// One line saying what this lane is for. `None` falls back (see [`Registry::focus_of`]).
+    pub focus: Option<String>,
     pub chat: LaneModel,
     pub work: LaneModel,
     /// Where the avatar comes from. Only `User` avatars can be edited or removed.

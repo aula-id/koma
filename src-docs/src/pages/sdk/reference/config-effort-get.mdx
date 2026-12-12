@@ -1,0 +1,37 @@
+---
+title: config.effort.get
+description: List the effort levels the main model offers, and the one in use.
+method: config.effort.get
+---
+
+# config.effort.get
+
+List the effort levels the main model offers, and the one in use.
+
+The result has `state`, `options` (the levels the main model accepts), `selected` (the one in use, `default` for the model's own), an optional `note`, and `main_model_uuid`. `wait_ms` (0 to 10000) waits for a model that is still loading its list. Check that `config.effort.get` is in the hello `methods` first.
+
+```json
+{
+  "id": "1",
+  "method": "config.effort.get",
+  "params": {
+    "wait_ms": 0
+  }
+}
+```
+
+The shared error object has code, message, and delivery. delivery is not_sent or unknown.
+
+## Python
+
+```python
+options = await session.effort_get()
+print(options)
+```
+
+## TypeScript
+
+```ts
+const options = await session.getEffort();
+console.log(options);
+```

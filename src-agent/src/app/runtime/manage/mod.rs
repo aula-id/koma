@@ -484,14 +484,14 @@ fn spawn_and_wait_until_alive(
     }
 }
 
-// ─── secure-room daemon spawn ────────────────────────────────────────────────
+// ─── room daemon spawn ────────────────────────────────────────────────
 
 /// Environment variable that names the coding session a room daemon was opened from.
 /// The room daemon reads it at start to inherit that session's settings.
 const ROOM_PARENT_ENV: &str = "KOMA_ROOM_PARENT";
 
 /// Whether `id` has the room session id form: 32 lowercase hex characters, as
-/// [`crate::room::room_session_id`] derives it. Anything else could name a path
+/// [`crate::room::ultra_room_id`] derives it. Anything else could name a path
 /// outside `run/`.
 fn is_room_id(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
@@ -509,7 +509,7 @@ pub fn room_start_log_path(room_id: &str) -> Result<std::path::PathBuf> {
     Ok(store::run_dir()?.join(format!("{room_id}.start.log")))
 }
 
-/// Why [`ensure_room_daemon_running`] did not leave a daemon accepting on the room's
+/// Why [`ensure_ultra_room_daemon_running`] did not leave a daemon accepting on the room's
 /// socket.
 #[derive(Debug)]
 pub enum RoomStartError {
@@ -524,7 +524,7 @@ pub enum RoomStartError {
 impl std::fmt::Display for RoomStartError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NotStarted(e) => write!(f, "the secure room daemon was not started: {e:#}"),
+            Self::NotStarted(e) => write!(f, "the room daemon was not started: {e:#}"),
             Self::NotAccepting { pid, waited } => write!(
                 f,
                 "spawned room daemon (pid {pid}) did not start accepting within {waited:?}"
@@ -542,37 +542,10 @@ impl std::error::Error for RoomStartError {
     }
 }
 
-/// Ensure the secure-room daemon for `room_id` is RUNNING, spawning it if needed.
-///
-/// Returns `Ok(false)` when a daemon already accepts on the room's socket (nothing is
-/// spawned), and `Ok(true)` once a freshly spawned daemon accepts within `wait`. The
-/// spawn matches the terminal's room start: `--daemon --session <room_id> --kind
-/// secure`, the caller's environment plus `KOMA_ROOM_PARENT=<parent_id>`, and
-/// `workdir` (the parent session's workdir) as the current directory, so the room's
-/// workspace bucket is the parent's. The child's stderr goes to
-/// [`room_start_log_path`]. A failure before or during the spawn is
-/// [`RoomStartError::NotStarted`]; a daemon that does not accept in time is
-/// [`RoomStartError::NotAccepting`], and the child is left running, since it may
-/// still be finishing its start.
-///
-/// The coding-daemon spawn ([`ensure_daemon_running`]) is a separate path and is not
-/// affected.
-#[allow(dead_code)] // public entry for out-of-module callers that open a room
-pub fn ensure_room_daemon_running(
-    room_id: &str,
-    parent_id: &str,
-    workdir: &Path,
-    wait: Duration,
-) -> Result<bool, RoomStartError> {
-    let log = room_start_log_path(room_id).map_err(RoomStartError::NotStarted)?;
-    let path = store::daemon_sock_path(room_id).map_err(RoomStartError::NotStarted)?;
-    ensure_room_daemon_at(&path, wait, || {
-        spawn_room_daemon(room_id, parent_id, workdir, &log)
-    })
-}
-
-/// [`ensure_room_daemon_running`] for an ultra room: `--kind ultra --preset <preset>`. Only the
-/// `/ultra` path calls it; the secure room above is untouched.
+/// Ensure the ultra room daemon for `room_id` is RUNNING, spawning `--kind ultra --preset <preset>` if needed.
+/// Returns `Ok(false)` when a daemon already accepts on the room's socket, `Ok(true)` once a fresh one does
+/// within `wait`. The child's stderr goes to [`room_start_log_path`]; one that does not accept in time is
+/// [`RoomStartError::NotAccepting`] and is left running.
 pub fn ensure_ultra_room_daemon_running(
     room_id: &str,
     parent_id: &str,
@@ -592,7 +565,7 @@ pub fn stop_daemon_quiet(session_id: &str) {
     let _ = stop_session_daemon(session_id, true);
 }
 
-/// Probe-then-spawn core of [`ensure_room_daemon_running`], keyed by an explicit socket
+/// Probe-then-spawn core of [`ensure_ultra_room_daemon_running`], keyed by an explicit socket
 /// path and spawner so it can run against a scratch socket.
 fn ensure_room_daemon_at(
     path: &Path,
@@ -613,18 +586,6 @@ fn ensure_room_daemon_at(
         }
         std::thread::sleep(SPAWN_POLL_INTERVAL);
     }
-}
-
-/// Spawn a DETACHED secure-room daemon for `room_id` and return its PID.
-///
-/// Detached the same way as [`spawn_daemon`] (`setsid` on unix,
-/// `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP` on Windows), with stdin and stdout
-/// null and stderr written to `log` (see [`open_start_log`]). A background thread
-/// waits on the child so a daemon that exits while this process is still running is
-/// reaped instead of lingering as a zombie.
-fn spawn_room_daemon(room_id: &str, parent_id: &str, workdir: &Path, log: &Path) -> Result<u32> {
-    let exe = std::env::current_exe().context("cannot resolve current executable path")?;
-    spawn_detached(room_daemon_command(&exe, room_id, parent_id, workdir), workdir, log)
 }
 
 /// Detach and start a prepared room daemon command, with stderr in `log`.
@@ -651,7 +612,7 @@ fn spawn_detached(mut cmd: Command, workdir: &Path, log: &Path) -> Result<u32> {
 
     let mut child = cmd
         .spawn()
-        .with_context(|| format!("failed to spawn the secure room daemon in {}", workdir.display()))?;
+        .with_context(|| format!("failed to spawn the room daemon in {}", workdir.display()))?;
     let pid = child.id();
     std::thread::spawn(move || {
         let _ = child.wait();
@@ -659,26 +620,9 @@ fn spawn_detached(mut cmd: Command, workdir: &Path, log: &Path) -> Result<u32> {
     Ok(pid)
 }
 
-/// Build the room daemon command without spawning it: `exe --daemon --session
-/// <room_id> --kind secure`, the inherited environment plus `KOMA_ROOM_PARENT`, the
-/// current directory set to `workdir`, and stdin/stdout null. Stderr and the detach
-/// settings are applied by [`spawn_room_daemon`].
-fn room_daemon_command(exe: &Path, room_id: &str, parent_id: &str, workdir: &Path) -> Command {
-    let mut cmd = Command::new(exe);
-    cmd.arg("--daemon")
-        .arg("--session")
-        .arg(room_id)
-        .arg("--kind")
-        .arg("secure")
-        .env(ROOM_PARENT_ENV, parent_id)
-        .current_dir(workdir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null());
-    cmd
-}
-
 /// The ultra room daemon command: `exe --daemon --session <room_id> --kind ultra --preset
-/// <preset>`, with the same environment and current directory as [`room_daemon_command`].
+/// <preset>`, the inherited environment plus `KOMA_ROOM_PARENT`, the current directory set to `workdir`,
+/// and stdin/stdout null. Stderr and the detach settings are applied by [`spawn_detached`].
 fn ultra_daemon_command(exe: &Path, room_id: &str, parent_id: &str, workdir: &Path, preset: &str) -> Command {
     let mut cmd = Command::new(exe);
     cmd.arg("--daemon")
@@ -1127,13 +1071,13 @@ mod room_spawn_tests {
     #[test]
     fn room_command_matches_the_terminal_room_spawn() {
         let workdir = scratch("cmd");
-        let cmd = room_daemon_command(Path::new("/opt/koma"), "room-1", "parent-1", &workdir);
+        let cmd = ultra_daemon_command(Path::new("/opt/koma"), "room-1", "parent-1", &workdir, "casual");
 
         assert_eq!(cmd.get_program(), OsStr::new("/opt/koma"));
         let args: Vec<&OsStr> = cmd.get_args().collect();
         assert_eq!(
             args,
-            ["--daemon", "--session", "room-1", "--kind", "secure"].map(OsStr::new)
+            ["--daemon", "--session", "room-1", "--kind", "ultra", "--preset", "casual"].map(OsStr::new)
         );
         let envs: Vec<(&OsStr, Option<&OsStr>)> = cmd.get_envs().collect();
         assert_eq!(
@@ -1277,7 +1221,7 @@ mod room_spawn_tests {
             assert!(!is_room_id(bad), "{bad}");
             assert!(room_start_log_path(bad).is_err(), "{bad}");
         }
-        let err = ensure_room_daemon_running("../x", "parent", Path::new("."), Duration::ZERO)
+        let err = ensure_ultra_room_daemon_running("../x", "parent", Path::new("."), "casual", Duration::ZERO)
             .unwrap_err();
         assert!(matches!(err, RoomStartError::NotStarted(_)), "{err:?}");
     }

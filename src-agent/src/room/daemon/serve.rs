@@ -1,4 +1,4 @@
-//! The secure daemon's socket: one listener on `run/<id>.sock`.
+//! The room daemon's socket: one listener on `run/<id>.sock`.
 //!
 //! A hub probe (`ClientRequest::Status`) gets the coding `DaemonEvent::Status`
 //! and nothing else. An attach client speaks [`crate::room::wire`] and receives
@@ -115,7 +115,9 @@ struct Subscription {
 }
 
 /// Accept connections until the listener is dropped. `events` is the actor's
-/// receiver; the latest attach client is the one that receives them.
+/// receiver; the latest attach client is the one that receives them. Only the tests serve a room
+/// without a preset; the daemon always runs [`run_ultra`].
+#[cfg(test)]
 pub async fn run(
     listener: IpcListener,
     to_actor: UnboundedSender<ActorMsg>,
@@ -253,8 +255,36 @@ async fn handle_conn(
     if let Some(card) = book.current_proposal() {
         write_json(&mut write, &card).await?;
     }
+    // Lanes waiting for a choice between the free model and another one are shown again.
+    let gate = book.fallback().cloned();
+    let mut watcher = gate.as_ref().map(|g| g.watch());
+    let mut asker: Option<super::fallback::AskerGuard> = None;
+    let mut shown = false;
+    if let Some(gate) = &gate {
+        let lanes = gate.lanes_blocking().await;
+        if !lanes.is_empty() {
+            shown = true;
+            write_json(&mut write, &RoomServer::Fallback { lanes }).await?;
+        }
+    }
     loop {
         tokio::select! {
+            changed = async {
+                match watcher.as_mut() {
+                    Some(w) => w.changed().await.is_ok(),
+                    None => std::future::pending().await,
+                }
+            } => {
+                if !changed {
+                    watcher = None;
+                } else if let Some(gate) = &gate {
+                    let lanes = gate.lanes_blocking().await;
+                    if !lanes.is_empty() || shown {
+                        shown = !lanes.is_empty();
+                        write_json(&mut write, &RoomServer::Fallback { lanes }).await?;
+                    }
+                }
+            }
             incoming = read_frame_from(&mut read, &mut reader) => {
                 let bytes = match incoming {
                     Ok(bytes) => bytes,
@@ -306,6 +336,16 @@ async fn handle_conn(
                     RoomClient::Control { command } => {
                         let _ = to_actor.send(ActorMsg::Control(command.into()));
                     }
+                    RoomClient::FallbackReady => {
+                        if asker.is_none() {
+                            asker = gate.as_ref().map(|g| g.asker());
+                        }
+                    }
+                    RoomClient::FallbackAck { keep, lanes } => {
+                        if let (true, Some(gate)) = (keep, &gate) {
+                            gate.keep_shown_blocking(lanes).await;
+                        }
+                    }
                     RoomClient::Models => {
                         write_json(&mut write, &models_frame(&book)).await?;
                     }
@@ -320,6 +360,9 @@ async fn handle_conn(
                             write_json(&mut write, &RoomServer::Notice { text }).await?;
                         }
                         write_json(&mut write, &models_frame(&book)).await?;
+                        if let Some(gate) = &gate {
+                            gate.poke();
+                        }
                     }
                     RoomClient::ProposeModel { avatar, lane, choice } => {
                         let proposed = book.propose_model_for(&avatar, &lane, &choice, false);
@@ -378,6 +421,13 @@ async fn handle_conn(
                             let _ = to_actor.send(ActorMsg::Proposal { note, replaced: Vec::new() });
                         }
                         write_json(&mut write, &models_frame(&book)).await?;
+                        // A model saved for a lane that was waiting: it looks again at once.
+                        if saved {
+                            if let Some(gate) = &gate {
+                                book.registry_handle().poll_user_layer();
+                                gate.poke();
+                            }
+                        }
                         // A saved budget takes effect at the next admission: this room does not wait for the poll.
                         if saved {
                             if let Some(applied) = book.budget_apply() {
@@ -593,6 +643,7 @@ mod tests {
             now_ms: 0,
             spend: Default::default(),
             swarm: None,
+            limits: None,
             idle_more: 0,
         }
     }

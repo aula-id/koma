@@ -16,6 +16,7 @@
 pub(crate) mod load;
 mod model;
 pub(crate) mod preset;
+mod roster;
 pub(crate) mod source;
 mod template;
 pub(crate) mod user_layer;

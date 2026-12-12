@@ -16,7 +16,7 @@
         "./node_modules/monaco-editor/esm/vs/editor/editor.api"
       ]
     },
-    "lib": ["DOM", "DOM.Iterable", "ES2020"],
+    "lib": ["DOM", "DOM.Iterable", "ES2022"],
     "skipLibCheck": true,
     "esModuleInterop": true,
     "resolveJsonModule": true,

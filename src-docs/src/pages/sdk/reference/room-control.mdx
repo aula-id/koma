@@ -1,0 +1,40 @@
+---
+title: room.control
+description: Pause, resume, stop or redirect one team member.
+method: room.control
+---
+
+# room.control
+
+Pause, resume, stop or redirect one team member.
+
+:::note[Preview]
+The room methods are a preview. Their names and results may still change, so check the hello `methods` and `features` before relying on them.
+:::
+
+`action` is `pause`, `resume`, `stop` or `redirect`. `avatar` names the team member. `note` (at most 8192 characters) tells a redirected member what to do instead.
+
+```json
+{
+  "id": "1",
+  "method": "room.control",
+  "params": {
+    "action": "pause",
+    "avatar": "coder-alice"
+  }
+}
+```
+
+Errors use the shared error object: code, message, and delivery.
+
+## Python
+
+```python
+await room.control("pause", "coder-alice")
+```
+
+## TypeScript
+
+```ts
+await room.control({ action: 'pause', avatar: 'coder-alice' });
+```

@@ -73,7 +73,6 @@ type Page =
   | { path: '/more/another-computer'; render: 'static' }
   | { path: '/more/assistants'; render: 'static' }
   | { path: '/more/other-services'; render: 'static' }
-  | { path: '/more/safety'; render: 'static' }
   | { path: '/more/skills'; render: 'static' }
   | { path: '/more/store'; render: 'static' }
   | { path: '/reference/commands/adddir'; render: 'static' }
@@ -100,7 +99,6 @@ type Page =
   | { path: '/reference/commands/rename'; render: 'static' }
   | { path: '/reference/commands/resume-remote'; render: 'static' }
   | { path: '/reference/commands/resume'; render: 'static' }
-  | { path: '/reference/commands/security'; render: 'static' }
   | { path: '/reference/commands/select'; render: 'static' }
   | { path: '/reference/commands/settings'; render: 'static' }
   | { path: '/reference/commands/skill'; render: 'static' }

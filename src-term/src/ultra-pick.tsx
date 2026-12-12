@@ -5,7 +5,7 @@ import type { UltraCard } from "./protocol.ts"
 import type { WipeInfo } from "./room-link.ts"
 import { saveKey, type SaveChoice } from "./room-model.ts"
 import { ConfirmOverlay } from "./room-overlay.tsx"
-import { LEGACY_STOP, LEGACY_STOP_KEYS, firstRow, pickKey, clearSpec } from "./ultra-pick.ts"
+import { firstRow, pickKey, clearSpec } from "./ultra-pick.ts"
 
 /** The /ultra picker, also shown after /clear: one row per preset, the current one marked, rows that cannot be used shown with their reason. */
 export function PresetPicker({ theme, cards, current, title, onPick, onCancel }: { theme: Theme; cards: UltraCard[]; current: string | null; title: string; onPick: (id: string) => void; onCancel: () => void }) {
@@ -65,9 +65,4 @@ export function Confirm({ theme, title, lines, no, yes, hint, onAnswer }: { them
 export function ClearConfirm({ theme, current, info, onAnswer }: { theme: Theme; current: string; info: WipeInfo; onAnswer: (yes: boolean) => void }) {
   const spec = useMemo(() => clearSpec(current, info), [current, info])
   return <ConfirmOverlay theme={theme} spec={spec} onAnswer={onAnswer} />
-}
-
-/** The question asked when an older secure room is still answering. */
-export function LegacyStop({ theme, onAnswer }: { theme: Theme; onAnswer: (yes: boolean) => void }) {
-  return <Confirm theme={theme} title="Move your secure room into Ultra · Security" lines={LEGACY_STOP} no="No, back to chat" yes="Yes, stop and move it" hint={LEGACY_STOP_KEYS} onAnswer={onAnswer} />
 }

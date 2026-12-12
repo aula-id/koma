@@ -30,7 +30,7 @@ const PARENT_ID: &str = "parent-0001";
 const BASE_RED: &str = include_str!("../../../../../src-misc/ultra/presets/security/roles/red/role.toml");
 
 fn room_id() -> String {
-    crate::room::room_session_id(PARENT_ID)
+    crate::room::ultra_room_id(PARENT_ID, "casual")
 }
 
 /// A fresh short directory under the system temp dir, removed on drop.
@@ -259,7 +259,7 @@ async fn serve(
     let features = script.lock().unwrap().features.clone();
     let (tx, mut rx) = unbounded_channel();
     *current.lock().unwrap() = Some(tx);
-    let hello = json!({"hello": {"kind": "secure", "replayed": 0, "features": features,
+    let hello = json!({"hello": {"kind": "ultra", "replayed": 0, "features": features,
         "version": "test-build", "template_revision": registry.template_revision()}});
     write_value(&mut write, &hello).await?;
     loop {

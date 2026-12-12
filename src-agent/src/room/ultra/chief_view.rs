@@ -63,7 +63,7 @@ fn why_of(conn: &Connection, t: &Task) -> String {
 }
 
 fn summary(conn: &Connection, t: &Task, all: &[Task], holds: &Holds) -> Value {
-    json!({
+    let mut out = json!({
         "id": t.id,
         "title": user::short(&t.title, 120),
         "repo": t.repo,
@@ -76,7 +76,17 @@ fn summary(conn: &Connection, t: &Task, all: &[Task], holds: &Holds) -> Value {
         "why": why_of(conn, t),
         "depends_on": t.depends_on,
         "dependents": user::dependents_of(all, &t.id),
-    })
+    });
+    // The coder the chief asked for, shown while the task still waits for one.
+    if let Some(prefer) = store::meta_get(conn, &format!("{}{}", user::PREFER, t.id)) {
+        out["prefer"] = json!(prefer);
+        if t.phase == phase::QUEUED && t.owner.is_none() {
+            if let Some(n) = store::meta_get(conn, &format!("{}{}", user::PREFER_WAIT, t.id)).and_then(|n| n.parse::<u32>().ok()) {
+                out["prefer_waited_rounds"] = json!(n);
+            }
+        }
+    }
+    out
 }
 
 /// The chief's view for `group_status`: every task of the goal in short, or with `task` one task's

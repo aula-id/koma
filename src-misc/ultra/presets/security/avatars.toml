@@ -34,12 +34,14 @@ id = "red-web"
 role = "red"
 alias = "LW"
 display = "Lab Red Web"
+focus = "web app probing: HTTP, auth, sessions, client side"
 
 [[avatar]]
 id = "red-api"
 role = "red"
 alias = "LA"
 display = "Lab Red API"
+focus = "API probing: endpoints, authz, schemas, rate limits"
 
 [[avatar]]
 id = "researcher"

@@ -59,7 +59,7 @@ fn run_bash(builtins: &CtxBuiltins, kind: LaneKind, command: &str, background: b
 // builtins.rs:201: the exact refusal text every git path returns.
 #[test]
 fn no_git_text_is_pinned() {
-    assert_eq!(NO_GIT, "error: git is not available in the secure room");
+    assert_eq!(NO_GIT, "error: git is not available in this room");
 }
 
 // builtins.rs:255-262: background bash refuses git as a command word (regex `(?:^|[\s;&|(])git\b`, after trim), before any job starts.

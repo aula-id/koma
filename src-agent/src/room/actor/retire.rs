@@ -16,7 +16,7 @@ impl RoomActor {
     /// On every tick: hand back the waiting work of removed minions, and tell their running lanes to stop.
     pub(super) fn retire_removed(&mut self) {
         // Only an ultra room (the one whose chief has the propose tools) lets a minion be deleted
-        // mid-room; the shipping /security room keeps running exactly as it always did.
+        // mid-room.
         if self.config.proposer.get().is_none() {
             return;
         }

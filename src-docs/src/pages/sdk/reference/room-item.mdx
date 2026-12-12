@@ -1,0 +1,39 @@
+---
+title: room.item
+description: Read one item from the shelf.
+method: room.item
+---
+
+# room.item
+
+Read one item from the shelf.
+
+:::note[Preview]
+The room methods are a preview. Their names and results may still change, so check the hello `methods` and `features` before relying on them.
+:::
+
+`key` is the item's key, at most 512 characters.
+
+```json
+{
+  "id": "1",
+  "method": "room.item",
+  "params": {
+    "key": "claims/a"
+  }
+}
+```
+
+Errors use the shared error object: code, message, and delivery.
+
+## Python
+
+```python
+item = await room.item("claims/a")
+```
+
+## TypeScript
+
+```ts
+const item = await room.item('claims/a');
+```

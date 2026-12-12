@@ -1,0 +1,39 @@
+---
+title: sessions.list
+description: List the sessions koma has saved, newest first.
+method: sessions.list
+---
+
+# sessions.list
+
+List the sessions koma has saved, newest first.
+
+`kind` is `coding`, `room` or `all`. `live` true keeps only sessions that are running now. `limit` is 1 to 500 and `cursor` is the `next_cursor` of the page before. The result has `sessions`, the page of rows, and `next_cursor`, which is null on the last page.
+
+```json
+{
+  "id": "1",
+  "method": "sessions.list",
+  "params": {
+    "kind": "coding",
+    "limit": 50
+  }
+}
+```
+
+The shared error object has code, message, and delivery. delivery is not_sent or unknown.
+
+## Python
+
+```python
+page = await host.sessions_list(kind="coding", limit=50)
+for row in page.sessions:
+    print(row.session_id, row.name)
+```
+
+## TypeScript
+
+```ts
+const page = await host.listSessions({ kind: 'coding', limit: 50 });
+for (const row of page.sessions) console.log(row.session_id, row.name);
+```

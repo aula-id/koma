@@ -1,0 +1,39 @@
+---
+title: room.send
+description: Send a message to the chief, or to one team member.
+method: room.send
+---
+
+# room.send
+
+Send a message to the chief, or to one team member.
+
+:::note[Preview]
+The room methods are a preview. Their names and results may still change, so check the hello `methods` and `features` before relying on them.
+:::
+
+`text` is the message. `to` names a team member to talk to directly. `shell` true runs `text` as a shell command in the room's folder. `attachments` carries pictures and notes, as on `submit`.
+
+```json
+{
+  "id": "1",
+  "method": "room.send",
+  "params": {
+    "text": "Add a retry to the upload."
+  }
+}
+```
+
+Errors use the shared error object: code, message, and delivery.
+
+## Python
+
+```python
+await room.send("Add a retry to the upload.")
+```
+
+## TypeScript
+
+```ts
+await room.send({ text: 'Add a retry to the upload.' });
+```

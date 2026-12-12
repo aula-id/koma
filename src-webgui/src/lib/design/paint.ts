@@ -164,7 +164,7 @@ function stopCss(doc: DesignDoc, stop: DesignPaintStop): string {
 
 export function paintGradientAngle(paint: DesignPaint): number {
   const angle = paint.transform?.[0]
-  return Number.isFinite(angle) ? ((angle % 360) + 360) % 360 : 180
+  return typeof angle === 'number' && Number.isFinite(angle) ? ((angle % 360) + 360) % 360 : 180
 }
 
 export function paintGradientCenter(paint: DesignPaint): { x: number; y: number } {

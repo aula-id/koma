@@ -1,4 +1,4 @@
-import { shouldCollapsePaste } from './pasteText.ts'
+import { shouldCollapsePaste } from './pasteText'
 
 // Heuristics for pasting markdown / URLs into the composer Lexical field.
 

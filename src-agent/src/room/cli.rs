@@ -1,4 +1,4 @@
-//! `koma room …`: views of a secure-room session.
+//! `koma room …`: views of a room session.
 //!
 //! `koma room trajectory` draws the room's map from the shelf. It opens the
 //! session's database read-only, so it is safe to run against a live session:
@@ -7,7 +7,7 @@
 //! `-shm` index files beside a WAL database, which it needs in order to read it
 //! (a live session already has them).
 //!
-//! `koma room attach` talks to a running secure daemon. It does not open the
+//! `koma room attach` talks to a running room daemon. It does not open the
 //! database.
 
 use std::path::{Path, PathBuf};
@@ -19,7 +19,7 @@ use super::trajectory::{self, Format};
 #[derive(Debug, Clone, PartialEq)]
 pub enum RoomCli {
     Trajectory(TrajectoryArgs),
-    /// Live client for one secure daemon.
+    /// Live client for one room daemon.
     Attach { session: String },
     /// `koma ultra retire --parent P [--to PRESET]`: wipe the ultra room of chat P .
     Retire { parent: String, to: Option<String> },
@@ -175,7 +175,7 @@ pub fn resolve_session(root: &Path, bucket: &Path, session: Option<&str>) -> Res
     rooms
         .pop()
         .map(|(_, dir)| dir)
-        .ok_or_else(|| "no secure-room session for this directory yet (start one with /security)".to_string())
+        .ok_or_else(|| "no room session for this directory yet (start one with /ultra)".to_string())
 }
 
 /// Draw the trajectory of the room database at `db`.
@@ -320,7 +320,7 @@ mod attach {
 
     async fn drive(path: &std::path::Path) -> Result<(), String> {
         let stream = client::connect(path).await.map_err(|_| {
-            format!("no secure daemon is listening on {} (start one with koma --daemon --kind secure)", path.display())
+            format!("no room daemon is listening on {}", path.display())
         })?;
         let (mut read, mut write) = split_stream(stream);
         let hello = serde_json::to_vec(&RoomClient::Hello).map_err(|e| e.to_string())?;
@@ -329,9 +329,8 @@ mod attach {
         let first = read_frame_from(&mut read, &mut reader).await.map_err(|e| e.to_string())?;
         let welcome: RoomServer = serde_json::from_slice(&first).map_err(|e| e.to_string())?;
         match welcome {
-            RoomServer::Hello { kind, .. } if kind == "secure" => println!("room: secure"),
             RoomServer::Hello { kind, .. } if kind == "ultra" => println!("room: ultra"),
-            RoomServer::Hello { kind, .. } => return Err(format!("daemon kind is '{kind}', not secure or ultra")),
+            RoomServer::Hello { kind, .. } => return Err(format!("daemon kind is '{kind}', not ultra")),
             _ => return Err("the daemon did not say hello".to_string()),
         }
 
@@ -413,6 +412,11 @@ mod attach {
                 }
             }
             RoomServer::Models { .. } => {}
+            RoomServer::Fallback { lanes } => {
+                for l in lanes {
+                    let _ = writeln!(out, "room: {} ({}) can't use {}. It is stopped and nothing was sent to {}; answer from the terminal UI (koma) to keep it or pick another model.", l.display, l.lane, l.was, l.now);
+                }
+            }
             RoomServer::Notice { text } => { let _ = writeln!(out, "room: {text}"); }
             RoomServer::WipeSummary { .. } | RoomServer::WipeDone { .. } => {}
             RoomServer::Closed => {
@@ -546,7 +550,7 @@ mod tests {
         let bucket = tmp.path().join("bucket");
         assert!(resolve_session(tmp.path(), &bucket, None).expect_err("no bucket").contains("no sessions for this directory"));
         std::fs::create_dir_all(bucket.join("coding-only")).expect("mkdir");
-        assert!(resolve_session(tmp.path(), &bucket, None).expect_err("no room").contains("no secure-room session"));
+        assert!(resolve_session(tmp.path(), &bucket, None).expect_err("no room").contains("no room session"));
     }
 
     #[test]

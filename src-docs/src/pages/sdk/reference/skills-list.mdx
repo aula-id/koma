@@ -1,0 +1,39 @@
+---
+title: skills.list
+description: List the skills koma can use.
+method: skills.list
+---
+
+# skills.list
+
+List the skills koma can use.
+
+`scope` is `computer`, `project`, `external` or `all`. `tier` and `workdir` narrow the list; `workdir` is the project folder for the project tier. `include_diagnostics` adds why a skill that failed to load was skipped. `limit` is 1 to 1000 and `cursor` is the `next_cursor` of the page before.
+
+```json
+{
+  "id": "1",
+  "method": "skills.list",
+  "params": {
+    "scope": "all",
+    "limit": 100
+  }
+}
+```
+
+The shared error object has code, message, and delivery. delivery is not_sent or unknown.
+
+## Python
+
+```python
+page = await host.skills_list(scope="all")
+for skill in page.skills:
+    print(skill.name)
+```
+
+## TypeScript
+
+```ts
+const page = await host.listSkills({ scope: 'all' });
+for (const skill of page.skills) console.log(skill.name);
+```

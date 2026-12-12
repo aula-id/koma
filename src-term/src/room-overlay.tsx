@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react"
+import { useEffect, useState, type ReactNode } from "react"
 import { useKeyboard, useTerminalDimensions } from "@opentui/react"
 import type { Theme } from "./theme.ts"
 import {
@@ -40,29 +40,47 @@ function ink(theme: Theme, tone: OverlayTone | undefined): string {
   }
 }
 
+/** How long a guarded prompt ignores the keyboard after it opens. */
+export const GUARD_MS = 700
+
 /**
  * The yes/no every /ultra decision uses. It is as wide as its parent, has a rounded border and takes
  * the keys while it is open. Taller than 60% of the screen and it scrolls (space, PgUp/PgDn).
  * `children` are extra rows (a brief, an editor) shown under the lines, `extra` is how many rows they take.
  */
-export function ConfirmOverlay({ theme, spec, onAnswer, children, extra = 0, active = true, tone = "accent" }: {
-  theme: Theme; spec: OverlaySpec; onAnswer: (yes: boolean) => void; children?: ReactNode; extra?: number; active?: boolean; tone?: "accent" | "warn"
+export function ConfirmOverlay({ theme, spec, onAnswer, onDismiss, children, extra = 0, active = true, tone = "accent", guarded = false }: {
+  theme: Theme; spec: OverlaySpec; onAnswer: (yes: boolean) => void
+  /** When set, Esc calls this instead of answering No. */
+  onDismiss?: () => void
+  children?: ReactNode; extra?: number; active?: boolean; tone?: "accent" | "warn"
+  /** For a prompt that opens on its own: keys do nothing for a moment, and `y` only highlights Yes (Enter answers). */
+  guarded?: boolean
 }) {
   const { width, height } = useTerminalDimensions()
   const [offset, setOffset] = useState(0)
   const [yesOn, setYesOn] = useState(false)
+  const [armed, setArmed] = useState(!guarded)
+  useEffect(() => {
+    if (!guarded) return
+    const timer = setTimeout(() => setArmed(true), GUARD_MS)
+    return () => clearTimeout(timer)
+  }, [guarded])
   const room = overlayRoom(height, extra)
   const { shown, scroll } = overlayRows(spec, width, room, offset)
   const hasYes = spec.yes !== null
   const max = overlayMaxOffset(spec, width, room)
   useKeyboard((key) => {
     if (!active || key.eventType === "release") return
+    if (!armed) return
     if (scroll && !key.ctrl && !key.meta) {
       const page = Math.max(1, room - 1)
       if (key.name === "space" || key.name === " ") return setOffset(key.shift ? Math.max(0, offset - page) : Math.min(max, offset + page))
       if (key.name === "pagedown") return setOffset(Math.min(max, offset + page))
       if (key.name === "pageup") return setOffset(Math.max(0, offset - page))
     }
+    if (onDismiss && key.name === "escape") return onDismiss()
+    // A stray `y` typed into the composer when the prompt pops up must not answer it.
+    if (guarded && key.name === "y" && !key.ctrl && !key.meta) return setYesOn(true)
     const step = overlayKey(yesOn, hasYes, key)
     // An answer leaves the highlight where it was: the caller may refuse it (a brief not read yet).
     if (step.answer === undefined) setYesOn(step.yes)

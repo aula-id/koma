@@ -98,12 +98,6 @@ pub(super) fn run_loop(
             dirty = true;
         }
 
-        // `/security` is the main terminal's handoff. This face stays a coding agent.
-        if std::mem::take(&mut state.rest.secure_handoff_pending) {
-            state.rest.fg_mut().status = "/security is not part of legacy".into();
-            dirty = true;
-        }
-
         // `/ultra` is the main terminal's handoff too.
         if state.rest.ultra_handoff_pending.take().is_some() {
             state.rest.fg_mut().status = "/ultra is not part of legacy".into();

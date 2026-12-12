@@ -441,7 +441,6 @@ struct DaemonFrame {
 | `FileSearchResults` | Fuzzy search results |
 | `ModelList` | Model catalogue for GUI |
 | `ModelRoutes` | Provider route list for GUI |
-| `EnterSecure` | Signal: enter the secure room |
 | `RunState` | Reply to `GetRunState` |
 
 **`StateDelta`** (selected variants):

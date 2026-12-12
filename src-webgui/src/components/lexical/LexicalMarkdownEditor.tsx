@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ClipboardEvent, type KeyboardEvent as ReactKeyboardEvent, type JSX } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type JSX } from 'react'
 import { LexicalComposer } from '@lexical/react/LexicalComposer'
 import { ContentEditable } from '@lexical/react/LexicalContentEditable'
 import { HistoryPlugin } from '@lexical/react/LexicalHistoryPlugin'
@@ -585,7 +585,7 @@ function EditorPlugins({
   controlled: boolean
   onMarkdown: (markdown: string) => void
   onKeyDown?: (event: ReactKeyboardEvent<HTMLElement>) => void
-  onPaste?: (event: ClipboardEvent) => boolean
+  onPaste?: (event: globalThis.ClipboardEvent) => boolean
   onPasteFiles?: (files: File[]) => void
   onSubmit?: () => void
   apiRef?: { current: LexicalEditorHandle | null }
@@ -1064,7 +1064,7 @@ export function LexicalMarkdownEditor({
   controlled?: boolean
   chipActions?: ComposerChipActions
   onKeyDown?: (event: ReactKeyboardEvent<HTMLElement>) => void
-  onPaste?: (event: ClipboardEvent) => boolean
+  onPaste?: (event: globalThis.ClipboardEvent) => boolean
   onPasteFiles?: (files: File[]) => void
   onSubmit?: () => void
   onFocus?: () => void

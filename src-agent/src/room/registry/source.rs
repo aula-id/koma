@@ -15,7 +15,7 @@ pub type Tree = BTreeMap<String, String>;
 /// with no files on disk.
 static PRESET_ASSETS: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/../src-misc/ultra/presets");
 
-/// The preset the shipping secure room runs.
+/// The security preset.
 pub const SECURITY_PRESET: &str = "security";
 
 const MAX_FILES: usize = 512;

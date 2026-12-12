@@ -1,0 +1,35 @@
+---
+title: config.effort.set
+description: Set the effort level of the main model.
+method: config.effort.set
+---
+
+# config.effort.set
+
+Set the effort level of the main model.
+
+Send `effort`, one of the levels `config.effort.get` listed (`default` is the model's own), 1 to 64 characters. `if_main_model` guards the write: when it names a model that is no longer the main model, the call is refused with `main_changed`. Pass null to require that no main model is pinned; leave it out to accept whichever is main. The result has `effort`, `main_model_uuid` and `superseded`.
+
+```json
+{
+  "id": "1",
+  "method": "config.effort.set",
+  "params": {
+    "effort": "high"
+  }
+}
+```
+
+The shared error object has code, message, and delivery. delivery is not_sent or unknown.
+
+## Python
+
+```python
+result = await session.effort_set("high")
+```
+
+## TypeScript
+
+```ts
+const result = await session.setEffort({ effort: 'high' });
+```

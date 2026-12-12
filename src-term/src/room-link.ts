@@ -13,11 +13,12 @@ export type RoomFrame =
   | { type: "lane"; avatar: string; text: string }
   | { type: "visible"; author: string; text: string; audience?: Audience }
   | { type: "part"; author: string; lane: string; part: LanePart; audience?: Audience }
-  | { type: "status"; digest: string; timeline: string; shelf: string; trajectory: string; open: number; verified: number; returned: number; reports: number; lanes: LaneInfo[]; events: EventInfo[]; now_ms: number; spend?: SpendInfo; swarm?: SwarmStatus; idle_more?: number }
+  | { type: "status"; digest: string; timeline: string; shelf: string; trajectory: string; open: number; verified: number; returned: number; reports: number; lanes: LaneInfo[]; events: EventInfo[]; now_ms: number; spend?: SpendInfo; swarm?: SwarmStatus; limits?: AdmissionGauge; idle_more?: number }
   | { type: "budget"; view: BudgetView }
   | { type: "draft_check"; ok: boolean; errors: FieldError[]; alias?: string; id?: string }
   | { type: "models"; choices: ModelChoice[]; lanes: LaneRow[] }
   | { type: "notice"; text: string }
+  | { type: "fallback"; lanes: FallbackLane[] }
   | ({ type: "proposal" } & Proposal)
   | { type: "proposal_closed"; id: string; outcome: string }
   | ({ type: "minions" } & MinionsPage)
@@ -191,6 +192,14 @@ export type LandInfo = {
 }
 
 /** The swarm of a status frame with every field defaulted and every list cut to the wire's window. */
+/** The admission gauge of a status frame; undefined when the room sent none (an older daemon). */
+export function gaugeOf(v: unknown): AdmissionGauge | undefined {
+  if (!v || typeof v !== "object") return undefined
+  const g = v as Record<string, unknown>
+  if (typeof g.live !== "number") return undefined
+  return { live: g.live, running: num(g.running), ...(typeof g.coding === "number" ? { coding: g.coding } : {}), running_code: num(g.running_code) }
+}
+
 export function swarmOf(v: unknown): SwarmStatus | undefined {
   if (!v || typeof v !== "object") return undefined
   const r = v as Record<string, unknown>
@@ -338,6 +347,9 @@ export type LanePart =
   | { kind: "tool_call"; id: string; name: string; args: string }
   | { kind: "tool_result"; id: string; ok: boolean; result: string }
 
+/** The room's admission limits and what runs against them. `coding` is absent when coding has no limit of its own. */
+export type AdmissionGauge = { live: number; running: number; coding?: number; running_code: number }
+
 /** One lane in the status table. */
 export type LaneInfo = {
   avatar: string
@@ -395,6 +407,9 @@ export type FieldError = { field: string; text: string }
 /** One milestone on the timeline. */
 export type EventInfo = { at_ms: number; avatar: string; marker: string; label: string }
 
+/** A lane whose model cannot be used and that would run on `now` (the free model) if the user agreed. `reason` is a code: provider_removed, model_removed, no_key, not_signed_in. */
+export type FallbackLane = { avatar: string; display: string; lane: string; was: string; reason: string; now: string }
+
 /** A model registered in the coding agent. `available: false` rows (ClaudeAI (Plan) in /ultra) are listed but cannot be picked. */
 export type ModelChoice = { id: string; name: string; model_id: string; provider: string; available?: boolean; reason?: string }
 /**
@@ -404,15 +419,15 @@ export type ModelChoice = { id: string; name: string; model_id: string; provider
 export type Proposal = { id: string; what: string; title: string; body: string; warnings: string[]; base_revision: string; draft?: Record<string, unknown> }
 
 /** One row of the `/minion` panel. No brief: only its size. `chat`/`work` are model labels, `-` for a lane the member lacks. */
-export type MinionRow = { id: string; display: string; alias: string; kind: string; origin: string; brief_bytes: number; chat: string; work: string }
+export type MinionRow = { id: string; display: string; alias: string; kind: string; origin: string; brief_bytes: number; focus: string; chat: string; work: string }
 /** A kind of lane the preset lets the user add; `used` is a count for display, not a limit. */
 export type MinionKind = { kind: string; prefix: string; used: number; tools: string[]; shelf: string[] }
 /** One page of the team (at most 48 rows), with the revision of `minions.toml` it was read from. */
 export type MinionsPage = { rows: MinionRow[]; kinds: MinionKind[]; total: number; offset: number; revision: string }
 /** One minion's brief and narrowing, fetched for the edit card and dropped when it closes. */
-export type MinionBrief = { id: string; brief: string; tools?: string[]; shelf?: string[] }
+export type MinionBrief = { id: string; brief: string; focus?: string; tools?: string[]; shelf?: string[] }
 /** A minion as the add and edit steps build it. The role is never sent: it comes from the kind. */
-export type MinionDraft = { id: string; kind: string; display?: string; alias?: string; brief?: string; tools?: string[]; shelf?: string[]; chat_model?: string; work_model?: string }
+export type MinionDraft = { id: string; kind: string; display?: string; alias?: string; brief?: string; focus?: string; tools?: string[]; shelf?: string[]; chat_model?: string; work_model?: string }
 export type DraftError = { field: string; text: string }
 /** The daemon's dry run of a minion: what is wrong, the alias the name would get, and the draft id it answers (stale answers are dropped). */
 export type DraftResult = { ok: boolean; errors: DraftError[]; alias?: string; id?: string }
@@ -560,6 +575,7 @@ export function parseRoomFrame(value: unknown): RoomFrame | null {
       now_ms: Number(status.now_ms ?? 0),
       ...(status.spend && typeof status.spend === "object" ? { spend: spendOf(status.spend as Record<string, unknown>) } : {}),
       ...(swarmOf(status.swarm) ? { swarm: swarmOf(status.swarm) } : {}),
+      ...(gaugeOf(status.limits) ? { limits: gaugeOf(status.limits) } : {}),
       ...(num(status.idle_more) > 0 ? { idle_more: num(status.idle_more) } : {}),
     }
   }
@@ -639,7 +655,7 @@ export function parseRoomFrame(value: unknown): RoomFrame | null {
       type: "minions",
       rows: rows.map((r) => ({
         id: String(r.id ?? ""), display: String(r.display ?? ""), alias: String(r.alias ?? ""), kind: String(r.kind ?? ""),
-        origin: String(r.origin ?? "preset"), brief_bytes: Number(r.brief_bytes ?? 0), chat: String(r.chat ?? "-"), work: String(r.work ?? "-"),
+        origin: String(r.origin ?? "preset"), brief_bytes: Number(r.brief_bytes ?? 0), focus: String(r.focus ?? ""), chat: String(r.chat ?? "-"), work: String(r.work ?? "-"),
       })),
       kinds: kinds.map((k) => ({ kind: String(k.kind ?? ""), prefix: String(k.prefix ?? ""), used: Number(k.used ?? 0), tools: strings(k.tools), shelf: strings(k.shelf) })),
       total: Number(minions.total ?? rows.length),
@@ -650,7 +666,7 @@ export function parseRoomFrame(value: unknown): RoomFrame | null {
   const minion = body("minion")
   if (minion) {
     const list = (value: unknown) => Array.isArray(value) ? (value as unknown[]).map(String) : undefined
-    return { type: "minion", id: String(minion.id ?? ""), brief: String(minion.brief ?? ""), tools: list(minion.tools), shelf: list(minion.shelf) }
+    return { type: "minion", id: String(minion.id ?? ""), brief: String(minion.brief ?? ""), focus: minion.focus === undefined || minion.focus === null ? undefined : String(minion.focus), tools: list(minion.tools), shelf: list(minion.shelf) }
   }
   const pasted = body("pasted")
   if (pasted) return { type: "pasted", insert: String(pasted.insert ?? "") }
@@ -701,6 +717,17 @@ export function parseRoomFrame(value: unknown): RoomFrame | null {
   if (wipeDone) return { type: "wipe_done", token: String(wipeDone.token ?? "") }
   const notice = body("notice")
   if (notice) return { type: "notice", text: String(notice.text ?? "") }
+  const fallback = body("fallback")
+  if (fallback) {
+    const lanes = Array.isArray(fallback.lanes) ? fallback.lanes as Record<string, unknown>[] : []
+    return {
+      type: "fallback",
+      lanes: lanes.map((l) => ({
+        avatar: String(l.avatar ?? ""), display: String(l.display ?? ""), lane: String(l.lane ?? ""),
+        was: String(l.was ?? ""), reason: String(l.reason ?? ""), now: String(l.now ?? ""),
+      })),
+    }
+  }
   if ("closed" in record) return { type: "closed" }
   return null
 }
@@ -735,6 +762,8 @@ export class RoomLink {
     socket.on("error", (error) => { if (!this.closed) this.onError(error.message) })
     this.connected = true
     socket.write(encodeFrame("hello"))
+    // This terminal can put the free-model question to the user.
+    socket.write(encodeFrame("fallback_ready"))
     const waiting = this.outbox
     this.outbox = []
     for (const request of waiting) this.send(request)
@@ -782,6 +811,17 @@ export class RoomLink {
   /** `/stop red` cuts off that specialist's lanes; `all` cuts off every lane. */
   stop(avatar: string): void {
     this.send({ control: { command: { stop: { avatar } } } })
+  }
+
+  /** Tell the daemon this terminal can ask the user about a lane that would use the free model. Without it such a lane fails instead of waiting. */
+  fallbackReady(): void {
+    this.send("fallback_ready")
+  }
+
+  /** `keep` true: the listed lanes run on the free model for this room session. False asks again later. */
+  /** `lanes` are the ones the prompt showed: a keep covers only those. */
+  fallbackAck(keep: boolean, lanes: { avatar: string; lane: string }[] = []): void {
+    this.send({ fallback_ack: { keep, lanes: lanes.map(({ avatar, lane }) => ({ avatar, lane })) } })
   }
 
   requestModels(): void {

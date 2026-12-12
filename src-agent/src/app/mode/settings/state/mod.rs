@@ -110,6 +110,9 @@ pub struct SettingsState {
     pub subagent_max_turns: String,
     /// Draft: interactive max_tokens (0 = auto; numeric string).
     pub max_output_tokens: String,
+    /// Draft: global heavy-slots override (empty = unset: env/auto applies;
+    /// numeric string). Seeded from `config.heavy_slots`, never the session.
+    pub heavy_slots: String,
     /// The session's effective working directory, captured at construction. Used
     /// as the base for resolving workspace-relative paths in the FS picker.
     pub cwd: PathBuf,
@@ -169,7 +172,7 @@ impl SettingsState {
         use std::hash::{Hash, Hasher};
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         format!(
-            "{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}",
+            "{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}",
             self.name,
             self.palette,
             self.workdir,
@@ -185,6 +188,7 @@ impl SettingsState {
             self.mouse_capture,
             self.subagent_max_turns,
             self.max_output_tokens,
+            self.heavy_slots,
             self.providers,
             self.models,
             (
@@ -347,6 +351,7 @@ impl SettingsState {
             mouse_capture: session.settings.mouse_capture,
             subagent_max_turns: session.settings.subagent_max_turns.to_string(),
             max_output_tokens: session.settings.max_output_tokens.to_string(),
+            heavy_slots: config.heavy_slots.filter(|n| *n > 0).map(|n| n.to_string()).unwrap_or_default(),
             cwd: effective_cwd,
             list_editing: false,
             list_sel: 0,

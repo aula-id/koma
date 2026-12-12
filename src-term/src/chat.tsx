@@ -154,7 +154,7 @@ export function Chat({
   /** Kept for launcher API compatibility. View recycle is disabled. */
   onRecycle?: (id: string) => void
   /** A room is running beside this chat. A string is the ultra preset it runs (the mark reads `ultra · <preset>`). */
-  roomOn?: boolean | string
+  roomOn?: string | false
   /** History paging for a windowed daemon. Keep its identity across renders. */
   history?: HistoryAccess
 }) {
@@ -2504,7 +2504,7 @@ function Composer({
   sendTracked: (request: unknown) => Promise<string>
   flushRef: { current: () => Promise<boolean> }
   onFlushError: (text: string) => void
-  roomOn?: boolean | string
+  roomOn?: string | false
   /** Jumps the transcript to its newest messages (HistoryPane fills it). */
   latestRef?: { current: (() => void) | null }
   /** Pages the transcript (HistoryPane fills it). */
@@ -3554,7 +3554,7 @@ function Status({ snap, session, theme, width, cleaning = false }: { snap: Snaps
   )
 }
 
-function RamLine({ pressure, session, theme, roomOn = false }: { pressure: Pressure; session: SessionSnap; theme: Theme; roomOn?: boolean | string }) {
+function RamLine({ pressure, session, theme, roomOn = false }: { pressure: Pressure; session: SessionSnap; theme: Theme; roomOn?: string | false }) {
   const [rss, setRss] = useState(() => memoryFootprint())
   useEffect(() => {
     const timer = setInterval(() => setRss(memoryFootprint()), 1000)
@@ -3574,12 +3574,12 @@ function RamLine({ pressure, session, theme, roomOn = false }: { pressure: Press
   )
 }
 
-/** The secure room is still working in the background. `/security` goes back to it. */
-export function roomMarkLabel(roomOn: boolean | string): string {
-  return typeof roomOn === "string" && roomOn ? `◉ ultra · ${roomOn}` : "◉ secure room"
+/** The room's mark: it is still working in the background. */
+export function roomMarkLabel(preset: string): string {
+  return `◉ ultra · ${preset}`
 }
 
-export function RoomMark({ theme, label = "◉ secure room" }: { theme: Theme; label?: string }) {
+export function RoomMark({ theme, label }: { theme: Theme; label: string }) {
   const [tick, setTick] = useState(0)
   useEffect(() => {
     const timer = setInterval(() => setTick((value) => value + 1), 500)

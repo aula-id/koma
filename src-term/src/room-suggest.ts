@@ -25,7 +25,6 @@ export const COMMANDS: Suggestion[] = [
   { label: "/report", detail: "the reports, with their detail", insert: "/report" },
   { label: "/screen", detail: "what the room shows: combine, split, user or team", insert: "/screen" },
   { label: "/stop", detail: "stop a minion, or everything: /stop red, /stop all", insert: "/stop" },
-  { label: "/security", detail: "back to the coding chat", insert: "/security" },
   { label: "/leave", detail: "back to the coding chat: /leave switch keeps the room running, /leave stop ends it", insert: "/leave" },
 ]
 

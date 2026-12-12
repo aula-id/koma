@@ -5,7 +5,6 @@ use std::sync::{Arc, RwLock};
 use serde_json::json;
 use tokio::sync::mpsc::unbounded_channel;
 
-use super::selftest::run_secure_selftest;
 use crate::dto::chat::{FunctionCall, ToolCall};
 use crate::room::actor::{BuiltinHost, LaneRef, RoomToolRouter};
 use crate::room::clerk::Clerk;
@@ -210,11 +209,6 @@ fn bash_runs_on_the_host_and_a_sec_tool_is_refused() {
 }
 
 #[test]
-fn the_secure_selftest_answers_one_line() {
-    run_secure_selftest().expect("selftest");
-}
-
-#[test]
 fn message_find_reads_the_lanes_own_archive() {
     use crate::dto::chat::{ChatMessage, Role};
     use crate::room::lane::{lane_dir, Transcript};
@@ -324,9 +318,9 @@ fn a_lane_runs_a_background_job_and_polls_it() {
     assert!(status.contains("[killed]"), "{status}");
 
     let git = text_of(&b, "red", LaneKind::Work, "bash", json!({ "command": "git status", "run_in_background": true }));
-    assert!(git.contains("not available in the secure room"), "{git}");
+    assert!(git.contains("not available in this room"), "{git}");
     let foreground = text_of(&b, "red", LaneKind::Work, "bash", json!({ "command": "git status" }));
-    assert!(foreground.contains("not available in the secure room") && !foreground.contains("git_operator"), "{foreground}");
+    assert!(foreground.contains("not available in this room") && !foreground.contains("git_operator"), "{foreground}");
     assert!(text_of(&b, "red", LaneKind::Work, "bash_output", json!({ "job_id": "bash-9" })).contains("no such job"));
 }
 
@@ -384,7 +378,6 @@ const NOT_IN_THE_ROOM: &[(&str, &str)] = &[
     ("describe_screenshot", "screenshot library of the coding session"),
     ("skill_create", "lanes find, load and unload skills; writing one is for the coding agent"),
     ("skill_modify", "lanes find, load and unload skills; writing one is for the coding agent"),
-    ("secure_shelf", "the coding agent reads the room from outside; lanes already hold the shelf directly"),
     ("ultra_shelf", "the coding agent reads the room from outside; lanes already hold the shelf directly"),
 ];
 
@@ -633,7 +626,7 @@ fn room_refuses_git_in_foreground_and_background_for_every_spelling() {
     for c in GIT_REFUSED {
         for background in [false, true] {
             let out = text_of(&b, "red", LaneKind::Work, "bash", json!({ "command": c, "run_in_background": background }));
-            assert_eq!(out, "error: git is not available in the secure room", "{c} (background={background})");
+            assert_eq!(out, "error: git is not available in this room", "{c} (background={background})");
         }
     }
 }
@@ -645,7 +638,7 @@ fn room_only_rewrites_real_git_refusals() {
     std::fs::create_dir_all(&root).expect("mkdir");
     let b = lane_builtins(&root);
     let out = text_of(&b, "red", LaneKind::Work, "bash", json!({ "command": "echo git_operator" }));
-    assert!(out.contains("git_operator") && !out.contains("not available in the secure room"), "{out}");
+    assert!(out.contains("git_operator") && !out.contains("not available in this room"), "{out}");
     let out = text_of(&b, "red", LaneKind::Work, "bash", json!({ "command": "echo gitignore" }));
     assert!(out.contains("gitignore"), "{out}");
     let job = text_of(&b, "red", LaneKind::Work, "bash", json!({ "command": "echo mygit", "run_in_background": true }));

@@ -1,0 +1,35 @@
+---
+title: sessions.delete
+description: Delete a saved session and its history.
+method: sessions.delete
+---
+
+# sessions.delete
+
+Delete a saved session and its history.
+
+Send the `session_id`. The result says `deleted`, the `kind` of the session, and an `orphaned_room_session_id` when deleting a coding chat leaves its room behind. A running session is not deleted: stop it first. The call cannot be undone.
+
+```json
+{
+  "id": "1",
+  "method": "sessions.delete",
+  "params": {
+    "session_id": "s_7f3a"
+  }
+}
+```
+
+The shared error object has code, message, and delivery. delivery is not_sent or unknown.
+
+## Python
+
+```python
+result = await host.sessions_delete("s_7f3a")
+```
+
+## TypeScript
+
+```ts
+const result = await host.deleteSession({ session_id: 's_7f3a' });
+```

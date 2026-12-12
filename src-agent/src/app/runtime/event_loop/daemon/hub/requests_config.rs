@@ -610,7 +610,7 @@ impl DaemonHub {
         self.ack_or_error(
             idx,
             Err(anyhow::anyhow!(
-                "the security daemon has been removed; /security opens the secure room"
+                "the security daemon has been removed"
             )),
         );
     }

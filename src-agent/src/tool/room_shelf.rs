@@ -1,30 +1,25 @@
-//! `secure_shelf`: read-only access to what the secure room found.
+//! Read-only access to what a room found, shared by `ultra_shelf`.
 //!
-//! The room (`/security`) keeps its shelf in `<session>/room.sqlite`: claims,
-//! evidence, verdicts, findings and the reports the Reporter writes. The coding
-//! agent can look at all of it without joining the room: list the project's
-//! secure sessions, browse a shelf, read one item, or read a report. It never
-//! writes, so a live room is not disturbed.
+//! A room keeps its shelf in `<session>/room.sqlite`: claims, evidence, verdicts, findings and the
+//! reports the Reporter writes. The coding agent can look at all of it without joining the room. It
+//! never writes, so a live room is not disturbed.
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Result};
-use serde_json::{json, Value};
+use serde_json::Value;
 
-use super::{Tool, ToolCtx};
 use crate::room::browse;
 use crate::room::shelf::Shelf;
 
 const MAX_ROWS: usize = 60;
 const MAX_TEXT: usize = 12_000;
 
-pub struct SecureShelf;
-
 pub(super) struct Found {
     pub(super) uuid: String,
     pub(super) name: String,
     pub(super) dir: PathBuf,
-    /// The `/ultra` preset the room recorded (`ultra_meta`); `None` for a legacy secure room.
+    /// The `/ultra` preset the room recorded (`ultra_meta`); `None` when the room has no record.
     pub(super) preset: Option<String>,
 }
 
@@ -50,10 +45,10 @@ pub(super) fn rooms(session_dir: &Path) -> Result<Vec<Found>> {
 
 pub(super) fn pick(found: Vec<Found>, wanted: Option<&str>) -> Result<Found> {
     if found.is_empty() {
-        bail!("this project has no secure room session yet (start one with /security)");
+        bail!("this project has no room session yet (start one with /ultra)");
     }
     let Some(w) = wanted.map(str::trim).filter(|w| !w.is_empty()) else {
-        return found.into_iter().next().ok_or_else(|| anyhow::anyhow!("no secure room session"));
+        return found.into_iter().next().ok_or_else(|| anyhow::anyhow!("no room session"));
     };
     let lower = w.to_lowercase();
     let mut hits: Vec<Found> = found
@@ -61,7 +56,7 @@ pub(super) fn pick(found: Vec<Found>, wanted: Option<&str>) -> Result<Found> {
         .filter(|f| f.uuid.starts_with(w) || f.name.to_lowercase().contains(&lower))
         .collect();
     match hits.len() {
-        0 => bail!("no secure session matches `{w}`; call with action \"sessions\" to list them"),
+        0 => bail!("no room session matches `{w}`; call with action \"sessions\" to list them"),
         1 => Ok(hits.remove(0)),
         _ => bail!("`{w}` matches {} sessions; use a longer id prefix", hits.len()),
     }
@@ -77,52 +72,6 @@ fn clip(text: &str, max: usize) -> String {
 
 pub(super) fn text_arg<'a>(args: &'a Value, name: &str) -> Option<&'a str> {
     args.get(name).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
-}
-
-impl Tool for SecureShelf {
-    fn name(&self) -> &'static str {
-        "secure_shelf"
-    }
-
-    fn description(&self) -> &'static str {
-        "Read what the secure room (/security) found in this project, without joining it. Read-only. \
-         `sessions` lists secure sessions; `list` browses a shelf (claims, evidence, verdicts, findings); \
-         `get` reads one item by key; `reports` lists reports and `report` reads one in full; \
-         `goals` shows each goal's open, verified and returned counts. Defaults to the newest secure session."
-    }
-
-    fn parameters(&self) -> Value {
-        json!({
-            "type": "object",
-            "properties": {
-                "action": {"type": "string", "enum": ["sessions", "list", "get", "reports", "report", "goals"], "description": "What to read. Default list."},
-                "session": {"type": "string", "description": "Secure session id prefix or part of its name. Default: the newest one in this project."},
-                "prefix": {"type": "string", "description": "list: only keys starting with this, e.g. claims/ or findings/."},
-                "key": {"type": "string", "description": "get/report: the shelf key, e.g. claims/web/ssrf or reports/final."}
-            }
-        })
-    }
-
-    fn run(&self, ctx: &ToolCtx, args: &Value) -> Result<String> {
-        let session_dir = ctx.session_dir.as_deref().ok_or_else(|| anyhow::anyhow!("no active session"))?;
-        let action = text_arg(args, "action").unwrap_or("list");
-        let found = rooms(session_dir)?;
-        if action == "sessions" {
-            if found.is_empty() {
-                return Ok("No secure room session in this project yet.".into());
-            }
-            let mut out = String::from("Secure sessions (newest first):\n");
-            for f in &found {
-                let name = if f.name.is_empty() { "(unnamed)" } else { f.name.as_str() };
-                out.push_str(&format!("- {} {}\n", &f.uuid[..f.uuid.len().min(8)], name));
-            }
-            return Ok(out);
-        }
-        let room = pick(found, text_arg(args, "session"))?;
-        let shelf = Shelf::open_read_only(&crate::room::room_db_path(&room.dir)).map_err(|e| anyhow::anyhow!("{e}"))?;
-        let head = format!("secure session {} {}\n", &room.uuid[..room.uuid.len().min(8)], room.name);
-        Ok(format!("{head}{}", render(&shelf, action, args)?))
-    }
 }
 
 pub(super) fn render(shelf: &Shelf, action: &str, args: &Value) -> Result<String> {
@@ -191,6 +140,7 @@ pub(super) fn render(shelf: &Shelf, action: &str, args: &Value) -> Result<String
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn a_session_is_picked_by_id_prefix_or_name() {

@@ -64,6 +64,19 @@ fn the_slot_count_follows_cores_and_ram() {
 }
 
 #[test]
+fn the_settings_override_beats_env_and_auto() {
+    let machine = Machine { cores: 8, total: 16 * GIB, available: None };
+    // Settings Some(n>0) wins over both the env and the auto formula (2 here).
+    assert_eq!(slot_count_for(&machine, Some(7), Some("5")), 7);
+    assert_eq!(slot_count_for(&machine, Some(100_000), None), 100_000, "no cap");
+    // Unset or stored 0 falls through to the env, then to auto.
+    assert_eq!(slot_count_for(&machine, None, Some("5")), 5);
+    assert_eq!(slot_count_for(&machine, Some(0), Some("5")), 5);
+    assert_eq!(slot_count_for(&machine, None, None), 2);
+    assert_eq!(slot_count_for(&machine, Some(0), None), 2);
+}
+
+#[test]
 fn vm_stat_and_meminfo_text_parse() {
     let vm = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:                               10000.\nPages active:                            500000.\nPages inactive:                           20000.\nPages purgeable:                           5000.\n";
     assert_eq!(parse_vm_stat(vm), Some(35_000 * 16384));
@@ -123,7 +136,12 @@ fn held(a: Acquired) -> Permit {
 }
 
 fn pool(name: &str, count: usize) -> (SlotPool, std::path::PathBuf) {
-    let dir = std::env::temp_dir().join(format!("koma-slots-{name}-{}", std::process::id()));
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    // Unique per call, not just per process: tests run in parallel threads
+    // of one process, and a recycled dir would let a stale lock file from a
+    // panicked sibling read as busy.
+    let unique = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("koma-slots-{name}-{}-{unique}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     (SlotPool::new(dir.clone(), count), dir)
 }
@@ -148,6 +166,45 @@ fn a_waiter_runs_anyway_after_the_wait() {
     let (pool, dir) = pool("late", 1);
     let _held = pool.try_acquire(1).expect("held");
     assert!(matches!(pool.acquire(Duration::from_millis(10), || 1, || false), Acquired::TimedOut));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn raising_the_pool_hands_out_slots_beyond_the_old_count_live() {
+    let (pool, dir) = pool("resize-up", 1);
+    let a = pool.try_acquire(1).expect("first");
+    assert!(pool.try_acquire(3).is_none(), "clamped to the old count");
+    pool.resize(3);
+    assert_eq!(pool.count(), 3);
+    let b = pool.try_acquire(3).expect("new slot file created on demand");
+    let c = pool.try_acquire(3).expect("third, beyond the old count");
+    assert!(pool.try_acquire(3).is_none());
+    assert_eq!(pool.busy(), 3);
+    // Drop through Option take so the handles really close: `drop(a)` on a
+    // moved Permit works too, but binding them as Option makes the intent
+    // explicit and avoids any doubt that a rebind keeps the lock.
+    drop(Some(a));
+    drop(Some(b));
+    drop(Some(c));
+    assert_eq!(pool.busy(), 0, "all released permits free their slots");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn lowering_the_pool_keeps_in_flight_permits_and_stops_new_ones() {
+    let (pool, dir) = pool("resize-down", 3);
+    let a = pool.try_acquire(3).expect("first");
+    let b = pool.try_acquire(3).expect("second");
+    pool.resize(1);
+    assert_eq!(pool.count(), 1);
+    // The in-flight permit past the new count keeps its handle and still
+    // counts as busy only within the probed range; new acquisitions stop.
+    assert!(pool.try_acquire(3).is_none(), "no slot is handed out past the new count");
+    pool.resize(0);
+    assert_eq!(pool.count(), 1, "0 clamps to 1");
+    drop((a, b));
+    let c = pool.try_acquire(1).expect("the single slot again");
+    drop(c);
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -317,4 +374,131 @@ fn a_held_slot_is_not_swept() {
     let _ = child.wait();
     drop(permit);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A fake `/proc`: `(pid, stat line, statm line)`; `None` leaves the file out.
+fn fake_proc(name: &str, procs: &[(u32, Option<&str>, Option<&str>)]) -> std::path::PathBuf {
+    let root = std::env::temp_dir().join(format!("koma-fakeproc-{name}-{}-{:08x}", std::process::id(), rand::random::<u32>()));
+    std::fs::create_dir_all(&root).unwrap();
+    for (pid, stat, statm) in procs {
+        let d = root.join(pid.to_string());
+        std::fs::create_dir_all(&d).unwrap();
+        if let Some(s) = stat {
+            std::fs::write(d.join("stat"), s).unwrap();
+        }
+        if let Some(s) = statm {
+            std::fs::write(d.join("statm"), s).unwrap();
+        }
+    }
+    root
+}
+
+#[test]
+fn a_fake_proc_tree_sums_the_root_and_its_descendants() {
+    // Page size 4 KB; resident pages are the second statm field.
+    let root = fake_proc(
+        "tree",
+        &[
+            (1, Some("1 (init) S 0 1 1 0"), Some("10 100 0 0 0 0 0")),
+            (10, Some("10 (my cmd (x)) S 1 10 10 0"), Some("10 200 0 0 0 0 0")),
+            (11, Some("11 (child) S 10 10 10 0"), Some("10 300 0 0 0 0 0")),
+            (20, Some("20 (other) S 1 20 20 0"), Some("10 900 0 0 0 0 0")),
+        ],
+    );
+    std::fs::create_dir_all(root.join("self")).unwrap();
+    std::fs::write(root.join("cpuinfo"), "x").unwrap();
+    let rows = mem::proc_rows_for_test(&root, 4).unwrap();
+    assert_eq!(rows.len(), 4, "self and cpuinfo are not pids");
+    assert_eq!(mem::proc_tree_in_for_test(&root, 4, 20, 10), Some((200 + 300) * 4 * 1024), "comm with spaces and ')' still parses");
+    assert_eq!(mem::proc_tree_in_for_test(&root, 4, 20, 11), Some(300 * 4 * 1024));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_pid_without_statm_counts_zero_and_one_without_stat_is_skipped() {
+    let root = fake_proc(
+        "gaps",
+        &[
+            (5, Some("5 (me) S 1 5 5 0"), Some("1 50 0")),
+            (6, Some("6 (nostatm) S 5 5 5 0"), None),
+            (7, None, Some("1 999 0")),
+            (8, Some("8 (garbled) S 5"), Some("nonsense")),
+        ],
+    );
+    let rows = mem::proc_rows_for_test(&root, 4).unwrap();
+    let pids: Vec<u32> = { let mut p: Vec<u32> = rows.iter().map(|r| r.0).collect(); p.sort(); p };
+    assert_eq!(pids, vec![5, 6, 8], "pid 7 has no stat");
+    assert_eq!(mem::proc_tree_in_for_test(&root, 4, 5, 5), Some(50 * 4 * 1024), "missing and garbled statm are zero");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_proc_without_this_process_is_not_trusted() {
+    let hidden = fake_proc("hidden", &[(10, Some("10 (a) S 1 10 10 0"), Some("1 5 0"))]);
+    assert_eq!(mem::proc_tree_in_for_test(&hidden, 4, 4242, 10), None, "hidepid-style table without us falls back to ps");
+    assert_eq!(mem::proc_tree_in_for_test(&hidden.join("nope"), 4, 10, 10), None, "no directory");
+    let _ = std::fs::remove_dir_all(&hidden);
+}
+
+#[test]
+fn a_parent_cycle_in_the_process_table_ends() {
+    let ps = " 10 11 100\n 11 10 200\n 12 12 400\n";
+    assert_eq!(parse_tree_rss(ps, 10), 300 * 1024);
+    assert_eq!(parse_tree_rss(ps, 12), 400 * 1024, "pid == ppid is its own tree only");
+    assert_eq!(parse_tree_rss("garbage\n 1 2\n x y z\n 10 1 7\n", 10), 7 * 1024, "malformed rows are skipped");
+    assert_eq!(parse_tree_rss("", 10), 0);
+}
+
+#[test]
+fn meminfo_edge_cases_never_panic_or_overflow() {
+    assert_eq!(parse_meminfo_available("MemAvailable:\t 2048 kB\r\nMemTotal: 1 kB\r\n"), Some(2048 * 1024), "tabs and CRLF");
+    assert_eq!(parse_meminfo_available("MemAvailable: 2048"), Some(2048 * 1024), "no unit is read as kB");
+    assert_eq!(parse_meminfo_available(&format!("MemAvailable: {} kB", u64::MAX)), None, "kB * 1024 overflows");
+    assert_eq!(parse_meminfo_available("MemAvailable: lots kB"), None);
+    assert_eq!(parse_meminfo_total(""), None);
+}
+
+#[test]
+fn vm_stat_edge_cases() {
+    let intel = "Mach Virtual Memory Statistics: (page size of 4096 bytes)\nPages free:   100.\nPages inactive:   50.\n";
+    assert_eq!(parse_vm_stat(intel), Some(150 * 4096));
+    assert_eq!(parse_vm_stat("Mach Virtual Memory Statistics: (page size of 4096 bytes)\nPages free: 0.\n"), None, "nothing free reads as unknown");
+    assert_eq!(parse_vm_stat("Mach Virtual Memory Statistics: (page size of abc bytes)\nPages free: 5.\n"), None);
+}
+
+#[test]
+fn slot_records_ignore_garbage_and_the_init_group() {
+    use super::slots::parse_record;
+    assert_eq!(parse_record("123 456"), Some((123, 456)));
+    assert_eq!(parse_record("1 456"), None, "pgid 1 is never signalled");
+    assert_eq!(parse_record("0 456"), None);
+    assert_eq!(parse_record("-5 456"), None);
+    assert_eq!(parse_record("123"), None);
+    assert_eq!(parse_record("abc def"), None);
+    assert_eq!(parse_record("99999999999999999999 1"), None, "overflow");
+    assert_eq!(parse_record(""), None);
+}
+
+#[test]
+fn the_low_memory_boundaries_are_exact() {
+    let total = 16 * GIB;
+    let edge = low_threshold(total);
+    assert_eq!(edge, 5 * GIB / 2);
+    assert!(is_low(Some(edge - 1), total));
+    assert!(!is_low(Some(edge), total), "exactly 2.5 GB is not low");
+    let big = 64 * GIB;
+    assert!(is_low(Some(4 * GIB - 1), big));
+    assert!(!is_low(Some(4 * GIB), big), "exactly 4 GB is not low");
+    assert!(!is_low(Some(0), 0), "an unknown total is never low");
+}
+
+/// Windows has no `ps`: the memory watchdog stays off there, and this documents it.
+#[cfg(windows)]
+#[test]
+fn windows_has_no_memory_reading_and_never_panics() {
+    let m = Machine::probe();
+    assert!(m.cores >= 1);
+    assert_eq!(m.total, 0);
+    assert_eq!(m.available, None);
+    assert_eq!(mem::tree_rss_bytes(std::process::id()), None);
 }

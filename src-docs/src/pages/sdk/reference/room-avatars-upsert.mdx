@@ -1,0 +1,42 @@
+---
+title: room.avatars.upsert
+description: Add a team member, or change one.
+method: room.avatars.upsert
+---
+
+# room.avatars.upsert
+
+Add a team member, or change one.
+
+:::note[Preview]
+The room methods are a preview. Their names and results may still change, so check the hello `methods` and `features` before relying on them.
+:::
+
+`target` is `room` or `template`. `id` (at most 48 characters) names the member; `role`, `display` and `alias` (at most 3 characters) set how it shows. `if_revision` fails with `stale` when the team has changed since that revision.
+
+```json
+{
+  "id": "1",
+  "method": "room.avatars.upsert",
+  "params": {
+    "target": "room",
+    "id": "coder-carol",
+    "role": "coder",
+    "display": "Carol"
+  }
+}
+```
+
+Errors use the shared error object: code, message, and delivery.
+
+## Python
+
+```python
+await room.avatars_upsert("coder-carol", role="coder", display="Carol")
+```
+
+## TypeScript
+
+```ts
+await room.upsertAvatar({ id: 'coder-carol', role: 'coder', display: 'Carol' });
+```

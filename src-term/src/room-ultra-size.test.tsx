@@ -6,7 +6,7 @@ import { themeFor } from "./theme.ts"
 
 const theme = themeFor("dark")
 // No preset chosen yet: the room opens no daemon, so these renders touch nothing outside the test.
-const entry = { preset: null, legacy: false, cards: [] }
+const entry = { preset: null, cards: [] }
 
 async function mount(width: number, height: number, onLeave: () => void) {
   let view!: Awaited<ReturnType<typeof testRender>>

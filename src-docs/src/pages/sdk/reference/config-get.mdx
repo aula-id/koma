@@ -1,0 +1,37 @@
+---
+title: config.get
+description: Read the configuration: the providers, models and role assignments.
+method: config.get
+---
+
+# config.get
+
+Read the configuration: the providers, models and role assignments.
+
+Send `view` as `global` for the saved configuration or `session` for the view this session runs with. The result is the config view, with a `revision` you can pass back as `if_revision` on a later write. Secrets are never part of the view.
+
+```json
+{
+  "id": "1",
+  "method": "config.get",
+  "params": {
+    "view": "global"
+  }
+}
+```
+
+The shared error object has code, message, and delivery. delivery is not_sent or unknown.
+
+## Python
+
+```python
+view = await host.config_get()
+print(view.revision)
+```
+
+## TypeScript
+
+```ts
+const view = await host.getConfig({ view: 'global' });
+console.log(view.revision);
+```

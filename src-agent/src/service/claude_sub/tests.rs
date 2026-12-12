@@ -102,19 +102,13 @@ use std::path::PathBuf;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn fake_claude(dir: &std::path::Path, version: &str, auth_json: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
+    // `claude` is a symlink to the committed probe script; only data files are written here.
     let bin = dir.join("claude");
-    let script = format!(
-        "#!/bin/sh\n\
-         if [ \"$1\" = \"--version\" ]; then echo '{version} (fake)'; exit 0; fi\n\
-         if [ \"$1\" = \"auth\" ]; then\n\
-           if [ -n \"$ANTHROPIC_API_KEY\" ] || [ -n \"$CLAUDE_CODE_OAUTH_TOKEN\" ]; then echo 'leaked env' >&2; exit 3; fi\n\
-           echo '{auth_json}'; exit 0\n\
-         fi\n\
-         exit 2\n"
-    );
-    std::fs::write(&bin, script).unwrap();
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(dir.join("claude.version"), version).unwrap();
+    std::fs::write(dir.join("claude.auth"), auth_json).unwrap();
+    let probe = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/service/claude_sub/testdata/probe_claude");
+    let _ = std::fs::remove_file(&bin);
+    std::os::unix::fs::symlink(probe, &bin).unwrap();
     bin
 }
 
@@ -434,4 +428,20 @@ fn an_unreaped_zombie_is_not_alive() {
     assert!(zombie, "child never became a zombie");
     assert!(!super::pid_alive(pid));
     let _ = child.wait();
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn committed_fake_wrappers_are_executable() {
+    use std::os::unix::fs::PermissionsExt;
+    let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/service/claude_sub/testdata");
+    for name in ["claude", "probe_claude"] {
+        let mode = std::fs::metadata(data.join(name)).unwrap().permissions().mode();
+        assert!(mode & 0o111 != 0, "{name} must keep its exec bit");
+    }
+    let dir = scratch("wrapper");
+    let bin = fake_claude(&dir, "2.1.339", "{}");
+    let out = std::process::Command::new(&bin).arg("--version").output().unwrap();
+    assert!(String::from_utf8_lossy(&out.stdout).contains("2.1.339"));
+    let _ = std::fs::remove_dir_all(&dir);
 }
