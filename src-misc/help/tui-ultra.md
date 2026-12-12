@@ -7,3 +7,5 @@ Inside a room, `/clear` deletes the room and starts over. It cannot be undone, s
 In the ultracode team, `/tasks` opens the task dashboard: each task's diff and history, pause, retry with a note, and drop. Destructive picks ask first and the answer starts as No. `/land` lists every repo with a tick or cross and then asks. If any repo is not ready, nothing lands. When a goal finishes, the chief offers the land itself in the same screen (default No); `/land` still works any time.
 
 `koma legacy` does not have this command. The web GUI shows which team a chat uses and points to the terminal.
+
+From the coding chat (outside the room), the `ultra_shelf` tool reads what a room found without joining it. It is read-only and always available: `sessions` lists this project's rooms with their preset, `list` browses a shelf (claims, evidence, verdicts, findings, notes), `get` reads one item by key, `reports`/`report` list and read finished reports, and `goals` shows each goal's open, verified and returned counts. It defaults to the newest room; pass a session id prefix to name another. Lanes inside the room do not see it — they hold the shelf directly.

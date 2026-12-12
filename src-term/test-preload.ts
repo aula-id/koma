@@ -39,6 +39,9 @@ export function retrying<T>(read: () => T, state?: () => string): () => T {
           if (String(err).includes("OutputBusy") && state) throw new Error(`${String(err)} (scheduler: ${state()})`)
           throw err
         }
+        // Yield so the renderer loop (same thread) can finish the in-flight frame.
+        // A bare synchronous spin would exhaust the retries before it advances.
+        Bun.sleepSync(1)
       }
     }
   }
