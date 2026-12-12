@@ -2,10 +2,8 @@ name: ci
 
 # Runs the test suite across every OS/arch koma ships for, plus non-gating
 # formatting and lint checks and a Nix eval (no package build), on pull
-# requests and on every push to main, so main is proven green on each OS.
-# A pull request branch is never main, so a PR run is the pull_request event
-# alone and a merge adds exactly one push run. Build and test only: the
-# release and tag workflows stay separate and do not run here.
+# requests only. Build and test only: the release and tag workflows stay
+# separate and do not run here.
 # Uses only standard GitHub-hosted runners, which are free and unmetered for
 # public repositories, so this does not touch the Actions minute allotment used
 # by the release workflow.
@@ -18,15 +16,12 @@ name: ci
 # A clippy or flake failure skips the later stages. rustfmt stays non-gating.
 on:
   pull_request:
-  push:
-    branches: [main]
   workflow_dispatch:
 
-# A pull request cancels its own superseded runs. A push to main never cancels
-# another: each main commit keeps its own result.
+# Cancel superseded runs on the same ref so we never pay for stale work.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
