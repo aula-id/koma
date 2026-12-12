@@ -16,7 +16,7 @@ const RECORD_MAX_AGE_S: u64 = 24 * 60 * 60;
 /// The slots of one machine, as lock files in one directory.
 pub struct SlotPool {
     dir: PathBuf,
-    count: usize,
+    count: std::sync::atomic::AtomicUsize,
 }
 
 /// A held slot. Dropping it (or the process dying) frees the slot. A permit with no file is a
@@ -132,7 +132,21 @@ fn kill_leftover(pgid: u32) -> bool {
 
 impl SlotPool {
     pub fn new(dir: PathBuf, count: usize) -> SlotPool {
-        SlotPool { dir, count: count.max(1) }
+        SlotPool { dir, count: std::sync::atomic::AtomicUsize::new(count.max(1)) }
+    }
+
+    /// Current slot count (live; may change under running commands).
+    pub fn count(&self) -> usize {
+        self.count.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Resize live: new `slot-N.lock` files are created on demand by
+    /// [`open`] (`create(true)`), so raising hands out the new slots at
+    /// once. Lowering never touches an in-flight [`Permit`] (it keeps its
+    /// file handle and finishes); slots at or past the new count simply
+    /// stop being handed out or probed. `0` clamps to 1.
+    pub fn resize(&self, count: usize) {
+        self.count.store(count.max(1), std::sync::atomic::Ordering::Relaxed);
     }
 
     pub fn dir(&self) -> &Path {
@@ -141,7 +155,7 @@ impl SlotPool {
 
     /// Clean up after crashed holders: kill the group recorded in every slot that nobody holds.
     pub fn sweep(&self) {
-        for index in 0..self.count {
+        for index in 0..self.count() {
             let Some(file) = open(&self.dir, index) else { return };
             if file.try_lock().is_ok() {
                 reap_stale(&file);
@@ -150,7 +164,7 @@ impl SlotPool {
     }
 
     fn try_slot(&self, limit: usize) -> Try {
-        let limit = limit.clamp(1, self.count);
+        let limit = limit.clamp(1, self.count());
         for index in 0..limit {
             let Some(file) = open(&self.dir, index) else { return Try::Unavailable };
             match file.try_lock() {
@@ -202,7 +216,7 @@ impl SlotPool {
     }
 
     fn busy_except(&self, skip: usize) -> usize {
-        (0..self.count)
+        (0..self.count())
             .filter(|i| *i != skip)
             .filter(|i| open(&self.dir, *i).is_some_and(|f| matches!(f.try_lock(), Err(TryLockError::WouldBlock))))
             .count()

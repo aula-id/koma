@@ -65,6 +65,36 @@ pub fn slot_count(cores: usize, total_ram: u64, over: Option<&str>) -> usize {
     (cores / 4).min(ram_gb / 8).max(1)
 }
 
+/// The live slot count for one machine reading: the `/settings` override
+/// (`AppConfig::heavy_slots`) first, then the env override, then the auto
+/// formula. `0` in the override reads as unset (never stored that way, but
+/// a hand-edited config may hold it).
+pub fn slot_count_for(machine: &Machine, setting: Option<u32>, env_over: Option<&str>) -> usize {
+    if let Some(n) = setting.filter(|n| *n > 0) {
+        return n as usize;
+    }
+    slot_count(machine.cores, machine.total, env_over)
+}
+
+/// Read the persisted `/settings` heavy-slots override from disk (`None`
+/// when unset). [`crate::model::app_config::AppConfig::load`] never caches,
+/// so this is one small file read; callers keep it off hot paths.
+pub fn saved_override() -> Option<u32> {
+    crate::model::app_config::AppConfig::load().heavy_slots.filter(|n| *n > 0)
+}
+
+/// Recompute and apply the heavy-slots count from disk + env now, resizing
+/// this process's pool live. The saving daemon applies immediately on
+/// settings save; peer daemons apply on their config reload (which calls
+/// this after refreshing `AppConfig`). A no-op until the limiter exists,
+/// so a config reload before any heavy command spawns nothing.
+pub fn apply_saved_slots() {
+    if let Some(lim) = peek_limiter() {
+        let machine = Machine::probe();
+        lim.pool.resize(slot_count_for(&machine, saved_override(), std::env::var(SLOTS_ENV).ok().as_deref()));
+    }
+}
+
 /// The memory one heavy command may use, in bytes: the override in GB, else 60% of RAM over the slots.
 /// Zero when RAM is unknown and nothing overrides it: zero means no limit (see [`Watch`]).
 pub fn budget_bytes(total_ram: u64, slots: usize, over: Option<&str>) -> u64 {
@@ -108,7 +138,7 @@ pub fn hold_new_coder(coding: usize) -> bool {
     {
         let machine = Machine::probe();
         let limiter = limiter();
-        fan_out_hold(&machine, limiter.slots, limiter.pool.busy(), coding)
+        fan_out_hold(&machine, limiter.pool.count(), limiter.pool.busy(), coding)
     }
 }
 
@@ -201,32 +231,42 @@ pub fn resources() -> Resources {
     #[cfg(not(test))]
     {
         let limiter = limiter();
-        resources_from(&Machine::probe(), limiter.slots, limiter.pool.busy(), waiting, events)
+        resources_from(&Machine::probe(), limiter.pool.count(), limiter.pool.busy(), waiting, events)
     }
 }
 
-/// The machine's limiter, built once per process.
+/// The machine's limiter, built once per process. The slot count inside
+/// the pool is live (see [`SlotPool::resize`]); `cores`, `total` and
+/// `wait` stay boot values.
 struct Limiter {
     pool: SlotPool,
-    slots: usize,
     cores: usize,
     total: u64,
     wait: Duration,
 }
 
 fn limiter() -> &'static Limiter {
-    static LIMITER: OnceLock<Limiter> = OnceLock::new();
-    LIMITER.get_or_init(|| {
+    limiter_cell().get_or_init(|| {
         let machine = Machine::probe();
-        let slots = slot_count(machine.cores, machine.total, std::env::var(SLOTS_ENV).ok().as_deref());
+        let slots = slot_count_for(&machine, saved_override(), std::env::var(SLOTS_ENV).ok().as_deref());
         let wait = std::env::var(WAIT_ENV).ok().and_then(|v| v.trim().parse::<u64>().ok()).map(Duration::from_secs).unwrap_or(DEFAULT_WAIT);
         let dir = crate::model::store::base_dir().map(|d| d.join("ultra-slots")).unwrap_or_else(|_| std::env::temp_dir().join("koma-ultra-slots"));
         let pool = SlotPool::new(dir, slots);
         // A daemon that died mid-build left its command running: stop it before the slots are handed out.
         #[cfg(not(test))]
         pool.sweep();
-        Limiter { pool, slots, cores: machine.cores, total: machine.total, wait }
+        Limiter { pool, cores: machine.cores, total: machine.total, wait }
     })
+}
+
+/// The limiter if this process has built it, without building it.
+fn peek_limiter() -> Option<&'static Limiter> {
+    limiter_cell().get()
+}
+
+fn limiter_cell() -> &'static OnceLock<Limiter> {
+    static LIMITER: OnceLock<Limiter> = OnceLock::new();
+    &LIMITER
 }
 
 /// A heavy command's place on the machine: its slot and what it may use. Dropping it frees the slot.
@@ -256,7 +296,7 @@ pub fn enter(dir: &Path, cancel: &dyn Fn() -> bool) -> Result<Guard, Cancelled> 
         || {
             let machine = Machine::probe();
             // Short of memory: one command at a time. Nothing else holding a slot, it runs.
-            if is_low(machine.available, lim.total) { 1 } else { lim.slots }
+            if is_low(machine.available, lim.total) { 1 } else { lim.pool.count() }
         },
         || cancel() || !dir.exists(),
     );
@@ -274,8 +314,9 @@ pub fn enter(dir: &Path, cancel: &dyn Fn() -> bool) -> Result<Guard, Cancelled> 
     if timed_out || started.elapsed() >= Duration::from_secs(1) {
         record_throttle(started.elapsed(), timed_out);
     }
-    let budget = budget_bytes(lim.total, lim.slots, std::env::var(MEM_ENV).ok().as_deref());
-    Ok(Guard { permit, waited: started.elapsed(), timed_out, unavailable, cores: lim.cores, slots: lim.slots, budget })
+    let slots = lim.pool.count();
+    let budget = budget_bytes(lim.total, slots, std::env::var(MEM_ENV).ok().as_deref());
+    Ok(Guard { permit, waited: started.elapsed(), timed_out, unavailable, cores: lim.cores, slots, budget })
 }
 
 impl Guard {

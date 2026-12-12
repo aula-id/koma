@@ -20,6 +20,7 @@ const GENERAL: { label: string; kind: "edit" | "paths" | "toggle" | "cycle" | "s
   { label: "Mouse capture", kind: "cycle", value: (body) => str(body.mouse_capture) || "auto" },
   { label: "Max turns", kind: "edit", value: (body) => str(body.subagent_max_turns) },
   { label: "Max out tokens", kind: "edit", value: (body) => str(body.max_output_tokens) },
+  { label: "Build slots", kind: "edit", value: (body) => num(body.heavy_slots) > 0 ? str(body.heavy_slots) : "auto", raw: (body) => num(body.heavy_slots) > 0 ? str(body.heavy_slots) : "auto" },
 ]
 
 const ROLES = ["main", "awareness", "safeguard", "compactor", "planner"]

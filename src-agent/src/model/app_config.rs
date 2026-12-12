@@ -899,6 +899,14 @@ pub struct AppConfig {
     /// it is the default, so an unchanged install keeps a byte-identical config.
     #[serde(default, skip_serializing_if = "SubagentRisky::is_default")]
     pub subagent_risky: SubagentRisky,
+    /// Global /settings override for how many heavy (`/ultra`) build commands
+    /// run at once on this machine. `Some(n > 0)` beats
+    /// `KOMA_ULTRA_HEAVY_SLOTS`, which beats the auto formula
+    /// `max(1, min(cores/4, ram_gb/8))`. No cap: any positive value is kept.
+    /// Absent (None) while unset, so an unchanged install keeps a
+    /// byte-identical config; a stored `0` reads back as unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heavy_slots: Option<u32>,
     /// The hard tool deny list (see `tool::policy`). Absent from the file while
     /// empty, so an unchanged install keeps a byte-identical config.
     #[serde(default, skip_serializing_if = "ToolPolicy::is_empty")]
@@ -944,6 +952,7 @@ impl Default for AppConfig {
             ext_preferred_models: std::collections::BTreeMap::new(),
             extra_skill_roots: Vec::new(),
             subagent_risky: SubagentRisky::default(),
+            heavy_slots: None,
             tool_policy: ToolPolicy::default(),
             kept_unreadable: Vec::new(),
         }

@@ -33,6 +33,11 @@ pub enum SettingField {
     SubagentMaxTurns,
     /// Numeric: requested reply limit (0 = 128k, bounded by model/context limits).
     MaxOutputTokens,
+    /// Numeric: global override for how many `/ultra` heavy commands run at
+    /// once (unset/empty in the draft falls back to env/auto; see
+    /// `AppConfig::heavy_slots`). Appended LAST so existing General indices
+    /// (the terminal's field parity) never renumber.
+    HeavySlots,
 }
 
 impl SettingField {
@@ -56,6 +61,7 @@ impl SettingField {
             SettingField::MouseCapture => "Mouse capture",
             SettingField::SubagentMaxTurns => "Max turns",
             SettingField::MaxOutputTokens => "Max out tokens",
+            SettingField::HeavySlots => "Build slots",
         }
     }
 }
@@ -75,4 +81,5 @@ pub const GENERAL_FIELDS: &[SettingField] = &[
     SettingField::MouseCapture,
     SettingField::SubagentMaxTurns,
     SettingField::MaxOutputTokens,
+    SettingField::HeavySlots,
 ];

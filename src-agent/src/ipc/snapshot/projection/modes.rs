@@ -353,6 +353,7 @@ pub fn settings_snapshot(st: &SettingsState) -> SettingsSnapshot {
         palette_sel: st.palette_sel,
         menu_sel: st.menu_sel,
         subagent_max_turns: st.subagent_max_turns.parse().unwrap_or(500),
+        heavy_slots: st.heavy_slots.parse().unwrap_or(0),
     }
 }
 

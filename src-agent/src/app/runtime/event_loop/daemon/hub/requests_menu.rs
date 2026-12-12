@@ -656,6 +656,7 @@ fn replace(state: &mut AppState, field: &str, value: String) -> Result<()> {
                     "Session name" | "name" => s.name = value,
                     "Max turns" => s.subagent_max_turns = digits_only(&value),
                     "Max out tokens" => s.max_output_tokens = digits_only(&value),
+                    "Build slots" => s.heavy_slots = heavy_slots_draft(&value),
                     _ => bail!("Unknown general field"),
                 }
             }
@@ -753,6 +754,17 @@ fn digits_only(value: &str) -> String {
     value.chars().filter(|c| c.is_ascii_digit()).collect()
 }
 
+/// The terminal form of the Build slots draft: `auto` (any case, padded)
+/// round-trips verbatim so the save resolver clears the override; anything
+/// else is digits-only, matching the Max turns / Max out tokens fields.
+fn heavy_slots_draft(value: &str) -> String {
+    if value.trim().eq_ignore_ascii_case("auto") {
+        "auto".to_string()
+    } else {
+        digits_only(value)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -779,6 +791,16 @@ mod tests {
     fn digits_only_strips_non_digits() {
         assert_eq!(digits_only("1a2 b3-"), "123");
         assert_eq!(digits_only("abc"), "");
+    }
+    #[test]
+    fn heavy_slots_draft_round_trips_auto_as_clear() {
+        assert_eq!(heavy_slots_draft("auto"), "auto");
+        assert_eq!(heavy_slots_draft(" AUTO "), "auto");
+        assert_eq!(heavy_slots_draft("Auto"), "auto");
+        assert_eq!(heavy_slots_draft("42"), "42");
+        assert_eq!(heavy_slots_draft("4a2"), "42");
+        assert_eq!(heavy_slots_draft(""), "");
+        assert_eq!(heavy_slots_draft("0"), "0");
     }
     fn key(code: KeyCodeWire) -> MenuAction {
         MenuAction::Key(KeyWire { code, mods: 0 })

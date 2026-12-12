@@ -141,6 +141,10 @@ pub struct SettingsSnapshot {
     /// snapshot compatibility.
     #[serde(default = "default_u32_500")]
     pub subagent_max_turns: u32,
+    /// Global heavy-slots override draft (`0` = unset: env/auto applies).
+    /// `#[serde(default)]` for older-client snapshot compatibility.
+    #[serde(default)]
+    pub heavy_slots: u32,
 }
 
 fn default_u32_500() -> u32 {

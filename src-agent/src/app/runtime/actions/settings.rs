@@ -74,6 +74,30 @@ fn apply_numeric_drafts(
     (turns.to_string(), out.to_string(), turns_note.or(out_note))
 }
 
+/// Resolve the global heavy-slots draft against the saved override, keeping
+/// the previous value on an empty, `0`, or unparseable draft (the numeric
+/// keep-previous precedent: never invent a clear gesture here).
+/// Returns the override to store (`None` = unset: env/auto applies) plus a
+/// status note on the keep-previous path. `0` is refused like an invalid
+/// entry — `resolve_numeric` clamps into `[min, max]`, but `0` must not be
+/// silently clamped to `1`, so it is checked before delegating.
+fn resolve_heavy_slots(draft: &str, previous: Option<u32>) -> (Option<u32>, Option<String>) {
+    let previous = previous.filter(|n| *n > 0);
+    let text = draft.trim();
+    if text.eq_ignore_ascii_case("auto") {
+        return (None, None);
+    }
+    if text.is_empty() || text.parse::<u32>().map(|v| v == 0).unwrap_or(false) {
+        let note = previous.map(|n| format!("Build slots must be a positive number; kept {n}"));
+        return (previous, note);
+    }
+    match resolve_numeric("Build slots", text, 0, 1, u32::MAX, 0) {
+        (v, note) if v > 0 => (Some(v), note),
+        // Unparseable and no in-range previous: stays unset.
+        (_, note) => (previous, note),
+    }
+}
+
 /// Persist confirmed settings using the existing save operation, keeping the
 /// dashboard and its navigation open.
 pub(crate) fn commit_settings(state: &mut AppState) -> Result<()> {
@@ -99,6 +123,7 @@ pub(crate) fn commit_settings(state: &mut AppState) -> Result<()> {
             s.mouse_capture,
             s.subagent_max_turns.clone(),
             s.max_output_tokens.clone(),
+            s.heavy_slots.clone(),
             s.providers.clone(),
             s.oauth_drafts.clone(),
             s.models.clone(),
@@ -124,6 +149,7 @@ pub(crate) fn commit_settings(state: &mut AppState) -> Result<()> {
         mouse_capture,
         subagent_max_turns,
         max_output_tokens,
+        heavy_slots,
         provider_drafts,
         oauth_drafts,
         model_drafts,
@@ -423,6 +449,17 @@ pub(crate) fn commit_settings(state: &mut AppState) -> Result<()> {
         state.rest.config.theme = theme;
         state.rest.config.accent = accent;
         state.rest.config.palette = palette;
+        // Global heavy-slots override: empty/invalid/0 keeps the previous
+        // value (and notes it); `auto` clears to env/auto. Any positive
+        // value is accepted, uncapped. Applied live to this daemon below,
+        // after the broadcast save so peers resize on their reload too.
+        let (heavy, heavy_note) = resolve_heavy_slots(&heavy_slots, state.rest.config.heavy_slots);
+        state.rest.config.heavy_slots = heavy;
+        let heavy_draft_value: Option<String> =
+            Some(heavy.map(|n| n.to_string()).unwrap_or_default());
+        if heavy_note.is_some() {
+            numeric_note = numeric_note.or(heavy_note);
+        }
         state.rest.config.providers = provider_conns;
         state.rest.config.models = model_entries;
         super::config_reload::save_config_and_broadcast(&state.rest.config)?;
@@ -541,6 +578,9 @@ pub(crate) fn commit_settings(state: &mut AppState) -> Result<()> {
         if let (Some((turns, out)), Mode::Settings(s)) = (numeric_draft_values, state.mode_mut()) {
             s.subagent_max_turns = turns;
             s.max_output_tokens = out;
+            if let Some(heavy) = heavy_draft_value {
+                s.heavy_slots = heavy;
+            }
         }
     }
     if let Mode::Settings(s) = state.mode_mut() {
@@ -728,5 +768,33 @@ mod numeric_tests {
         let (_, _, note) = apply_numeric_drafts(&mut settings, &turns, &out);
         assert_eq!(note, None);
         assert_eq!(settings.subagent_max_turns, 77);
+    }
+
+    #[test]
+    fn heavy_slots_draft_keeps_previous_on_empty_zero_and_invalid() {
+        use super::resolve_heavy_slots;
+        // Empty, 0 and garbage keep the previous override and note it.
+        for draft in ["", "   ", "0", "00", "abc", "1.5", "-3"] {
+            let (value, note) = resolve_heavy_slots(draft, Some(4));
+            assert_eq!(value, Some(4), "{draft:?}");
+            assert!(note.is_some(), "{draft:?}");
+        }
+        // With nothing saved, an invalid draft stays unset.
+        assert_eq!(resolve_heavy_slots("", None).0, None);
+        assert_eq!(resolve_heavy_slots("0", None).0, None);
+        assert_eq!(resolve_heavy_slots("abc", None).0, None);
+        // A stored 0 reads as unset previous.
+        assert_eq!(resolve_heavy_slots("", Some(0)).0, None);
+    }
+
+    #[test]
+    fn heavy_slots_draft_accepts_any_positive_value_uncapped() {
+        use super::resolve_heavy_slots;
+        assert_eq!(resolve_heavy_slots("1", None), (Some(1), None));
+        assert_eq!(resolve_heavy_slots(" 100000 ", Some(4)), (Some(100_000), None));
+        assert_eq!(resolve_heavy_slots("4294967295", None), (Some(u32::MAX), None));
+        // `auto` is the one explicit clear gesture: back to env/auto.
+        assert_eq!(resolve_heavy_slots("auto", Some(4)), (None, None));
+        assert_eq!(resolve_heavy_slots("AUTO", Some(4)), (None, None));
     }
 }

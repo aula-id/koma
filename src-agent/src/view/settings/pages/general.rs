@@ -186,6 +186,13 @@ pub(crate) fn draw_general(
                     SettingField::Name => st.name.as_str(),
                     SettingField::SubagentMaxTurns => st.subagent_max_turns.as_str(),
                     SettingField::MaxOutputTokens => st.max_output_tokens.as_str(),
+                    SettingField::HeavySlots => {
+                        if st.heavy_slots.is_empty() {
+                            "auto"
+                        } else {
+                            st.heavy_slots.as_str()
+                        }
+                    }
                     _ => "",
                 };
                 let editing_here = st.editing && is_selected;

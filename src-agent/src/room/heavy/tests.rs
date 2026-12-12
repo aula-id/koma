@@ -64,6 +64,19 @@ fn the_slot_count_follows_cores_and_ram() {
 }
 
 #[test]
+fn the_settings_override_beats_env_and_auto() {
+    let machine = Machine { cores: 8, total: 16 * GIB, available: None };
+    // Settings Some(n>0) wins over both the env and the auto formula (2 here).
+    assert_eq!(slot_count_for(&machine, Some(7), Some("5")), 7);
+    assert_eq!(slot_count_for(&machine, Some(100_000), None), 100_000, "no cap");
+    // Unset or stored 0 falls through to the env, then to auto.
+    assert_eq!(slot_count_for(&machine, None, Some("5")), 5);
+    assert_eq!(slot_count_for(&machine, Some(0), Some("5")), 5);
+    assert_eq!(slot_count_for(&machine, None, None), 2);
+    assert_eq!(slot_count_for(&machine, Some(0), None), 2);
+}
+
+#[test]
 fn vm_stat_and_meminfo_text_parse() {
     let vm = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:                               10000.\nPages active:                            500000.\nPages inactive:                           20000.\nPages purgeable:                           5000.\n";
     assert_eq!(parse_vm_stat(vm), Some(35_000 * 16384));
@@ -123,7 +136,12 @@ fn held(a: Acquired) -> Permit {
 }
 
 fn pool(name: &str, count: usize) -> (SlotPool, std::path::PathBuf) {
-    let dir = std::env::temp_dir().join(format!("koma-slots-{name}-{}", std::process::id()));
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    // Unique per call, not just per process: tests run in parallel threads
+    // of one process, and a recycled dir would let a stale lock file from a
+    // panicked sibling read as busy.
+    let unique = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("koma-slots-{name}-{}-{unique}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     (SlotPool::new(dir.clone(), count), dir)
 }
@@ -148,6 +166,45 @@ fn a_waiter_runs_anyway_after_the_wait() {
     let (pool, dir) = pool("late", 1);
     let _held = pool.try_acquire(1).expect("held");
     assert!(matches!(pool.acquire(Duration::from_millis(10), || 1, || false), Acquired::TimedOut));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn raising_the_pool_hands_out_slots_beyond_the_old_count_live() {
+    let (pool, dir) = pool("resize-up", 1);
+    let a = pool.try_acquire(1).expect("first");
+    assert!(pool.try_acquire(3).is_none(), "clamped to the old count");
+    pool.resize(3);
+    assert_eq!(pool.count(), 3);
+    let b = pool.try_acquire(3).expect("new slot file created on demand");
+    let c = pool.try_acquire(3).expect("third, beyond the old count");
+    assert!(pool.try_acquire(3).is_none());
+    assert_eq!(pool.busy(), 3);
+    // Drop through Option take so the handles really close: `drop(a)` on a
+    // moved Permit works too, but binding them as Option makes the intent
+    // explicit and avoids any doubt that a rebind keeps the lock.
+    drop(Some(a));
+    drop(Some(b));
+    drop(Some(c));
+    assert_eq!(pool.busy(), 0, "all released permits free their slots");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn lowering_the_pool_keeps_in_flight_permits_and_stops_new_ones() {
+    let (pool, dir) = pool("resize-down", 3);
+    let a = pool.try_acquire(3).expect("first");
+    let b = pool.try_acquire(3).expect("second");
+    pool.resize(1);
+    assert_eq!(pool.count(), 1);
+    // The in-flight permit past the new count keeps its handle and still
+    // counts as busy only within the probed range; new acquisitions stop.
+    assert!(pool.try_acquire(3).is_none(), "no slot is handed out past the new count");
+    pool.resize(0);
+    assert_eq!(pool.count(), 1, "0 clamps to 1");
+    drop((a, b));
+    let c = pool.try_acquire(1).expect("the single slot again");
+    drop(c);
     let _ = std::fs::remove_dir_all(dir);
 }
 

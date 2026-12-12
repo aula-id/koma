@@ -76,6 +76,7 @@ export interface SettingsSnapshot {
   palette_sel: number
   menu_sel: number
   subagent_max_turns: number
+  heavy_slots: number
 }
 
 export interface AgentsSnapshot {
