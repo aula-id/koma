@@ -94,6 +94,7 @@ pub fn ensure_koma_free_config(cfg: &mut AppConfig) {
             roles: empty_roles,
             role: None,
             source_uuid: None,
+            context_window: None,
         });
     }
 }

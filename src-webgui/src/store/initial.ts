@@ -6,7 +6,7 @@ import type { GitCommitNode, GitStatus, KeyInfo } from './types/git'
 import type { BootstrapState } from './types/session'
 import type { ActivityBarLayout, ActivitySlice, AnalyticsSlice, ConfigSlice, GraphSlice, HubSlice, ImportGraphSlice, OAuthSlice, SessionSlice, StoreSlice, TutorialSlice, UiSlice } from './types/slices'
 import type { Tab } from './types/tabs'
-import type { ModelListEntry, RouteEntry } from '../types/config'
+import type { ModelContexts, ModelListEntry, RouteEntry } from '../types/config'
 
 export const ACTIVITY_BAR_STORAGE_KEY = 'koma.activitybar.layout'
 
@@ -330,6 +330,8 @@ export const initialAnalytics: AnalyticsSlice = {
 export const initialKeys: KeyInfo[] = []
 
 export const initialModelList: ModelListEntry[] = []
+
+export const initialModelContexts: ModelContexts = { provider: '', lengths: {} }
 
 export const initialRouteList: { provider: string; modelId: string; routes: RouteEntry[] } | null = null
 

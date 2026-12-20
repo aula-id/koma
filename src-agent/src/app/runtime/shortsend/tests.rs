@@ -1075,6 +1075,8 @@ fn computer_frames_omit_older_pictures_without_archiving_the_stub() {
         LiveSend {
             schemas: 0,
             computer_frames: true,
+            trim: Trim::Band,
+            plan: None,
         },
     )
     .unwrap();
@@ -1121,6 +1123,8 @@ fn computer_frames_do_not_push_ordinary_chat_out_of_the_live_tail() {
         LiveSend {
             schemas: 0,
             computer_frames: true,
+            trim: Trim::Band,
+            plan: None,
         },
     )
     .unwrap();

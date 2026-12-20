@@ -269,8 +269,19 @@ impl DaemonHub {
         route: Option<String>,
         roles: Vec<String>,
         scope: String,
+        context_window: Option<u64>,
     ) {
         let roles = roles.iter().filter_map(|r| parse_model_role(r)).collect();
+        let edited_scope = match state.rest.fg().session.as_ref() {
+            Some(sess) if scope == "local" => sess.settings.session_models.as_slice(),
+            _ => state.rest.config.models.as_slice(),
+        };
+        let context_window = crate::model::app_config::kept_context_window(
+            edited_scope,
+            &state.rest.config.models,
+            uuid.as_deref(),
+            context_window,
+        );
         let entry = crate::model::app_config::ModelEntry {
             uuid: uuid.unwrap_or_default(),
             name: name.trim().to_string(),
@@ -281,6 +292,7 @@ impl DaemonHub {
             role: None,
             // A directly-authored ModelForm entry, not a clone of a global — no source.
             source_uuid: None,
+            context_window,
         };
         // BUG FIX: an upsert that claims the Main role steals it from whatever
         // OTHER entry held it (`upsert_model_entry`'s role-invariant, or the
@@ -892,6 +904,75 @@ mod ownership_tests {
         assert!(!entries
             .iter()
             .any(|m| m.effective_roles().contains(&ModelRole::Main)));
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn set_model_without_a_context_window_keeps_the_stored_one() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (mut hub, _inbound) = DaemonHub::new();
+        let mut state = AppState::new(crate::app::mode::Mode::Chat);
+        let (frame_tx, _frame_rx) = std::sync::mpsc::channel();
+        hub.handle_inbound(
+            super::super::core::HubInbound::Register {
+                client_id: 1,
+                frame_tx,
+            },
+            &mut state,
+            &mut None,
+            runtime.handle(),
+        );
+        // A request from a client that knows nothing about the field.
+        let request: crate::ipc::proto::ClientRequest =
+            serde_json::from_value(serde_json::json!({"SetModel": {
+                "uuid": "clone", "name": "n", "model_id": "chosen", "provider_uuid": "p",
+                "route": null, "roles": [], "scope": "local",
+            }}))
+            .unwrap();
+        let crate::ipc::proto::ClientRequest::SetModel { context_window, .. } = request else {
+            panic!("not a SetModel");
+        };
+        assert_eq!(context_window, None);
+        // A session clone follows its global, so that is the value to keep.
+        state.rest.config.models.push(ModelEntry {
+            uuid: "global".into(),
+            context_window: Some(200_000),
+            ..Default::default()
+        });
+        let path = std::env::temp_dir().join(format!("koma-ctx-model-{}", uuid::Uuid::new_v4()));
+        let settings = crate::model::settings::Settings {
+            session_models: vec![ModelEntry {
+                uuid: "clone".into(),
+                source_uuid: Some("global".into()),
+                context_window: Some(128_000),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        state.rest.fg_mut().session = Some(crate::model::session::Session::new(
+            "ctx-test".into(),
+            path.clone(),
+            "pwd".into(),
+            settings,
+            crate::model::conversation::Conversation::from_messages(vec![]),
+        ));
+        hub.set_model(
+            0,
+            &mut state,
+            Some("clone".into()),
+            "n".into(),
+            "chosen".into(),
+            "p".into(),
+            None,
+            Vec::new(),
+            "local".into(),
+            context_window,
+        );
+        let session = state.rest.fg().session.as_ref().unwrap();
+        assert_eq!(
+            session.settings.session_models[0].context_window,
+            Some(200_000)
+        );
         std::fs::remove_dir_all(path).unwrap();
     }
 }

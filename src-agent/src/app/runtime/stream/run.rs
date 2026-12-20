@@ -620,6 +620,16 @@ pub(crate) fn start_stream_task(
     // inside the spawn on the wire history — pre-reshape body/4 under-counts
     // (system + tool schemas + code density) and still 400'd on vLLM with 8k.
     let schemas = super::super::shortsend::budget::schema_tokens(&advertise, &mcp_tools);
+    // Fold lane inputs, owned so the task borrows nothing from `state`.
+    let fold_lane = state.rest.sessions[sess_idx].fold.clone();
+    let approved_plan = state.rest.sessions[sess_idx].approved_plan.clone();
+    let compactor = reshape.as_ref().and_then(|(_, settings, _, _)| {
+        crate::app::resolve::resolve_background_role(
+            &state.rest.config,
+            settings,
+            crate::model::app_config::ModelRole::Compactor,
+        )
+    });
     let (tx, rx) = mpsc::unbounded_channel();
     state.rest.sessions[sess_idx].active_rx = Some(rx);
     let Some(c) = client.as_ref().cloned() else {
@@ -636,7 +646,7 @@ pub(crate) fn start_stream_task(
             &model.model_id,
             &model.endpoint,
             &context_alias,
-            context_limit,
+            crate::service::context_limits::configured_window(model.context_window, context_limit),
             &native_models,
         )
         .await;
@@ -687,30 +697,56 @@ pub(crate) fn start_stream_task(
         }
         let (mut history, drss_active) = match reshape {
             Some((session_dir, settings, user_intent, goal_wire)) => {
-                let shaped = if computer_frames {
-                    super::super::shortsend::shape_live(
-                        history,
-                        &session_dir,
-                        &settings,
-                        &user_intent,
-                        &goal_wire,
-                        &limits,
-                        super::super::shortsend::LiveSend {
-                            schemas: shape_schemas,
-                            computer_frames: true,
-                        },
-                    )
-                } else {
-                    super::super::shortsend::shape(
-                        history,
-                        &session_dir,
-                        &settings,
-                        &user_intent,
-                        &goal_wire,
-                        &limits,
-                        shape_schemas,
-                    )
-                };
+                use super::super::shortsend::{self, Readiness, Trim};
+                let mut trim = Trim::Fit;
+                if settings.short_send_enabled {
+                    let writer = shortsend::Writer {
+                        client: c.clone(),
+                        main: model.clone(),
+                        main_window: limits.effective_window,
+                        compactor,
+                        native_models,
+                    };
+                    let outgoing = shortsend::Outgoing {
+                        history: &history,
+                        session_dir: &session_dir,
+                        reserve: limits.reserved_output(settings.max_output_tokens),
+                        schemas: shape_schemas,
+                        computer_frames,
+                    };
+                    let waiting = tx.clone();
+                    let ready = shortsend::prepare(&fold_lane, writer, outgoing, move || {
+                        let _ = waiting.send(crate::service::StreamEvent::Folding);
+                    })
+                    .await;
+                    match ready {
+                        Readiness::Ready => {}
+                        Readiness::Failed(reason) => {
+                            trim = Trim::Fallback;
+                            let _ = tx.send(crate::service::StreamEvent::FoldFailed(reason));
+                        }
+                        Readiness::Blocked(reason) => {
+                            let _ = tx.send(crate::service::StreamEvent::Error(format!(
+                                "Model request failed: {reason}"
+                            )));
+                            return;
+                        }
+                    }
+                }
+                let shaped = shortsend::shape_live(
+                    history,
+                    &session_dir,
+                    &settings,
+                    &user_intent,
+                    &goal_wire,
+                    &limits,
+                    shortsend::LiveSend {
+                        schemas: shape_schemas,
+                        computer_frames,
+                        trim,
+                        plan: approved_plan,
+                    },
+                );
                 match shaped {
                     Ok(shaped) => (shaped.history, shaped.drss_active),
                     Err(error) => {

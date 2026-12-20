@@ -353,6 +353,8 @@ pub(super) enum GuiReq {
         route: Option<String>,
         roles: Vec<String>,
         scope: String,
+        #[serde(default, rename = "contextWindow")]
+        context_window: Option<u64>,
     },
     /// Remove a model by uuid from the addressed `scope` (Connector arm-delete).
     DeleteModel {

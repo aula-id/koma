@@ -760,6 +760,7 @@ impl DaemonHub {
                 route,
                 roles,
                 scope,
+                context_window,
             } => {
                 self.set_model(
                     idx,
@@ -771,6 +772,7 @@ impl DaemonHub {
                     route,
                     roles,
                     scope,
+                    context_window,
                 );
             }
 

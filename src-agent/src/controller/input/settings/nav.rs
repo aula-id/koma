@@ -118,6 +118,9 @@ pub(super) fn handle_models_nav(
                 }
                 if let Some((ep, key)) = s.mm_provider_conn() {
                     rest.request_catalogue(&ep, &key, &s.mm_provider_oauth_uuid());
+                    if rest.models_cache_endpoint.as_deref() == Some(ep.as_str()) {
+                        s.mm_offer_context(rest.models_cache.as_deref().unwrap_or(&[]));
+                    }
                 }
                 if let Some(id) = s.mm_arm_endpoints_load() {
                     models_action = Action::FetchModelEndpoints(id);

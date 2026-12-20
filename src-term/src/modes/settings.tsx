@@ -465,7 +465,7 @@ export function oauthFlow(flow: Rec, theme: Theme, onMove: (index: number) => vo
 
 function modelFields(body: Rec): string[] {
   const modal = rec(body.model_modal)
-  return strings(body.model_fields).length ? strings(body.model_fields) : ["name", "provider", "model", ...(modal.route != null ? ["route"] : []), "role", "save", "cancel"]
+  return strings(body.model_fields).length ? strings(body.model_fields) : ["name", "provider", "model", ...(modal.route != null ? ["route"] : []), "context", "role", "save", "cancel"]
 }
 
 function modelFormHint(body: Rec, theme: Theme, send: (request: unknown) => void) {
@@ -477,8 +477,8 @@ function modelFormHint(body: Rec, theme: Theme, send: (request: unknown) => void
   const stop: Stop = active === "save" ? "save" : active === "cancel" ? "cancel" : "field"
   const original = modal.editing_idx != null ? rows(body.models).find((row) => str(row.uuid) === str(modal.uuid)) : undefined
   const dirty = original
-    ? str(modal.name) !== str(original.name) || str(modal.model_id) !== str(original.model_id) || num(modal.provider_idx) !== num(original.provider_idx) || strings(modal.roles).join(" ") !== strings(original.roles).join(" ") || str(modal.route) !== str(original.route)
-    : Boolean(str(modal.name) || str(modal.query) || str(modal.model_id) || strings(modal.roles).length)
+    ? str(modal.name) !== str(original.name) || str(modal.model_id) !== str(original.model_id) || num(modal.provider_idx) !== num(original.provider_idx) || strings(modal.roles).join(" ") !== strings(original.roles).join(" ") || str(modal.route) !== str(original.route) || num(modal.context_window) !== num(original.context_window)
+    : Boolean(str(modal.name) || str(modal.query) || str(modal.model_id) || strings(modal.roles).length || num(modal.context_window))
   const editLabel = active === "name" || active === "model" ? "Edit" : "Choose"
   return formFooter(theme, send, flag(body.model_editing), stop, dirty, (which) => { select(send, fields.indexOf(which === "save" ? "save" : "cancel")); sendKey(send, "Enter") }, editLabel)
 }
@@ -492,7 +492,7 @@ function ModelForm({ body, theme, send }: { body: Rec; theme: Theme; send: (requ
   const visible = fields.filter((field) => field !== "save" && field !== "cancel")
   const selected = num(modal.field)
   const active = fields[selected]
-  const values: Record<string, string> = { name: str(modal.name), provider: str(body.model_provider_label) || str(modal.provider_idx), model: str(modal.query) || str(modal.model_id), route: str(modal.route) || "Auto", role: strings(modal.roles).join(", ") || "Choose roles" }
+  const values: Record<string, string> = { name: str(modal.name), provider: str(body.model_provider_label) || str(modal.provider_idx), model: str(modal.query) || str(modal.model_id), route: str(modal.route) || "Auto", context: str(body.model_context_label) || "Choose a context window", role: strings(modal.roles).join(", ") || "Choose roles" }
   const move = (index: number) => select(send, index)
   const results = strings(body.model_results)
   const providers = rows(body.model_provider_choices)

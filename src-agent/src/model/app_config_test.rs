@@ -228,3 +228,26 @@ fn heavy_slots_round_trips_and_survives_a_theme_save() {
     let old: AppConfig = serde_json::from_str(r#"{"palette":"dark"}"#).unwrap();
     assert_eq!(old.heavy_slots, None);
 }
+
+/// The hand-written `Serialize` must carry `context_window`, or it is never saved.
+#[test]
+fn model_entry_round_trip_keeps_context_window() {
+    let entry = ModelEntry {
+        uuid: "m".to_string(),
+        model_id: "vendor/model".to_string(),
+        context_window: Some(200_000),
+        ..ModelEntry::default()
+    };
+    let saved = serde_json::to_value(&entry).unwrap();
+    assert_eq!(saved["context_window"], 200_000);
+    assert_eq!(serde_json::from_value::<ModelEntry>(saved).unwrap(), entry);
+
+    let unset = serde_json::to_value(ModelEntry::default()).unwrap();
+    assert!(unset.get("context_window").is_none());
+    assert_eq!(
+        serde_json::from_value::<ModelEntry>(unset)
+            .unwrap()
+            .context_window,
+        None
+    );
+}

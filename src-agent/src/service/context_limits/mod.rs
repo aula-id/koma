@@ -121,6 +121,15 @@ impl ContextLimits {
     }
 }
 
+/// The context window chosen for the model, further capped by a session limit
+/// when one is set. 0 means neither is set, so the automatic ceiling applies.
+pub fn configured_window(model: u64, session: u64) -> u64 {
+    match (model, session) {
+        (0, limit) | (limit, 0) => limit,
+        (model, session) => model.min(session),
+    }
+}
+
 /// The native catalogue is usable only when the caller has verified its endpoint.
 /// Public OR metadata is primary; smaller known native/user limits still win.
 pub fn resolve(

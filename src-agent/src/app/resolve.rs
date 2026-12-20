@@ -52,6 +52,9 @@ pub struct Resolved {
     /// onto the [`Conn`]. Non-empty ONLY for an `ApiType::KomaFree` route (copied
     /// from `AppConfig::install_id`); "" for every other route.
     pub install_id: String,
+    /// The context window the user set on the model entry, in tokens. 0 = unset, which
+    /// is also every route that has no entry (legacy, free fallback).
+    pub context_window: u64,
 }
 
 impl Resolved {
@@ -254,6 +257,7 @@ fn from_entry(
                 account_id: String::new(),
                 oauth_uuid: String::new(),
                 install_id: config.install_id.clone(),
+                context_window: entry.context_window.unwrap_or(0),
             });
         }
         return Some(Resolved {
@@ -268,6 +272,7 @@ fn from_entry(
             account_id: String::new(),
             oauth_uuid: String::new(),
             install_id: String::new(),
+            context_window: entry.context_window.unwrap_or(0),
         });
     }
     // Fall back to an OAuth-backed connection (Codex / Kilo Code).
@@ -376,6 +381,7 @@ fn from_entry(
         account_id,
         oauth_uuid: conn.uuid.clone(),
         install_id: String::new(),
+        context_window: entry.context_window.unwrap_or(0),
     })
 }
 
@@ -409,6 +415,7 @@ fn ext_conn_route(conn: &OAuthConn, entry: &ModelEntry, effort: String) -> Optio
         account_id: String::new(),
         oauth_uuid: conn.uuid.clone(),
         install_id: String::new(),
+        context_window: entry.context_window.unwrap_or(0),
     })
 }
 
@@ -428,6 +435,7 @@ fn legacy_main(settings: &Settings) -> Resolved {
         account_id: String::new(),
         oauth_uuid: String::new(),
         install_id: String::new(),
+        context_window: 0,
     }
 }
 
@@ -477,6 +485,7 @@ fn legacy_fallback(settings: &Settings, role: ModelRole) -> Option<Resolved> {
                     account_id: String::new(),
                     oauth_uuid: String::new(),
                     install_id: String::new(),
+                    context_window: 0,
                 })
             }
         }
@@ -744,6 +753,7 @@ fn koma_free_dispatch_route(config: &AppConfig, settings: &Settings, role: Model
         account_id: String::new(),
         oauth_uuid: String::new(),
         install_id,
+        context_window: 0,
     }
 }
 
@@ -1089,6 +1099,7 @@ pub fn resolve_agent(
                     account_id: String::new(),
                     oauth_uuid: String::new(),
                     install_id: String::new(),
+                    context_window: 0,
                 }));
             }
         }

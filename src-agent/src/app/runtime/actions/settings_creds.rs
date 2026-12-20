@@ -119,6 +119,7 @@ pub(super) fn handle_save_creds(
             roles: vec![ModelRole::Main],
             role: None,
             source_uuid: None,
+            context_window: None,
         });
         // OpenRouter first-run: auto-register the cheap groq-pinned
         // Awareness and Safeguard model entries so the harness works
@@ -133,6 +134,7 @@ pub(super) fn handle_save_creds(
                 roles: vec![ModelRole::Awareness],
                 role: None,
                 source_uuid: None,
+                context_window: None,
             });
             state.rest.config.models.push(ModelEntry {
                 uuid: uuid::Uuid::new_v4().to_string(),
@@ -143,6 +145,7 @@ pub(super) fn handle_save_creds(
                 roles: vec![ModelRole::Safeguard],
                 role: None,
                 source_uuid: None,
+                context_window: None,
             });
         }
         if let Err(e) = super::config_reload::save_config_and_broadcast(&state.rest.config) {

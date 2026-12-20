@@ -28,6 +28,7 @@ export interface SettingsSnapshot {
   model_fields: Array<string>
   model_results: Array<string>
   model_provider_label: string | null
+  model_context_label: string | null
   web_search: SearchStatus
   search_editor: SearchEditor | null
   page: string
@@ -366,6 +367,7 @@ export interface SettingsValuesEvent {
 export interface ModelListEvent {
   provider: string
   models: Array<string>
+  context_lengths: Record<string, number>
 }
 
 export interface ModelRoutesEvent {
@@ -515,6 +517,7 @@ export interface ModelDraftSnapshot {
   roles: Array<string>
   route: string | null
   session_only: boolean
+  context_window: number | null
 }
 
 export interface ModelModalSnapshot {
@@ -534,6 +537,8 @@ export interface ModelModalSnapshot {
   endpoints_loading: boolean
   endpoints_for: string | null
   session_only: boolean
+  context_window: number | null
+  context_reported: number | null
 }
 
 export interface AgentEntry {

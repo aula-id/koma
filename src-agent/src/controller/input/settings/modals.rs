@@ -8,6 +8,8 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use crate::app::mode::settings::SettingsPage;
 use crate::app::mode::SettingsState;
 use crate::app::state::AppStateRest;
+use crate::model::context_window;
+use crate::service::openrouter::context_length_for;
 
 use super::Action;
 
@@ -106,6 +108,10 @@ pub(super) fn handle_model_form(
         .as_ref()
         .map(|(ep, _)| rest.models_cache_endpoint.as_deref() == Some(ep.as_str()))
         .unwrap_or(false);
+    // The catalogue may arrive after the form opened.
+    if cache_matches {
+        s.mm_offer_context(rest.models_cache.as_deref().unwrap_or(&[]));
+    }
     let search_mode =
         s.model_editing && cur == Some(ModelField::Model) && omni && !query.is_empty();
 
@@ -149,20 +155,24 @@ pub(super) fn handle_model_form(
                         .unwrap_or(0)
                         .min(filtered.len() - 1);
                     let id = cache[filtered[sel]].id.clone();
+                    let reported = context_length_for(cache, &id);
                     if is_or {
-                        s.mm_select_model(id.clone());
+                        s.mm_select_model(id.clone(), reported);
                         modal_action = Action::FetchModelEndpoints(id);
                     } else {
-                        s.mm_set_model_simple(id);
+                        s.mm_set_model_simple(id, reported);
                     }
                 } else {
                     let typed = query.trim().to_string();
                     if !typed.is_empty() {
+                        let reported = effective_cache_matches
+                            .then(|| context_length_for(cache, &typed))
+                            .flatten();
                         if is_or {
-                            s.mm_select_model(typed.clone());
+                            s.mm_select_model(typed.clone(), reported);
                             modal_action = Action::FetchModelEndpoints(typed);
                         } else {
-                            s.mm_set_model_simple(typed);
+                            s.mm_set_model_simple(typed, reported);
                         }
                     }
                 }
@@ -221,6 +231,26 @@ pub(super) fn handle_model_form(
             }
             _ => {}
         }
+    } else if cur == Some(ModelField::Context) {
+        match key.code {
+            KeyCode::Esc => {
+                s.close_model_modal();
+                s.page = SettingsPage::Models;
+            }
+            KeyCode::Enter | KeyCode::Right => {
+                s.mm_step_context(true);
+            }
+            KeyCode::Left => {
+                s.mm_step_context(false);
+            }
+            KeyCode::Up => {
+                s.mm_up();
+            }
+            KeyCode::Down | KeyCode::Tab => {
+                s.mm_down();
+            }
+            _ => {}
+        }
     } else if cur == Some(ModelField::Role) {
         match key.code {
             KeyCode::Esc => {
@@ -268,6 +298,14 @@ pub(super) fn handle_model_form(
                 }
             }
             KeyCode::Enter => match cur {
+                Some(ModelField::Save)
+                    if s.model_modal
+                        .as_ref()
+                        .is_some_and(|m| m.context_window.is_none()) =>
+                {
+                    rest.fg_mut().set_toast(context_window::REQUIRED.to_string());
+                    s.mm_focus_field(ModelField::Context);
+                }
                 Some(ModelField::Save) => {
                     let so = s
                         .model_modal

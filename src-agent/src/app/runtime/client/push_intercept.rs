@@ -61,10 +61,16 @@ pub(super) fn repush_before_fold(frame: &crate::ipc::proto::DaemonFrame, push: &
     // Live model-id catalogue reply (Connector model picker): re-push it as a `ModelList`
     // envelope BEFORE folding (the fold treats it as a non-visual no-op, keeping the seq
     // gap-free).
-    if let DaemonEvent::ModelList { provider, models } = &frame.event {
+    if let DaemonEvent::ModelList {
+        provider,
+        models,
+        context_lengths,
+    } = &frame.event
+    {
         let env = PushEnvelope::ModelList {
             provider: provider.clone(),
             models: models.clone(),
+            context_lengths: context_lengths.clone(),
         };
         super::render::emit(push, &env);
     }

@@ -5,6 +5,7 @@ import { FormActions } from '../helpers'
 import { useKoma } from '../../../store/koma'
 import type { Role, Model, RouteEntry } from '../../../types/config'
 import { BrailleSpinner } from '../../BrailleSpinner'
+import { contextChoices, contextLabel } from '../../../lib/contextWindow'
 
 const ROLE_OPTIONS: { value: Role; label: string }[] = [
   { value: 'main', label: 'main' },
@@ -85,11 +86,14 @@ export function ModelForm({
   providerOptions,
   onSave,
   onCancel,
+  requireContext = true,
 }: {
   draft: Model
   providerOptions: { value: string; label: string }[]
   onSave: (d: Model) => void
   onCancel: () => void
+  // Off for onboarding, which may save a model with no context window.
+  requireContext?: boolean
 }) {
   const [d, setD] = useState(draft)
   const patch = (p: Partial<Model>) => setD((x) => ({ ...x, ...p }))
@@ -99,6 +103,24 @@ export function ModelForm({
   const modelList = useKoma((s) => s.modelList)
   const routeList = useKoma((s) => s.routeList)
   const req = useKoma((s) => s.req)
+  const modelContexts = useKoma((s) => s.modelContexts)
+  // The catalogue's window for a model id, only from THIS provider's reply.
+  const reportedFor = (modelId: string): number | undefined =>
+    modelContexts.provider === d.provider && Object.hasOwn(modelContexts.lengths, modelId)
+      ? modelContexts.lengths[modelId]
+      : undefined
+  const reported = reportedFor(d.modelId)
+  // A different model takes its reported window, or clears the field.
+  const pickModel = (modelId: string) =>
+    setD((x) => (x.modelId === modelId ? x : { ...x, modelId, contextWindow: reportedFor(modelId) }))
+  // The catalogue can answer after the id was typed or the form was opened. An
+  // unchanged model keeps what was stored for it.
+  useEffect(() => {
+    if (reported !== undefined && (d.modelId !== draft.modelId || !d.contextWindow))
+      patch({ contextWindow: reported })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reported])
+  const contextMissing = requireContext && !d.contextWindow
   // Live per-provider model-id catalogue fetch, triggered whenever the
   // provider field changes (replaces DEMO_MODEL_IDS).
   useEffect(() => {
@@ -157,7 +179,7 @@ export function ModelForm({
           <div data-tour="model-id">
           <Combobox
             value={d.modelId}
-            onChange={(v) => patch({ modelId: v })}
+            onChange={pickModel}
             options={modelList}
             placeholder="Search or type a model id…"
           />
@@ -211,6 +233,20 @@ export function ModelForm({
             </div>
           </Field>
         )}
+        <Field label="Context">
+          <div data-tour="model-context">
+            <Select
+              value={d.contextWindow ? String(d.contextWindow) : ''}
+              options={contextChoices(draft.contextWindow, reported, d.contextWindow).map((n) => ({
+                value: String(n),
+                label: contextLabel(n),
+              }))}
+              onChange={(v) => patch({ contextWindow: Number(v) })}
+              placeholder="Choose a context window"
+            />
+          </div>
+          {contextMissing && <span className="text-[11px] text-koma-fg opacity-55">Choose a context window to save.</span>}
+        </Field>
         <Field label="Roles">
           <Chips value={d.roles} options={ROLE_OPTIONS} onToggle={toggleRole} />
         </Field>
@@ -225,7 +261,7 @@ export function ModelForm({
           />
         </Field>
       </div>
-      <FormActions onCancel={onCancel} onSave={() => onSave(d)} saveDisabled={!d.name.trim()} />
+      <FormActions onCancel={onCancel} onSave={() => onSave(d)} saveDisabled={!d.name.trim() || contextMissing} />
     </>
   )
 }

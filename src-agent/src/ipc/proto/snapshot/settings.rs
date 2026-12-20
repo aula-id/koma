@@ -50,6 +50,9 @@ pub struct SettingsSnapshot {
     pub model_results: Vec<String>,
     #[serde(default)]
     pub model_provider_label: Option<String>,
+    /// The open model form's context window as a label (`128k`); `None` while unset.
+    #[serde(default)]
+    pub model_context_label: Option<String>,
     #[serde(default)]
     pub web_search: crate::model::web_search::SearchStatus,
     #[serde(default)]

@@ -83,7 +83,13 @@ export type Model = {
   // synthetic free row, a directly-authored local entry, AND on an override created
   // before the field existed (the picker then falls back to a name match).
   sourceUuid?: string
+  // Context window in tokens (`ModelEntry.context_window`); absent while unset.
+  contextWindow?: number
 }
+
+// Context windows the catalogue reports for one provider's model ids (the
+// `contextLengths` of a ModelList push); ids it reports none for are absent.
+export type ModelContexts = { provider: string; lengths: Record<string, number> }
 
 // Live per-provider model-id catalogue entry (replaces ModelForm's
 // DEMO_MODEL_IDS). Fed by GuiReq ListModels -> PushEnvelope ModelList.

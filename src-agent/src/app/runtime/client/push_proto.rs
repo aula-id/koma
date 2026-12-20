@@ -342,9 +342,13 @@ pub(super) enum PushEnvelope {
     /// `ListModels` — the Connector ModelForm REPLACES its model-id picker options with
     /// `models`. Pushed out-of-band (not fingerprinted) whenever the daemon answers a
     /// `ListModels`; `provider` is echoed so the form can drop a stale/out-of-order reply.
+    #[serde(rename_all = "camelCase")]
     ModelList {
         provider: String,
         models: Vec<String>,
+        /// Context window of the ids in `models` that report one (`contextLengths`).
+        #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        context_lengths: std::collections::BTreeMap<String, u64>,
     },
     /// One-shot live provider-route list for `modelId` under `provider` (uuid), answering a
     /// `ListRoutes` — the Connector ModelForm REPLACES its ROUTE picker options with the
@@ -1029,8 +1033,17 @@ pub(super) fn push_switching(push: &dyn Fn(String), to: &str) {
 /// Connector model-id picker. Shared by the UN-ATTACHED swapper fallback
 /// ([`super::host_swapper`]) so a detached `ListModels` lands the SAME envelope the attached
 /// `push_loop` re-push produces — byte-compatible (echoed `provider` + `models`).
-pub(super) fn push_model_list(push: &dyn Fn(String), provider: String, models: Vec<String>) {
-    super::render::emit(push, &PushEnvelope::ModelList { provider, models });
+pub(super) fn push_model_list(
+    push: &dyn Fn(String),
+    provider: String,
+    catalogue: Vec<crate::dto::openrouter::ModelInfo>,
+) {
+    let env = PushEnvelope::ModelList {
+        provider,
+        context_lengths: crate::model::context_window::reported_windows(&catalogue),
+        models: catalogue.into_iter().map(|m| m.id).collect(),
+    };
+    super::render::emit(push, &env);
 }
 
 /// Emit a one-shot `RouteList` envelope for the GUI Connector route picker, flattening each

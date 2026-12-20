@@ -121,6 +121,8 @@ declare global {
         route: string | null
         roles: import('./types/config').Role[]
         scope: import('./types/config').Scope
+        // Tokens; `null` keeps the stored value on an edit.
+        contextWindow: number | null
       }
     | { r: 'DeleteModel'; uuid: string; scope: import('./types/config').Scope }
     // Live model-id catalogue fetch for a given provider (by uuid); reply lands

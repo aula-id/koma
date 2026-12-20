@@ -4,6 +4,7 @@
 use super::super::ModelField;
 use super::SettingsState;
 use crate::model::app_config::ApiType;
+use crate::model::context_window;
 
 /// The model modal's selected provider slot, resolved from `provider_idx`:
 /// providers first, then OAuth drafts (offset by `providers.len()`) — the
@@ -170,10 +171,10 @@ impl SettingsState {
 
     /// The fields the model modal exposes right now, in navigation order.
     ///
-    /// Always `Name, Provider, Model, …, Save, Cancel`. A `Route` field is
-    /// inserted when the provider is OpenRouter AND a model is selected (so the
-    /// user can pin an upstream provider or leave it on Auto); a `Role` field is
-    /// inserted in EDIT mode. The modal's `field` index addresses into this vec.
+    /// Always `Name, Provider, Model, …, Context, Role, Save, Cancel`. A `Route`
+    /// field is inserted when the provider is OpenRouter AND a model is selected (so
+    /// the user can pin an upstream provider or leave it on Auto). The modal's
+    /// `field` index addresses into this vec.
     ///
     /// The save scope (global / session-local) is determined by which add button
     /// opened the modal (`session_only` on `ModelModal`), so there is only one
@@ -184,6 +185,7 @@ impl SettingsState {
             if self.mm_provider_is_openrouter() && !m.model_id.is_empty() {
                 v.push(ModelField::Route);
             }
+            v.push(ModelField::Context);
             v.push(ModelField::Role);
         }
         v.push(ModelField::Save);
@@ -284,6 +286,7 @@ impl SettingsState {
     /// - Provider → cycle provider backward (wrapping, resets search), skipping
     ///   any koma-free provider slot (nav-only — see [`Self::is_koma_free_at`]),
     ///   then re-clamp `field` since the Route field may appear/disappear.
+    /// - Context → previous context-window choice (wrapping).
     /// - Save/Cancel → step left within the button group, clamping at Save.
     /// - everything else (Name/Model/Route) → no-op.
     ///
@@ -316,6 +319,7 @@ impl SettingsState {
                 }
                 self.mm_clamp_field();
             }
+            Some(ModelField::Context) => self.mm_step_context(false),
             // Button group: Save → Cancel; Left from Cancel steps back to Save.
             Some(ModelField::Cancel) => {
                 self.mm_focus_field(ModelField::Save);
@@ -331,6 +335,7 @@ impl SettingsState {
     /// - Provider → cycle provider forward (wrapping, resets search), skipping
     ///   any koma-free provider slot (nav-only — see [`Self::is_koma_free_at`]),
     ///   then re-clamp `field` since the Route field may appear/disappear.
+    /// - Context → next context-window choice (wrapping).
     /// - Save/Cancel → step right within the button group, clamping at Cancel.
     /// - everything else (Name/Model/Route) → no-op.
     ///
@@ -360,6 +365,7 @@ impl SettingsState {
                 }
                 self.mm_clamp_field();
             }
+            Some(ModelField::Context) => self.mm_step_context(true),
             // Button group: Save → Cancel; Right from Save steps forward to Cancel.
             Some(ModelField::Save) => {
                 self.mm_focus_field(ModelField::Cancel);
@@ -371,8 +377,16 @@ impl SettingsState {
         }
     }
 
+    /// Move the Context field to the next (`forward`) or previous choice.
+    pub fn mm_step_context(&mut self, forward: bool) {
+        if let Some(m) = self.model_modal.as_mut() {
+            let choices = context_window::choices(&[m.context_reported, m.context_window]);
+            m.context_window = context_window::step(&choices, m.context_window, forward);
+        }
+    }
+
     /// Point `field` at `target` if it exists in the current computed field list.
-    fn mm_focus_field(&mut self, target: ModelField) {
+    pub fn mm_focus_field(&mut self, target: ModelField) {
         if let Some(pos) = self.model_modal_fields().iter().position(|f| *f == target) {
             if let Some(m) = self.model_modal.as_mut() {
                 m.field = pos;
@@ -459,6 +473,8 @@ impl SettingsState {
                         m.result_sel = 0;
                     } else {
                         m.model_id.push(c);
+                        m.context_window = None;
+                        m.context_reported = None;
                     }
                 }
             }
@@ -483,8 +499,9 @@ impl SettingsState {
                         if m.query.is_empty() {
                             m.result_sel = 0;
                         }
-                    } else {
-                        m.model_id.pop();
+                    } else if m.model_id.pop().is_some() {
+                        m.context_window = None;
+                        m.context_reported = None;
                     }
                 }
             }
@@ -498,8 +515,11 @@ impl SettingsState {
     /// the UI show "loading providers…" immediately; the input layer returns
     /// [`Action::FetchModelEndpoints`](crate::controller::input::Action::FetchModelEndpoints)
     /// so the runtime spawns the actual fetch.
-    pub fn mm_select_model(&mut self, model_id: String) {
+    ///
+    /// `reported` is the catalogue's context window for `model_id`, if it has one.
+    pub fn mm_select_model(&mut self, model_id: String, reported: Option<u64>) {
         if let Some(m) = self.model_modal.as_mut() {
+            prefill_context(m, &model_id, reported);
             m.model_id = model_id.clone();
             m.query.clear();
             m.result_sel = 0;
@@ -519,8 +539,9 @@ impl SettingsState {
     /// hidden), so the endpoints flags must stay untouched rather than leaving a
     /// hidden "loading routes…" state stuck on. Clears the query/route, same as
     /// [`Self::mm_select_model`] minus the `endpoints*` writes.
-    pub fn mm_set_model_simple(&mut self, model_id: String) {
+    pub fn mm_set_model_simple(&mut self, model_id: String, reported: Option<u64>) {
         if let Some(m) = self.model_modal.as_mut() {
+            prefill_context(m, &model_id, reported);
             m.model_id = model_id;
             m.query.clear();
             m.result_sel = 0;
@@ -571,6 +592,19 @@ impl SettingsState {
             .unwrap_or("")
     }
 
+    /// Offer the catalogue's window to a model that has none, as when opening one
+    /// saved before the field existed. A chosen value is left alone.
+    pub fn mm_offer_context(&mut self, catalogue: &[crate::dto::openrouter::ModelInfo]) {
+        if let Some(m) = self.model_modal.as_mut() {
+            if m.context_window.is_none() {
+                let reported =
+                    crate::service::openrouter::context_length_for(catalogue, &m.model_id);
+                m.context_window = reported;
+                m.context_reported = reported;
+            }
+        }
+    }
+
     /// Move the omnisearch result cursor up (clamps at 0).
     pub fn mm_result_up(&mut self) {
         if let Some(m) = self.model_modal.as_mut() {
@@ -584,6 +618,15 @@ impl SettingsState {
         if let Some(m) = self.model_modal.as_mut() {
             m.result_sel = (m.result_sel + 1).min(max);
         }
+    }
+}
+
+/// Apply a model pick to the Context field: take the reported window; with none,
+/// clear the field only when the model actually changes.
+fn prefill_context(m: &mut super::super::ModelModal, model_id: &str, reported: Option<u64>) {
+    if reported.is_some() || m.model_id != model_id {
+        m.context_window = reported;
+        m.context_reported = reported;
     }
 }
 
@@ -630,5 +673,43 @@ mod tests {
             assert!(ui.mm_selected_is_static_overlay());
             assert!(ui.mm_provider_conn().is_none());
         }
+    }
+
+    #[test]
+    fn context_window_follows_the_picked_model() {
+        let session = Session::new(
+            "test".into(),
+            std::env::temp_dir().join("koma-context-pick"),
+            "pwd".into(),
+            Settings::default(),
+            Conversation::from_messages(vec![]),
+        );
+        let mut ui = SettingsState::from(&session, &AppConfig::default());
+        ui.open_model_modal_add(false);
+        let window = |ui: &SettingsState| ui.model_modal.as_ref().unwrap().context_window;
+
+        ui.mm_set_model_simple("a".into(), Some(200_000));
+        assert_eq!(window(&ui), Some(200_000));
+        // The reported value stays on offer after stepping away from it.
+        ui.mm_step_context(true);
+        assert_eq!(window(&ui), Some(256_000));
+        ui.mm_step_context(false);
+        assert_eq!(window(&ui), Some(200_000));
+        // Picking the same model with nothing reported keeps the choice; another clears it.
+        ui.mm_set_model_simple("a".into(), None);
+        assert_eq!(window(&ui), Some(200_000));
+        ui.mm_set_model_simple("b".into(), None);
+        assert_eq!(window(&ui), None);
+        assert!(ui.model_modal_fields().contains(&ModelField::Context));
+
+        // A catalogue arriving later fills an unset field and leaves a chosen one.
+        let catalogue: Vec<crate::dto::openrouter::ModelInfo> =
+            serde_json::from_value(serde_json::json!([{"id": "b", "context_length": 200000}]))
+                .unwrap();
+        ui.mm_offer_context(&catalogue);
+        assert_eq!(window(&ui), Some(200_000));
+        ui.mm_step_context(true);
+        ui.mm_offer_context(&catalogue);
+        assert_eq!(window(&ui), Some(256_000));
     }
 }

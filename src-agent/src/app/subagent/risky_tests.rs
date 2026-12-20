@@ -364,6 +364,7 @@ async fn run_loop(
         account_id: String::new(),
         oauth_uuid: String::new(),
         install_id: String::new(),
+        context_window: 0,
     };
     let config = classifier_config(&server.endpoint);
     let mut convo = Conversation::new("persona");
@@ -532,6 +533,7 @@ async fn loop_under_parent_blocks_until_an_answer_arrives() {
         account_id: String::new(),
         oauth_uuid: String::new(),
         install_id: String::new(),
+        context_window: 0,
     };
     let mut convo = Conversation::new("persona");
     convo.push_user("do the task");

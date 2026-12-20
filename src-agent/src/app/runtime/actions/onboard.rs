@@ -170,6 +170,7 @@ pub(super) fn handle_onboard_provider_save_model(
         roles: vec![ModelRole::Main],
         role: None,
         source_uuid: None,
+        context_window: None,
     });
     if let Err(e) = super::config_reload::save_config_and_broadcast(&state.rest.config) {
         state.rest.fg_mut().status = format!("config save failed: {e}");

@@ -83,6 +83,7 @@ export function ConnectorPanel() {
       route: d.route.trim() ? d.route : null,
       roles: d.roles,
       scope: d.scope,
+      contextWindow: d.contextWindow ?? null,
     })
     back()
   }

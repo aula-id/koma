@@ -275,6 +275,7 @@ pub(crate) fn commit_settings(state: &mut AppState) -> Result<()> {
                     // that never opened this override keeps the GUI picker's exact match
                     // (a modal edit re-authors the draft to None — see save_model_modal).
                     source_uuid: d.source_uuid.clone(),
+                    context_window: d.context_window,
                 }
             };
         // Global catalogue: session_only == false. Session override layer:

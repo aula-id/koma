@@ -175,6 +175,7 @@ pub(crate) fn set_session_koma_free(state: &mut AppState) -> Result<()> {
             roles: vec![ModelRole::Main],
             role: None,
             source_uuid: None,
+            context_window: None,
         });
         if let Err(error) = sess.save() {
             sess.settings.session_models = previous;

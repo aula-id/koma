@@ -53,6 +53,7 @@ pub(crate) fn handle_clear(state: &mut AppState) -> Result<()> {
 
     // Freeze short-send at the archive tip without deleting message/blob rows.
     let _ = msglog::clear_rolling_summary(&session_dir);
+    state.rest.fg().fold.cancel();
 
     // Transient UI flush: force next paint to rebuild blocks; stick to bottom of
     // the (now empty-of-turns) transcript. Cache is a single global scratch

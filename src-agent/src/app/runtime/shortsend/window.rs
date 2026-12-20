@@ -19,7 +19,7 @@ fn role_name(role: Role) -> &'static str {
     }
 }
 
-fn archive_ids(index: &Index, body: &[ChatMessage]) -> Vec<Option<i64>> {
+pub(super) fn archive_ids(index: &Index, body: &[ChatMessage]) -> Vec<Option<i64>> {
     let mut ids = vec![None; body.len()];
     let mut before = i64::MAX;
     for (i, msg) in body.iter().enumerate().rev() {
@@ -35,14 +35,14 @@ fn archive_ids(index: &Index, body: &[ChatMessage]) -> Vec<Option<i64>> {
 }
 
 #[derive(Debug)]
-struct Round {
-    start: usize,
-    end: usize,
-    archived_end: Option<i64>,
-    protected: bool,
-    covered: bool,
+pub(super) struct Round {
+    pub(super) start: usize,
+    pub(super) end: usize,
+    pub(super) archived_end: Option<i64>,
+    pub(super) protected: bool,
+    pub(super) covered: bool,
 }
-fn rounds(
+pub(super) fn rounds(
     body: &[ChatMessage],
     ids: &[Option<i64>],
     refs: &[Option<ArchiveRef>],
@@ -265,11 +265,25 @@ pub struct ShapedRequest {
     pub drss_active: bool,
 }
 
-/// Schemas plus the computer-use frame gate. Kept together so request
-/// construction stays within the argument limit of the unflagged `shape`.
+/// Where the deterministic trim starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Trim {
+    /// Above 75% of the window, down to 60%. Rooms, which have no fold lane.
+    Band,
+    /// The fold lane owns reduction: trim only what cannot fit the window.
+    Fit,
+    /// The fold failed: trim above the swap point, down to 60%.
+    Fallback,
+}
+
+/// Request options of the main chat. Kept together so request construction
+/// stays within the argument limit of the unflagged `shape`.
 pub(crate) struct LiveSend {
     pub schemas: u64,
     pub computer_frames: bool,
+    pub trim: Trim,
+    /// The runtime's approved plan, repeated beside a fold summary.
+    pub plan: Option<String>,
 }
 
 pub fn shape(
@@ -291,11 +305,13 @@ pub fn shape(
         LiveSend {
             schemas,
             computer_frames: false,
+            trim: Trim::Band,
+            plan: None,
         },
     )
 }
 
-/// Same request construction as [`shape`], with the computer-use frame gate.
+/// Same request construction as [`shape`], with the main chat's options.
 pub(crate) fn shape_live(
     history: Vec<ChatMessage>,
     session_dir: &Path,
@@ -320,6 +336,8 @@ fn shape_inner(
     let LiveSend {
         schemas,
         computer_frames,
+        trim,
+        plan,
     } = send;
     if !settings.short_send_enabled || history.len() <= 1 {
         if computer_frames {
@@ -386,6 +404,15 @@ fn shape_inner(
             .sum()
     };
     let body_tokens = charge(0, body.len());
+    let fold = index.fold().context("read DRSS fold summary")?;
+    // Everything a summary stands for is off the wire.
+    let floor = fold
+        .as_ref()
+        .map_or(index.boundary, |f| f.through.max(index.boundary));
+    let pinned = fold
+        .as_ref()
+        .map(|f| super::fold::block(f, goal, plan.as_deref()))
+        .transpose()?;
     let ids = archive_ids(&index, body);
     let missing = ids.iter().any(Option::is_none);
     let recovery =
@@ -412,11 +439,17 @@ fn shape_inner(
                 .or_else(|| recovered.map(ArchiveRef::Recovery))
         })
         .collect();
+    // A fold summary was already bounded when it was written.
+    let b_budget = pinned.as_ref().map_or(b_budget, |text| text_tokens(text));
     let available = window.saturating_sub(fixed + reserve + b_budget);
-    let ceiling = (window * CEILING_PCT / 100).min(available);
+    let ceiling = match trim {
+        Trim::Band => (window * CEILING_PCT / 100).min(available),
+        Trim::Fit => available,
+        Trim::Fallback => (window * super::fold::SWAP_PCT / 100).min(available),
+    };
     let target = (window * TARGET_PCT / 100).min(ceiling);
-    let rounds = rounds(body, &ids, &refs, index.boundary);
-    let mut boundary = index.boundary;
+    let rounds = rounds(body, &ids, &refs, floor);
+    let mut boundary = floor;
     let mut keep: Vec<bool> = rounds.iter().map(|r| r.protected || !r.covered).collect();
     // Computer frames and older browser shots are already reduced on this copy.
     // Stubbing a fat tool body mutates only this copy; the transcript stays full.
@@ -497,10 +530,17 @@ fn shape_inner(
         text.starts_with("[DRSS archive index: generated context data]")
             && text_tokens(text) <= b_budget
     });
-    let refresh_memory = cached_memory.is_none();
-    let b = match cached_memory {
-        Some(text) => ChatMessage::new(Role::User, text),
-        None => memory(
+    let refresh_memory = pinned.is_none() && cached_memory.is_none();
+    let b = match (pinned, cached_memory) {
+        (Some(mut text), _) => {
+            let through = fold.as_ref().map_or(boundary, |f| f.through);
+            if boundary > through {
+                text.push_str(&format!("Messages after #{through} up to #{boundary} were also left out and are not in the summary; find them with message_find.\n"));
+            }
+            ChatMessage::new(Role::User, text)
+        }
+        (None, Some(text)) => ChatMessage::new(Role::User, text),
+        (None, None) => memory(
             &index,
             boundary,
             &tail,

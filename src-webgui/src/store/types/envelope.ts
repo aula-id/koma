@@ -178,7 +178,7 @@ export type PushEvent =
     }
   // Reply to GuiReq ListModels — live per-provider model-id catalogue. Field
   // is `models` to match the daemon's PushEnvelope::ModelList { provider, models }.
-  | { k: 'ModelList'; provider: string; models: ModelListEntry[] }
+  | { k: 'ModelList'; provider: string; models: ModelListEntry[]; contextLengths?: Record<string, number> }
   // Reply to GuiReq ListRoutes — live per-model OpenRouter endpoint list. Echoes
   // the provider+modelId it was fetched for so ModelForm can discard a stale
   // reply that no longer matches its current selection. Empty `routes` = a

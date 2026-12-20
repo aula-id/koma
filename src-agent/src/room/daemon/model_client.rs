@@ -115,6 +115,10 @@ impl ProviderModelClient {
         let Some(provider) = model.provider.as_deref().map(str::trim).filter(|name| !name.is_empty()) else {
             let mut route = self.base.clone();
             if let Some(id) = &model.model {
+                // The chosen window belongs to Main's model, not to another one.
+                if *id != route.model_id {
+                    route.context_window = 0;
+                }
                 route.model_id = id.clone();
             }
             if let Some(effort) = &model.effort {
@@ -247,7 +251,11 @@ impl ProviderModelClient {
         let usage_session = self.usage_session.clone();
         let settings = self.settings.clone();
         let settings_cap = self.settings_cap;
-        let context_window = self.context_window;
+        let context_window = Some(crate::service::context_limits::configured_window(
+            route.context_window,
+            self.context_window.unwrap_or(0),
+        ))
+        .filter(|window| *window > 0);
         // DRSS: the same request shaping a coding session uses, from this
         // lane's own archive, so a long lane stays inside the window.
         let mut drss_active = false;
@@ -257,7 +265,10 @@ impl ProviderModelClient {
                     &route.model_id,
                     &route.endpoint,
                     &settings.context_model_alias,
-                    settings.context_window_limit,
+                    crate::service::context_limits::configured_window(
+                        route.context_window,
+                        settings.context_window_limit,
+                    ),
                     &[],
                 )
                 .await;
@@ -474,6 +485,7 @@ mod tests {
             account_id: String::new(),
             oauth_uuid: String::new(),
             install_id: String::new(),
+            context_window: 0,
         };
         let mut c = ProviderModelClient::new(Arc::new(OpenRouterClient::new()), base, config, Settings::default(), 0, None);
         c.reload = reload;

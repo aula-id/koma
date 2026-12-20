@@ -1089,6 +1089,53 @@ mod tests {
     }
 
     #[test]
+    fn saving_a_model_form_requires_a_context_window() {
+        use crate::app::mode::settings::ModelField;
+        let mut state = state();
+        let settings_mode = |state: &mut AppState, field: ModelField| {
+            let Mode::Settings(s) = state.mode_mut() else {
+                panic!()
+            };
+            let at = s
+                .model_modal_fields()
+                .iter()
+                .position(|f| *f == field)
+                .unwrap();
+            s.model_modal.as_mut().unwrap().field = at;
+        };
+        let Mode::Settings(s) = state.mode_mut() else {
+            panic!()
+        };
+        s.page = settings::SettingsPage::ModelForm;
+        s.open_model_modal_add(false);
+        let enter = || {
+            KeyWire {
+                code: KeyCodeWire::Enter,
+                mods: 0,
+            }
+            .to_key_event()
+        };
+
+        settings_mode(&mut state, ModelField::Save);
+        handle_key(&mut state, enter());
+        let Mode::Settings(s) = state.mode() else {
+            panic!()
+        };
+        assert_eq!(s.mm_current_field(), Some(ModelField::Context));
+        assert!(s.models.is_empty());
+
+        // Enter on Context steps to the first preset, and Save then goes through.
+        handle_key(&mut state, enter());
+        settings_mode(&mut state, ModelField::Save);
+        handle_key(&mut state, enter());
+        let Mode::Settings(s) = state.mode() else {
+            panic!()
+        };
+        assert!(s.model_modal.is_none());
+        assert_eq!(s.models[0].context_window, Some(128_000));
+    }
+
+    #[test]
     fn model_pointer_selection_uses_canonical_identity_with_filtered_results() {
         let mut state = state();
         state.set_mode(Mode::Model(Box::new(ModelCmdState {

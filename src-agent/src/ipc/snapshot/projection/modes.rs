@@ -290,6 +290,11 @@ pub fn settings_snapshot(st: &SettingsState) -> SettingsSnapshot {
             .collect(),
         model_results: Vec::new(),
         model_provider_label: st.mm_provider_label(),
+        model_context_label: st
+            .model_modal
+            .as_ref()
+            .and_then(|m| m.context_window)
+            .map(crate::model::context_window::label),
         web_search: st.web_search.clone(),
         search_editor: st.search_editor.as_ref().map(|e| e.masked()),
         page: settings_page_token(st.page).to_string(),
@@ -473,6 +478,7 @@ pub fn model_draft_snapshot(m: &ModelDraft) -> ModelDraftSnapshot {
         roles: m.roles.iter().map(|r| role_token(*r).to_string()).collect(),
         route: m.route.clone(),
         session_only: m.session_only,
+        context_window: m.context_window,
     }
 }
 
@@ -507,6 +513,8 @@ pub fn model_modal_snapshot(m: &ModelModal) -> ModelModalSnapshot {
         endpoints_loading: m.endpoints_loading,
         endpoints_for: m.endpoints_for.clone(),
         session_only: m.session_only,
+        context_window: m.context_window,
+        context_reported: m.context_reported,
     }
 }
 

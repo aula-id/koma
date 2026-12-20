@@ -246,6 +246,7 @@ fn apply_global_config_req(
             route,
             roles,
             scope,
+            context_window,
         } => {
             // Pre-session there is no foreground session to hold a LOCAL override, so a
             // `local`-scope model can't be applied here — only the GLOBAL catalogue.
@@ -263,6 +264,12 @@ fn apply_global_config_req(
                     _ => None,
                 })
                 .collect();
+            let context_window = crate::model::app_config::kept_context_window(
+                &cfg.models,
+                &cfg.models,
+                uuid.as_deref(),
+                *context_window,
+            );
             cfg.upsert_model(ModelEntry {
                 uuid: uuid.clone().unwrap_or_default(),
                 name: name.trim().to_string(),
@@ -272,6 +279,7 @@ fn apply_global_config_req(
                 roles,
                 role: None,
                 source_uuid: None,
+                context_window,
             });
             true
         }
@@ -356,5 +364,42 @@ fn apply_global_config_req(
             true
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::app_config::{AppConfig, ModelEntry};
+
+    fn set_model(window: Option<u64>) -> ClientRequest {
+        ClientRequest::SetModel {
+            uuid: Some("m".into()),
+            name: "renamed".into(),
+            model_id: "vendor/model".into(),
+            provider_uuid: "p".into(),
+            route: None,
+            roles: Vec::new(),
+            scope: "global".into(),
+            context_window: window,
+        }
+    }
+
+    #[test]
+    fn set_model_without_a_context_window_keeps_the_stored_one() {
+        let mut config = AppConfig::default();
+        config.models.push(ModelEntry {
+            uuid: "m".into(),
+            context_window: Some(200_000),
+            ..Default::default()
+        });
+        assert!(apply_global_config_req(&mut config, &set_model(None)));
+        assert_eq!(config.models[0].name, "renamed");
+        assert_eq!(config.models[0].context_window, Some(200_000));
+        assert!(apply_global_config_req(
+            &mut config,
+            &set_model(Some(512_000))
+        ));
+        assert_eq!(config.models[0].context_window, Some(512_000));
     }
 }
