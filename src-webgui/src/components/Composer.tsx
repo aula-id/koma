@@ -170,6 +170,7 @@ const COMPOSER_FIELD_CLASS =
 // region there (owned by a parallel branch) stays untouched by this work.
 export function Composer() {
   const working = useKoma((s) => s.session.working)
+  const folding = useKoma((s) => s.session.folding)
   const version = useKoma((s) => s.version)
   const attachments = useKoma((s) => s.session.attachments)
   const pendingSteer = useKoma((s) => s.session.pendingSteer)
@@ -1160,7 +1161,7 @@ export function Composer() {
               working ? 'translate-x-0 opacity-100' : 'translate-x-1 opacity-0'
             }`}
           >
-            {thinkingWord ? `${thinkingWord.toLowerCase()}…` : '…'}
+            {folding ? 'folding…' : thinkingWord ? `${thinkingWord.toLowerCase()}…` : '…'}
           </span>
           <CatMascot working={working} />
         </div>

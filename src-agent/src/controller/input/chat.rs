@@ -431,6 +431,7 @@ pub fn handle_chat(rest: &mut AppStateRest, key: KeyEvent) -> Action {
             // released before the mutable write — keeps the borrow checker happy.
             let waiting = rest.fg().waiting;
             let compacting = rest.fg().compact_anim_start.is_some();
+            let folding = rest.fg().status == "folding...";
             if waiting || compacting {
                 let early_thinking = {
                     let fg = rest.fg();
@@ -440,7 +441,10 @@ pub fn handle_chat(rest: &mut AppStateRest, key: KeyEvent) -> Action {
                         && fg.streaming.as_ref().is_none_or(|s| s.is_empty())
                 };
                 rest.last_esc = None;
-                if early_thinking {
+                // During the DRSS fold wait (status "folding..." from
+                // StreamEvent::Folding) Esc only cancels the wait — it must
+                // not also rewind the prompt the fold is preparing to send.
+                if early_thinking && !folding {
                     Action::InterruptRewind // handler falls back to plain interrupt if no user msg
                 } else {
                     Action::Interrupt
@@ -826,6 +830,28 @@ mod ux_guard_tests {
         assert_eq!(rest.fg().input, "!ls");
         let msg = rest.fg().toast.as_ref().map(|t| t.0.clone());
         assert_eq!(msg.as_deref(), Some("Shell commands run when the turn ends"));
+    }
+
+    fn esc() -> KeyEvent {
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn esc_during_fold_wait_only_cancels() {
+        let mut rest = AppStateRest::default();
+        rest.fg_mut().waiting = true;
+        rest.fg_mut().status = "folding...".into();
+        let a = handle_chat(&mut rest, esc());
+        assert!(matches!(a, Action::Interrupt), "folding Esc must plain-interrupt");
+    }
+
+    #[test]
+    fn esc_while_thinking_still_rewinds() {
+        let mut rest = AppStateRest::default();
+        rest.fg_mut().waiting = true;
+        rest.fg_mut().status = "thinking".into();
+        let a = handle_chat(&mut rest, esc());
+        assert!(matches!(a, Action::InterruptRewind), "thinking Esc must rewind");
     }
 
     #[test]

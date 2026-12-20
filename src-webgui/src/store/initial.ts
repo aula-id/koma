@@ -92,6 +92,7 @@ export const initialSession: SessionSlice = {
   mode: 'auto',
   pendingSteer: [],
   awaitingApproval: false,
+  folding: false,
   modelRoutes: [],
   approvalReason: null,
   pendingCall: null,

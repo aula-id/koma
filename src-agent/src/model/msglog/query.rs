@@ -158,6 +158,11 @@ pub fn fetch_messages_since(session_dir: &Path, after_id: i64, limit: i64) -> Ve
 /// Sorted ascending ids of all `user`-role messages in the archive. Used to
 /// snap the summary fold boundary to a completed-exchange edge. Returns an empty
 /// vec if the DB is absent/unreadable. Best-effort.
+///
+/// `#[allow(dead_code)]`: the message-rewind cut now resolves by content
+/// (`archive_ids`), not by user ordinal — this stays as a general msglog query
+/// export (and the rewind tests' readback).
+#[allow(dead_code)]
 pub fn user_message_ids(session_dir: &Path) -> Vec<i64> {
     fn inner(session_dir: &Path) -> Result<Vec<i64>> {
         let conn = open(session_dir)?;

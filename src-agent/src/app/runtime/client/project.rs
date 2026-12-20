@@ -707,6 +707,12 @@ fn push_snapshot_if_changed(
         None
     };
 
+    // DRSS fold wait: the daemon marks it via the session status string
+    // (`StreamEvent::Folding` sets status `"folding..."` until the fold lands
+    // and the prepared request flips it back to `"thinking"`). Project only the
+    // derived flag — the GUI renders `folding…` in place of the wander word.
+    let folding = fg.status == "folding...";
+
     // --- SDLC projection (mode=sdlc only; None otherwise) ---
     // Reads from the shadow runtime's cached fields (populated from the snapshot's
     // wire projection in `shadow_session_runtime`), avoiding any blocking DB reads
@@ -836,6 +842,7 @@ fn push_snapshot_if_changed(
             pc.name.hash(&mut h);
             pc.args.hash(&mut h);
         }
+        folding.hash(&mut h);
         // Fold SDLC fields in so a phase/goal/branch/graph-count change re-emits the
         // Snapshot — the Explore panel's SDLC rail rows update live.
         sdlc_phase.hash(&mut h);
@@ -918,6 +925,7 @@ fn push_snapshot_if_changed(
             pc.name.hash(&mut h);
             pc.args.hash(&mut h);
         }
+        folding.hash(&mut h);
         sdlc_phase.hash(&mut h);
         sdlc_goal.hash(&mut h);
         sdlc_branch.hash(&mut h);
@@ -1054,6 +1062,7 @@ fn push_snapshot_if_changed(
                 awaiting_approval,
                 approval_reason,
                 pending_call,
+                folding,
                 sdlc_phase,
                 sdlc_goal,
                 sdlc_branch,

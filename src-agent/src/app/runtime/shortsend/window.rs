@@ -19,7 +19,7 @@ fn role_name(role: Role) -> &'static str {
     }
 }
 
-pub(super) fn archive_ids(index: &Index, body: &[ChatMessage]) -> Vec<Option<i64>> {
+pub(crate) fn archive_ids(index: &Index, body: &[ChatMessage]) -> Vec<Option<i64>> {
     let mut ids = vec![None; body.len()];
     let mut before = i64::MAX;
     for (i, msg) in body.iter().enumerate().rev() {

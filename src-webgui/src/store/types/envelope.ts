@@ -53,6 +53,11 @@ export type PushEvent =
       // pause or a non-classifier park). Optional-tolerant: a host build that
       // doesn't project these yet leaves the gate closed.
       awaitingApproval?: boolean
+      // DRSS fold wait (host `SessionRuntime.status == "folding..."`): true while
+      // the daemon folds older context before sending. The thinking bubble shows
+      // `folding…` instead of the wander word while set. Optional-tolerant: a
+      // host build that doesn't project it yet leaves the bubble unchanged.
+      folding?: boolean
       loadedSkillNames?: string[]
       modelRoutes?: ModelRoute[]
       approvalReason?: string | null

@@ -138,6 +138,7 @@ pub fn session_snapshot(
         } else {
             rt.active_skills.keys().cloned().collect()
         },
+        status: rt.status.clone(),
         model_routes: rt
             .session
             .as_ref()

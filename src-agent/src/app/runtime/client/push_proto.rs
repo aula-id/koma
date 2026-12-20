@@ -117,6 +117,12 @@ pub(super) enum PushEnvelope {
         /// (tool approve/deny card).
         #[serde(rename = "pendingCall")]
         pending_call: Option<PushPendingCall>,
+        /// DRSS fold wait in flight: the foreground session's status is
+        /// `"folding..."` (the daemon's `StreamEvent::Folding` marker). React
+        /// shows `folding…` in the thinking bubble instead of the wander word.
+        /// Folded into the fingerprint so the flip re-emits the Snapshot on its own.
+        #[serde(rename = "folding")]
+        folding: bool,
         // ─── SDLC projection (mode=sdlc only; None/omitted otherwise) ───
         /// SDLC phase when mode is sdlc. Cleared on mode switch.
         #[serde(rename = "sdlcPhase", skip_serializing_if = "Option::is_none")]

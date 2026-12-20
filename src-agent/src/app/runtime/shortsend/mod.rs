@@ -17,7 +17,7 @@ pub use frame::retain_latest_computer_frame;
 pub use goal::GoalWire;
 pub use goal::{load_mission_snap, refresh_goal_state, wipe_chat_doctrine};
 pub use window::shape;
-pub(crate) use window::{shape_live, LiveSend, Trim};
+pub(crate) use window::{archive_ids, shape_live, LiveSend, Trim};
 
 /// Shared conservative fallback for callers without the exact tool schema set.
 pub(crate) fn estimate_prompt_tokens_for_max_clamp(
