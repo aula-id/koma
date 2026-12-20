@@ -274,8 +274,9 @@ impl ProviderModelClient {
                 .await;
                 let user = history.iter().rev().find(|m| m.role == crate::dto::chat::Role::User).map(|m| m.content.clone()).unwrap_or_default();
                 let goal = crate::app::runtime::shortsend::GoalWire { source: "room".into(), objective, charter: String::new() };
-                let schemas = crate::app::runtime::shortsend::budget::schema_tokens(&advertise, &defs);
-                match crate::app::runtime::shortsend::shape(history, &dir, &settings, &user, &goal, &limits, schemas) {
+                let kind = crate::app::runtime::shortsend::tokenizer::Kind::for_model(&route.model_id);
+                let schemas = crate::app::runtime::shortsend::budget::schema_tokens_kind(&advertise, &defs, kind);
+                match crate::app::runtime::shortsend::shape(history, &dir, &settings, &user, &goal, &limits, schemas, kind) {
                     Ok(shaped) => {
                         drss_active = shaped.drss_active;
                         shaped.history
@@ -287,7 +288,7 @@ impl ProviderModelClient {
             }
             _ => history,
         };
-        let prompt_est = crate::app::runtime::shortsend::estimate_prompt_tokens_for_max_clamp(&history);
+        let prompt_est = crate::app::runtime::shortsend::estimate_prompt_tokens_for_max_clamp_kind(&history, crate::app::runtime::shortsend::tokenizer::Kind::for_model(&route.model_id));
         let max_tokens = crate::service::openrouter::effective_max_output_tokens(settings_cap, context_window, prompt_est);
         let (tx, mut rx) = mpsc::unbounded_channel();
         let model_id = route.model_id.clone();

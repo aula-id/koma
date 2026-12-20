@@ -619,7 +619,13 @@ pub(crate) fn start_stream_task(
     // Interactive max_tokens settings (0=auto). Actual clamp runs AFTER reshape
     // inside the spawn on the wire history — pre-reshape body/4 under-counts
     // (system + tool schemas + code density) and still 400'd on vLLM with 8k.
-    let schemas = super::super::shortsend::budget::schema_tokens(&advertise, &mcp_tools);
+    let kind = main
+        .as_ref()
+        .map_or(super::super::shortsend::tokenizer::Kind::O200k, |m| {
+            super::super::shortsend::tokenizer::Kind::for_model(&m.model_id)
+        });
+    let schemas =
+        super::super::shortsend::budget::schema_tokens_kind(&advertise, &mcp_tools, kind);
     // Fold lane inputs, owned so the task borrows nothing from `state`.
     let fold_lane = state.rest.sessions[sess_idx].fold.clone();
     let approved_plan = state.rest.sessions[sess_idx].approved_plan.clone();
@@ -660,7 +666,7 @@ pub(crate) fn start_stream_task(
         // original user text can still be matched to its exact archive record.
         let shape_schemas = schemas
             + if agent_steps == 0 {
-                super::super::shortsend::budget::text_tokens(TOOL_NUDGE)
+                super::super::shortsend::budget::text_tokens_kind(TOOL_NUDGE, kind)
             } else {
                 0
             };
@@ -669,7 +675,8 @@ pub(crate) fn start_stream_task(
         // user message the child already received). ContextPrepared still goes
         // out so the context % has a window until the child reports usage.
         if let Some(plan) = plan_ctx {
-            let prompt_est = super::super::shortsend::budget::prompt_tokens(&history, schemas);
+            let prompt_est =
+                super::super::shortsend::budget::prompt_tokens_kind(&history, schemas, kind);
             let _ = tx.send(crate::service::StreamEvent::ContextPrepared {
                 prompt_tokens: prompt_est,
                 effective_window: limits.effective_window,
@@ -706,6 +713,7 @@ pub(crate) fn start_stream_task(
                         main_window: limits.effective_window,
                         compactor,
                         native_models,
+                        kind,
                     };
                     let outgoing = shortsend::Outgoing {
                         history: &history,
@@ -745,6 +753,7 @@ pub(crate) fn start_stream_task(
                         computer_frames,
                         trim,
                         plan: approved_plan,
+                        kind,
                     },
                 );
                 match shaped {
@@ -773,7 +782,8 @@ pub(crate) fn start_stream_task(
                 msg.content.push_str(TOOL_NUDGE);
             }
         }
-        let prompt_est = super::super::shortsend::budget::prompt_tokens(&history, schemas);
+        let prompt_est =
+            super::super::shortsend::budget::prompt_tokens_kind(&history, schemas, kind);
         let max_tokens = match limits.output_tokens(max_output_settings, prompt_est) {
             Ok(tokens) => tokens,
             Err(error) => {

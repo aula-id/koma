@@ -9,6 +9,7 @@ mod fold;
 mod frame;
 mod goal;
 mod recovery;
+pub(crate) mod tokenizer;
 mod window;
 
 pub use fold::FoldLane;
@@ -20,10 +21,19 @@ pub use window::shape;
 pub(crate) use window::{archive_ids, shape_live, LiveSend, Trim};
 
 /// Shared conservative fallback for callers without the exact tool schema set.
+#[allow(dead_code)]
 pub(crate) fn estimate_prompt_tokens_for_max_clamp(
     history: &[crate::dto::chat::ChatMessage],
 ) -> u64 {
-    budget::prompt_tokens(history, 12_000)
+    estimate_prompt_tokens_for_max_clamp_kind(history, tokenizer::Kind::O200k)
+}
+
+/// Same fallback, counted with `kind`'s tokenizer for a known route.
+pub(crate) fn estimate_prompt_tokens_for_max_clamp_kind(
+    history: &[crate::dto::chat::ChatMessage],
+    kind: tokenizer::Kind,
+) -> u64 {
+    budget::prompt_tokens_kind(history, 12_000, kind)
 }
 
 #[cfg(test)]

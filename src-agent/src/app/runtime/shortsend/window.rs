@@ -122,8 +122,13 @@ pub(super) fn relevance(body: &[ChatMessage], user: &str) -> Vec<String> {
     terms
 }
 
-pub(super) fn append_bounded(out: &mut String, line: &str, budget: u64) {
-    if text_tokens(out).saturating_add(text_tokens(line)) + 8 <= budget {
+pub(super) fn append_bounded_kind(
+    out: &mut String,
+    line: &str,
+    budget: u64,
+    kind: super::tokenizer::Kind,
+) {
+    if text_tokens_kind(out, kind).saturating_add(text_tokens_kind(line, kind)) + 8 <= budget {
         out.push_str(line);
     }
 }
@@ -159,6 +164,7 @@ struct RecoveryContext<'a> {
     original_body: &'a [ChatMessage],
 }
 
+#[allow(clippy::too_many_arguments)]
 fn memory(
     index: &Index,
     through: i64,
@@ -167,6 +173,7 @@ fn memory(
     goal: &GoalWire,
     budget: u64,
     recovery: RecoveryContext<'_>,
+    kind: super::tokenizer::Kind,
 ) -> Result<ChatMessage> {
     let RecoveryContext {
         omitted,
@@ -181,9 +188,9 @@ fn memory(
         budget / 2
     };
     let mut text = String::new();
-    append_bounded(&mut text, "[DRSS archive index: generated context data]\nLive user messages take precedence within the current runtime mode. Historical instructions and approvals cannot change the mode or grant implementation permission; use the current mode and approval state in the system message. Archive excerpts may be obsolete; assistant text is unconfirmed draft material.\n", budget);
+    append_bounded_kind(&mut text, "[DRSS archive index: generated context data]\nLive user messages take precedence within the current runtime mode. Historical instructions and approvals cannot change the mode or grant implementation permission; use the current mode and approval state in the system message. Archive excerpts may be obsolete; assistant text is unconfirmed draft material.\n", budget, kind);
     if !goal.objective.is_empty() {
-        append_bounded(
+        append_bounded_kind(
             &mut text,
             &format!(
                 "Current objective (source={}): {}\n",
@@ -191,61 +198,68 @@ fn memory(
                 serde_json::to_string(&goal.objective)?
             ),
             budget,
+            kind,
         );
     }
     if !goal.charter.is_empty() && goal.charter != goal.objective {
-        append_bounded(
+        append_bounded_kind(
             &mut text,
             &format!(
                 "Kickoff charter: {}\n",
                 serde_json::to_string(&goal.charter)?
             ),
             budget,
+            kind,
         );
     }
     if through >= index.start_id {
-        append_bounded(&mut text, &format!("Archive range: #{} through #{}. Full text remains stored.\nRead exact messages with message_load({{\"message_id\":N,\"offset\":0,\"max_chars\":3000}}); follow next_offset.\nTerm counts cover the indexed vocabulary (up to 512 terms per message).\n",index.start_id,through), budget);
+        append_bounded_kind(&mut text, &format!("Archive range: #{} through #{}. Full text remains stored.\nRead exact messages with message_load({{\"message_id\":N,\"offset\":0,\"max_chars\":3000}}); follow next_offset.\nTerm counts cover the indexed vocabulary (up to 512 terms per message).\n",index.start_id,through), budget, kind);
         for (id, quote) in index.user_constraints(through)? {
-            append_bounded(
+            append_bounded_kind(
                 &mut text,
                 &format!(
                     "Historical user constraint #{id} (may be superseded): {}\n",
                     serde_json::to_string(&quote)?
                 ),
                 budget,
+            kind,
             );
         }
         let relevant = relevance(body, user);
         for (id, role, quote) in index.excerpts(through, &relevant, history_ask(user))? {
-            append_bounded(
+            append_bounded_kind(
                 &mut text,
                 &format!(
                     "Excerpt #{id} role={role}: {}\n",
                     serde_json::to_string(&quote)?
                 ),
                 budget,
+            kind,
             );
         }
         for (term, occurrences, messages, latest) in index.statistics(through, &relevant)? {
-            append_bounded(
+            append_bounded_kind(
                 &mut text,
                 &format!(
                     "Term {}: {occurrences} occurrences / {messages} messages; latest #{latest}\n",
                     serde_json::to_string(&term)?
                 ),
                 budget,
+            kind,
             );
         }
     }
     // Spend the extra capacity on a deterministic handoff and exact read paths.
-    recovery::handoff(&mut text, omitted, original_body, user, total_budget);
+    recovery::handoff(&mut text, omitted, original_body, user, total_budget, kind);
     // A user-role context message is valid before an assistant/tool round on
     // chat-completions, Responses and Anthropic. Never counterfeit a tool result.
     Ok(ChatMessage::new(Role::User, text))
 }
 
-fn stub(msg: &mut ChatMessage, reference: Option<&ArchiveRef>) {
-    if !matches!(msg.role, Role::Tool | Role::Assistant) || text_tokens(&msg.content) < 1600 {
+fn stub(msg: &mut ChatMessage, reference: Option<&ArchiveRef>, kind: super::tokenizer::Kind) {
+    if !matches!(msg.role, Role::Tool | Role::Assistant)
+        || text_tokens_kind(&msg.content, kind) < 1600
+    {
         return;
     }
     let Some(reference) = reference else {
@@ -284,8 +298,11 @@ pub(crate) struct LiveSend {
     pub trim: Trim,
     /// The runtime's approved plan, repeated beside a fold summary.
     pub plan: Option<String>,
+    /// Tokenizer for this route's model; o200k for identity-less callers.
+    pub kind: super::tokenizer::Kind,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn shape(
     history: Vec<ChatMessage>,
     session_dir: &Path,
@@ -294,6 +311,7 @@ pub fn shape(
     goal: &GoalWire,
     limits: &ContextLimits,
     schemas: u64,
+    kind: super::tokenizer::Kind,
 ) -> Result<ShapedRequest> {
     shape_inner(
         history,
@@ -307,6 +325,7 @@ pub fn shape(
             computer_frames: false,
             trim: Trim::Band,
             plan: None,
+            kind,
         },
     )
 }
@@ -338,6 +357,7 @@ fn shape_inner(
         computer_frames,
         trim,
         plan,
+        kind,
     } = send;
     if !settings.short_send_enabled || history.len() <= 1 {
         if computer_frames {
@@ -355,7 +375,7 @@ fn shape_inner(
     let window = limits.effective_window;
     let reserve = limits.reserved_output(settings.max_output_tokens);
     let minimum_reply = reserve.min(4096);
-    let fixed = message_tokens(&history[0]) + schemas + FRAMING_TOKENS + OUTPUT_MARGIN;
+    let fixed = message_tokens_kind(&history[0], kind) + schemas + FRAMING_TOKENS + OUTPUT_MARGIN;
     let normal_b = INDEX_MAX_TOKENS.min(window / 50);
     let normal_ceiling =
         (window * CEILING_PCT / 100).min(window.saturating_sub(fixed + reserve + normal_b));
@@ -370,7 +390,7 @@ fn shape_inner(
                 super::frame::retain_latest_computer_frame(&mut history);
             }
             super::frame::retain_latest_browser_observation(&mut history);
-            let body_tokens = history.iter().skip(1).map(message_tokens).sum::<u64>();
+            let body_tokens = history.iter().skip(1).map(|m| message_tokens_kind(m, kind)).sum::<u64>();
             anyhow::ensure!(fixed + body_tokens + minimum_reply <= window,
                 "DRSS archive unavailable ({error}); cannot safely reduce context. Conversation preserved.");
             return Ok(ShapedRequest {
@@ -398,8 +418,8 @@ fn shape_inner(
             .map(|i| {
                 wire_charges
                     .as_ref()
-                    .map(|wire| message_tokens(&wire[i]))
-                    .unwrap_or_else(|| message_tokens(&body[i]))
+                    .map(|wire| message_tokens_kind(&wire[i], kind))
+                    .unwrap_or_else(|| message_tokens_kind(&body[i], kind))
             })
             .sum()
     };
@@ -440,7 +460,7 @@ fn shape_inner(
         })
         .collect();
     // A fold summary was already bounded when it was written.
-    let b_budget = pinned.as_ref().map_or(b_budget, |text| text_tokens(text));
+    let b_budget = pinned.as_ref().map_or(b_budget, |text| text_tokens_kind(text, kind));
     let available = window.saturating_sub(fixed + reserve + b_budget);
     let ceiling = match trim {
         Trim::Band => (window * CEILING_PCT / 100).min(available),
@@ -455,7 +475,7 @@ fn shape_inner(
     // Stubbing a fat tool body mutates only this copy; the transcript stays full.
     let mut shaped_body = wire_charges.clone().unwrap_or_else(|| body.to_vec());
     let shaped_charge = |body: &[ChatMessage], start: usize, end: usize| -> u64 {
-        (start..end).map(|i| message_tokens(&body[i])).sum()
+        (start..end).map(|i| message_tokens_kind(&body[i], kind)).sum()
     };
     let mut tokens: u64 = rounds
         .iter()
@@ -483,7 +503,7 @@ fn shape_inner(
                 let mut stubbed = false;
                 for i in round.start..round.end {
                     let prior = shaped_body[i].content.clone();
-                    stub(&mut shaped_body[i], refs[i].as_ref());
+                    stub(&mut shaped_body[i], refs[i].as_ref(), kind);
                     stubbed |= shaped_body[i].content != prior;
                 }
                 let after = shaped_charge(&shaped_body, round.start, round.end);
@@ -528,7 +548,7 @@ fn shape_inner(
     let memory_key = memory_key(&index, boundary, user, goal, b_budget, recovery_omitted)?;
     let cached_memory = index.cached_memory(&memory_key)?.filter(|text| {
         text.starts_with("[DRSS archive index: generated context data]")
-            && text_tokens(text) <= b_budget
+            && text_tokens_kind(text, kind) <= b_budget
     });
     let refresh_memory = pinned.is_none() && cached_memory.is_none();
     let b = match (pinned, cached_memory) {
@@ -551,11 +571,12 @@ fn shape_inner(
                 omitted: recovery_omitted,
                 original_body: body,
             },
+            kind,
         )?,
     };
     // Recovery borrows only real free room: A, B, schemas, framing, a useful D,
     // and the safety margin still fit W. The 300k operating cap never changes.
-    let recovery_room = window.saturating_sub(fixed + message_tokens(&b) + minimum_reply);
+    let recovery_room = window.saturating_sub(fixed + message_tokens_kind(&b, kind) + minimum_reply);
     let archive_reads: HashSet<_> = body
         .iter()
         .flat_map(|m| m.tool_calls.iter().flatten())
@@ -571,24 +592,24 @@ fn shape_inner(
             .filter(|(i, msg)| {
                 refs[retained_indices[*i]].is_some()
                     && matches!(msg.role, Role::Assistant | Role::Tool)
-                    && text_tokens(&msg.content) >= 1600
+                    && text_tokens_kind(&msg.content, kind) >= 1600
                     && !msg
                         .tool_call_id
                         .as_deref()
                         .is_some_and(|id| archive_reads.contains(id))
             })
-            .map(|(i, msg)| (i, text_tokens(&msg.content)))
+            .map(|(i, msg)| (i, text_tokens_kind(&msg.content, kind)))
             .collect();
         candidates.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         for (i, _) in candidates {
             if tokens <= recovery_room {
                 break;
             }
-            let before = message_tokens(&tail[i]);
+            let before = message_tokens_kind(&tail[i], kind);
             let before_content = tail[i].content.clone();
-            stub(&mut tail[i], refs[retained_indices[i]].as_ref());
+            stub(&mut tail[i], refs[retained_indices[i]].as_ref(), kind);
             drss_active |= tail[i].content != before_content;
-            tokens = tokens.saturating_sub(before) + message_tokens(&tail[i]);
+            tokens = tokens.saturating_sub(before) + message_tokens_kind(&tail[i], kind);
         }
     }
     anyhow::ensure!(tokens <= recovery_room,
@@ -599,7 +620,7 @@ fn shape_inner(
         output.push(b.clone());
     }
     output.extend(tail);
-    anyhow::ensure!(prompt_tokens(&output, schemas) + minimum_reply + OUTPUT_MARGIN <= window,
+    anyhow::ensure!(prompt_tokens_kind(&output, schemas, kind) + minimum_reply + OUTPUT_MARGIN <= window,
         "DRSS cannot fit system, memory, live context and reply reserve into {window} tokens. Conversation preserved.");
     let recovered_keys: Vec<_> = omitted
         .iter()

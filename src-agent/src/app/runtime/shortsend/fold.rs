@@ -4,7 +4,8 @@
 //! rounds. Past [`SWAP_PCT`] the next request waits for it. The summary replaces
 //! those rounds on the wire only; `messages.json` and the archive keep them.
 
-use super::budget::{message_tokens, text_tokens, FRAMING_TOKENS};
+use super::budget::{message_tokens_kind, text_tokens_kind, FRAMING_TOKENS};
+use super::tokenizer::Kind;
 use super::goal::GoalWire;
 use super::recovery::ArchiveRef;
 use super::window::{archive_ids, rounds, Round};
@@ -55,6 +56,7 @@ pub(super) fn survey(
     window: u64,
     schemas: u64,
     computer_frames: bool,
+    kind: Kind,
 ) -> Result<Survey> {
     if history.len() <= 1 || history[0].role != Role::System {
         return Ok(Survey {
@@ -78,13 +80,13 @@ pub(super) fn survey(
     let rounds = rounds(body, &ids, &refs, floor);
     let cost = |r: &Round| {
         (r.start..r.end)
-            .map(|i| message_tokens(&wire[i]))
+            .map(|i| message_tokens_kind(&wire[i], kind))
             .sum::<u64>()
     };
-    let load = message_tokens(&history[0])
+    let load = message_tokens_kind(&history[0], kind)
         + schemas
         + FRAMING_TOKENS
-        + previous.as_ref().map_or(0, |f| text_tokens(&f.summary))
+        + previous.as_ref().map_or(0, |f| text_tokens_kind(&f.summary, kind))
         + rounds
             .iter()
             .filter(|r| r.protected || !r.covered)
@@ -222,7 +224,7 @@ fn render(id: Option<i64>, message: &ChatMessage, max: Option<usize>) -> String 
 
 /// The summarizer's input, reduced only as far as `budget` requires: full
 /// bodies, then clipped bodies, then without the oldest messages.
-pub(super) fn transcript(plan: &Plan, budget: u64) -> String {
+pub(super) fn transcript(plan: &Plan, budget: u64, kind: Kind) -> String {
     let previous = plan
         .previous
         .as_ref()
@@ -235,15 +237,15 @@ pub(super) fn transcript(plan: &Plan, budget: u64) -> String {
             .collect()
     };
     let mut rendered = parts(None);
-    let head = text_tokens(&previous) + 64;
-    let size = |parts: &[String]| parts.iter().map(|p| text_tokens(p)).sum::<u64>();
+    let head = text_tokens_kind(&previous, kind) + 64;
+    let size = |parts: &[String]| parts.iter().map(|p| text_tokens_kind(p, kind)).sum::<u64>();
     if head + size(&rendered) > budget {
         rendered = parts(Some(CLIP_CHARS));
     }
     let mut total = size(&rendered);
     let mut skipped = 0;
     while skipped < rendered.len() && head + total > budget {
-        total -= text_tokens(&rendered[skipped]);
+        total -= text_tokens_kind(&rendered[skipped], kind);
         skipped += 1;
     }
     let note = if skipped > 0 {
@@ -264,6 +266,8 @@ pub(crate) struct Writer {
     pub main_window: u64,
     pub compactor: Option<Resolved>,
     pub native_models: Vec<ModelInfo>,
+    /// Tokenizer for the main route's model.
+    pub kind: Kind,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -291,7 +295,9 @@ fn rejected_account(reason: &str) -> bool {
 async fn write(writer: Writer, plan: Plan, session_dir: PathBuf) -> Result<(), Failure> {
     let cap = SUMMARY_MAX_TOKENS.min(writer.main_window / 20);
     let system = prompt(cap);
-    let room = |window: u64| window.saturating_sub(cap + OUTPUT_MARGIN + text_tokens(&system));
+    let room = |window: u64, kind: Kind| {
+        window.saturating_sub(cap + OUTPUT_MARGIN + text_tokens_kind(&system, kind))
+    };
     let mut route = &writer.main;
     let mut user = String::new();
     // The assigned Compactor writes the fold only when the whole span fits it.
@@ -310,14 +316,16 @@ async fn write(writer: Writer, plan: Plan, session_dir: PathBuf) -> Result<(), F
             native,
         )
         .await;
-        let full = transcript(&plan, u64::MAX);
-        if text_tokens(&full) <= room(limits.effective_window) {
+        let full = transcript(&plan, u64::MAX, Kind::for_model(&compactor.model_id));
+        if text_tokens_kind(&full, Kind::for_model(&compactor.model_id))
+            <= room(limits.effective_window, Kind::for_model(&compactor.model_id))
+        {
             route = compactor;
             user = full;
         }
     }
     if user.is_empty() {
-        user = transcript(&plan, room(writer.main_window));
+        user = transcript(&plan, room(writer.main_window, writer.kind), writer.kind);
     }
     let request = vec![
         ChatMessage::new(Role::System, system.clone()),
@@ -345,7 +353,8 @@ async fn write(writer: Writer, plan: Plan, session_dir: PathBuf) -> Result<(), F
         .ok_or_else(|| Failure::new("summarizer returned an empty summary"))?;
     // Hold a runaway reply to the budget the request was planned around.
     let mut summary = summary;
-    while text_tokens(&summary) > cap {
+    let summary_kind = Kind::for_model(&route.model_id);
+    while text_tokens_kind(&summary, summary_kind) > cap {
         let keep = summary.chars().count() * 9 / 10;
         summary = summary.chars().take(keep).collect();
     }
@@ -523,6 +532,7 @@ pub(crate) async fn prepare(
         window,
         out.schemas,
         out.computer_frames,
+        writer.kind,
     ) {
         Ok(survey) => survey,
         // `shape` reports an unreadable archive itself.
