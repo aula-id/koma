@@ -179,7 +179,7 @@ fn assert_plan_authority_survives_drss(recover_legacy: bool) {
     for i in 0..if recover_legacy { 40 } else { 20 } {
         history.push(record(
             Role::Assistant,
-            format!("completed earlier work-{i}: {}", "x".repeat(30_000)),
+            format!("completed earlier work-{i}: {}", "alpha beta gamma delta ".repeat(900)),
         ));
     }
     history.push(record(Role::User, current_request.into()));
@@ -611,9 +611,12 @@ fn clear_and_resend_invalidate_stale_archive_boundaries() {
 #[test]
 fn full_budget_includes_system_schemas_and_reserved_reply() {
     let archive = Archive::new();
-    let mut history = vec![ChatMessage::new(Role::System, "s".repeat(200000))];
+    let mut history = vec![ChatMessage::new(
+        Role::System,
+        "the quick brown fox jumps over the lazy dog. ".repeat(4000),
+    )];
     for _ in 0..22 {
-        history.push(archive.append(Role::Assistant, "x".repeat(30000)));
+        history.push(archive.append(Role::Assistant, "alpha beta gamma delta ".repeat(1200)));
     }
     let limit = limits(100_000);
     let out = shape(
@@ -990,7 +993,7 @@ fn activity_tracks_condensed_history_including_reuse_but_not_index_only_or_disab
     assert!(small.history[1].content.starts_with("[DRSS archive index"));
 
     for i in 0..22 {
-        history.push(archive.append(Role::Assistant, format!("step-{i} {}", "x".repeat(30_000))));
+        history.push(archive.append(Role::Assistant, format!("step-{i} {}", "alpha beta gamma delta ".repeat(900))));
     }
     let shaped = send_shaped(&history, &archive, 100_000);
     assert!(shaped.drss_active);

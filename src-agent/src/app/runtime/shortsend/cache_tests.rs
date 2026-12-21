@@ -119,7 +119,7 @@ fn recovery_memory_refreshes_when_omitted_legacy_references_change() {
     for i in 0..16 {
         history.push(ChatMessage::new(
             Role::User,
-            format!("legacy-{i} {}", "x".repeat(45000)),
+            format!("legacy-{i} {}", "alpha beta gamma delta ".repeat(2000)),
         ));
         history.push(ChatMessage::new(Role::Assistant, "done"));
     }
