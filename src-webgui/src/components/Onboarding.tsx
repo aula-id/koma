@@ -188,6 +188,7 @@ export function Onboarding() {
       route: d.route.trim() ? d.route : null,
       roles: d.roles,
       scope: d.scope,
+      contextWindow: d.contextWindow ?? null,
     })
     // A Main model completes onboarding — the IndexPage gate unmounts this.
   }
@@ -470,6 +471,7 @@ export function Onboarding() {
                 key={modelDraft.id}
                 draft={modelDraft}
                 providerOptions={providerOptions}
+                requireContext={false}
                 onSave={saveModel}
                 onCancel={() => setStep(modelFormOriginRef.current === 'choose' ? 'choose' : 'pickProvider')}
               />

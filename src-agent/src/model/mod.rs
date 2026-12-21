@@ -14,6 +14,7 @@
 pub mod agent_def;
 pub mod app_config;
 pub mod attachment;
+pub mod context_window;
 pub mod conversation;
 pub mod ext_workspace;
 pub mod help_knowledge;

@@ -490,6 +490,10 @@ pub struct ModelEntry {
     /// JSON when `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_uuid: Option<String>,
+    /// The context window, in tokens, the user chose for this model (presets and labels:
+    /// [`crate::model::context_window`]). `None` = not set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
 }
 
 impl Serialize for ModelEntry {
@@ -500,7 +504,9 @@ impl Serialize for ModelEntry {
         use serde::ser::SerializeStruct;
         let mut fields = serializer.serialize_struct(
             "ModelEntry",
-            5 + usize::from(self.route.is_some()) + usize::from(self.source_uuid.is_some()),
+            5 + usize::from(self.route.is_some())
+                + usize::from(self.source_uuid.is_some())
+                + usize::from(self.context_window.is_some()),
         )?;
         fields.serialize_field("uuid", &self.uuid)?;
         fields.serialize_field("name", &self.name)?;
@@ -512,6 +518,9 @@ impl Serialize for ModelEntry {
         }
         if let Some(source) = &self.source_uuid {
             fields.serialize_field("source_uuid", source)?;
+        }
+        if let Some(window) = self.context_window {
+            fields.serialize_field("context_window", &window)?;
         }
         fields.end()
     }
@@ -1614,6 +1623,7 @@ impl AppConfig {
             roles: vec![ModelRole::Main],
             role: None,
             source_uuid: None,
+            context_window: None,
         });
         true
     }
@@ -1706,6 +1716,25 @@ pub(crate) fn assign_role(
             models.push(entry);
         }
     }
+}
+
+/// The context window a model upsert stores: the requested one, else whatever the
+/// edited entry already has, so a client that sends none never wipes it. `scope` is
+/// the catalogue being written; a session clone reads through to its live `global`.
+pub(crate) fn kept_context_window(
+    scope: &[ModelEntry],
+    global: &[ModelEntry],
+    uuid: Option<&str>,
+    requested: Option<u64>,
+) -> Option<u64> {
+    requested.filter(|tokens| *tokens > 0).or_else(|| {
+        let entry = scope.iter().chain(global).find(|m| Some(m.uuid.as_str()) == uuid)?;
+        let live = entry
+            .source_uuid
+            .as_deref()
+            .and_then(|source| global.iter().find(|m| m.uuid == source));
+        live.unwrap_or(entry).context_window
+    })
 }
 
 /// Upsert `entry` into a model `list` by uuid with per-role STEAL (the invariant that

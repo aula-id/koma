@@ -128,6 +128,8 @@ channel (`state.rest.harness_rx`) so its verdict never mixes with stream events.
 | `Reasoning(String)` | Append to the parallel reasoning buffer (display-only) |
 | `ReasoningDetails(Vec<ReasoningDetail>)` | Merge OpenRouter `reasoning_details` fragments for replay |
 | `ContextPrepared { prompt_tokens, effective_window, drss_active }` | Local post-DRSS estimate and window for the footer; display only |
+| `Folding` | Dispatch is waiting for the context fold; sets the status line |
+| `FoldFailed(reason)` | The fold failed and this request is trimmed; shows a toast |
 | `Usage { prompt_tokens, completion_tokens, cached_tokens, cost }` | Stash token/cost accounting |
 | `ToolCalls(Vec<ToolCall>)` | Stash requested tool calls; consumed on Done |
 | `Done` | Stream finished; call advance_turn |
@@ -325,14 +327,74 @@ between turns without marking the session busy or changing polling cadence.
 
 DRSS shapes a clone of the outgoing request. The displayed conversation,
 `messages.json`, and original SQLite message bodies remain unchanged. SQLite
-stores derived search terms, content fingerprints, and an archive boundary.
+stores derived search terms, content fingerprints, an archive boundary and the
+current fold summary.
+
+In the main chat, older history is reduced by the **fold lane**: an automatic
+compaction that a model writes in the background and that only changes what is
+sent. The deterministic trim is its fallback. `/ultra` room lanes have no fold
+lane and use the deterministic trim alone.
 
 ```text
 History rail: full original conversation -> display + messages.json
                                 |
                                 +-> outgoing clone
-Request rail: [A system] [B deterministic archive index] [C live context] -> [D reply]
+Request rail: [A system] [B summary or archive index] [C live context] -> [D reply]
 ```
+
+### Fold lane
+
+```text
+              request size vs W
+   < 70%          70% to 80%              >= 80%
+     |                |                      |
+  send as is    start fold in          wait for the fold
+                background;            ("folding...")
+                send as is                |        |
+                                      finished   failed
+                                          |        |
+                                    swap summary  trim 80% -> 60%
+```
+
+`src-agent/src/app/runtime/shortsend/fold.rs`. Dispatch consults the lane inside
+the stream task, before shaping, so a wait is an ordinary busy turn for the TUI,
+headless `run`, SDK and daemon clients.
+
+- **Thresholds.** A fold starts at 70% of W. A request at or above the swap point,
+  80% of W or less when the reply reserve needs more room, waits for it. Sizes are
+  DRSS estimates, which count high for ASCII text, so real provider usage at
+  these points is lower.
+- **Span.** The newest rounds, about 10% of W and always the last one, stay
+  verbatim. The summarizer reads the previous summary plus every live message
+  after it, including anything a fallback trim dropped. A span under 10% of W is
+  not folded.
+- **Model.** The `Compactor` role writes the summary. If the span does not fit its
+  window, Main writes it. If it does not fit Main either, long bodies are clipped,
+  then the oldest messages are left out and the summary request says how many.
+  "ClaudeAI (Plan)" is never used for a background fold, and Plan sessions are not
+  folded.
+- **Size and time.** The summary is capped at the smaller of 12,000 estimated
+  tokens and 5% of W. The model call times out after 600 seconds.
+- **On the wire.** B becomes the fold block: the objective, the kickoff charter,
+  the runtime's approved plan (the first 2,000 characters it records) and the
+  summary. Its bytes change only with a new fold, objective or plan, so the
+  provider's prompt cache holds between folds.
+- **Persistence.** One row in `drss_fold` (`through`, `summary`). Messages up to
+  `through` stay off the wire. `messages.json` is never rewritten.
+- **Discarding.** A finished summary is stored only if the archived rows it covers
+  are unchanged. `/clear` drops it. A rewind or resend drops it when it removes a
+  covered row. `/compact` drops it and uncovers the whole rewritten conversation.
+- **Esc** during the wait cancels the turn; the fold keeps running for the next one.
+- **Failure.** The request is trimmed as below and a toast names the error. The
+  fold is not retried until the next user turn. If Main's own account rejected the
+  call (401, 402 or 403), nothing is trimmed or sent and the error is shown.
+- **Cost.** The fold is a separate model call and, like `/compact`, is not yet
+  recorded in the usage ledger.
+
+A summary can omit or distort things. The archive stays complete and the block
+tells the model to confirm exact details with `message_find` / `message_load`.
+Standing rules belong in project memory, `goal:` or an approved plan, not in chat
+history alone.
 
 A stays unchanged by DRSS. Before shaping each outgoing request, the request
 builder appends the live mode and approval state to A's uncached tail. This
@@ -342,20 +404,21 @@ runtime state, never from historical approvals in B or C. The request-only block
 does not alter the user-visible history rail.
 
 B is a separate ordinary user-role context message before C, never appended to
-the system prompt. It contains the current objective,
-kickoff charter, historical user constraint quotes, matching archive excerpts,
-and indexed term occurrence/message counts with exact message IDs. B is bounded
-to 2,000 estimated tokens or 2% of the operating window, whichever is smaller.
-Oversized history expands B to at most 12,000 tokens or 5% of the window. Its
-recovery handoff quotes the kickoff and recent omitted user/tool messages, includes
-message endings and term counts, and reserves space for exact read references.
-It does not invoke an inference model, read stored reasoning, or reuse the legacy
-rolling summary. Excerpts are historical evidence; live user messages take
-precedence within the current runtime mode. Both the archive index and recovery
-handoff state that historical instructions and approvals cannot authorize
-implementation or change the mode. Assistant excerpts require a history/plan
-request in the raw user message; assistant/tool text supplies search relevance only. Per-message indexing
-keeps at most 512 distinct terms, with exact repetition counts for those terms.
+the system prompt. Until a fold exists it is the deterministic archive index: the
+current objective, kickoff charter, historical user constraint quotes, matching
+archive excerpts, and indexed term occurrence/message counts with exact message
+IDs. The index is bounded to 2,000 estimated tokens or 2% of the operating
+window, whichever is smaller. Oversized history expands it to at most 12,000
+tokens or 5% of the window. Its recovery handoff quotes the kickoff and recent
+omitted user/tool messages, includes message endings and term counts, and reserves
+space for exact read references. Building the index invokes no inference model,
+reads no stored reasoning, and does not reuse the legacy rolling summary. Excerpts
+are historical evidence; live user messages take precedence within the current
+runtime mode. Both the index and the fold block state that historical instructions
+and approvals cannot authorize implementation or change the mode. Assistant
+excerpts require a history/plan request in the raw user message; assistant/tool
+text supplies search relevance only. Per-message indexing keeps at most 512
+distinct terms, with exact repetition counts for those terms.
 
 B is snapshotted in the derived `drss_memory` table. Fresh diagnostic relevance is
 captured when B is built, then its exact bytes are reused while C grows through
@@ -363,15 +426,15 @@ tool continuations, including after a process restart. B refreshes when the raw
 user request, objective/charter/provenance, archive range, recovery references, or
 summary token budget changes. New evidence stays available in C and through
 `message_find` / `message_load`. `/clear` and resend invalidate the snapshot.
-This preserves the A–B–C ordering without reranking the prefix on every tool step;
-the normal 60–75% bands and the 300k ceiling still apply.
+This preserves the A–B–C ordering without reranking the prefix on every tool step.
+The fold block replaces this index once a fold exists.
 
 **Context discovery:** a dedicated, unauthenticated client reads OpenRouter's
 public `/api/v1/models` catalog. It sends no provider/OAuth credentials. Matching
 uses an optional explicit alias, exact IDs/canonical slugs, normalized punctuation
 and word order, then a constrained one-character spelling tolerance. Versions,
-snapshot dates, and tiers remain distinct. Ambiguous/fuzzy matches cannot raise
-the 128k fallback and may lower it. For unresolved provider-prefixed names, the
+snapshot dates, and tiers remain distinct. Ambiguous/fuzzy matches and unknown
+models use a 1,000,000-token fallback, which a smaller known limit may lower. For unresolved provider-prefixed names, the
 public `/api/v1/model/{author}/{slug}` endpoint can resolve OpenRouter aliases.
 The actual dispatched model ID is never rewritten.
 
@@ -383,19 +446,28 @@ backend. Match provenance and effective limits are written to the session's
 `drss-context.json` for diagnosis.
 
 ```text
-W = min(detected context window, optional smaller override, 300,000)
-C target = 60% W
-C normal operating ceiling = 75% W
+chosen = the model's context setting, lowered by `context_window_limit` when set
+W      = min(known window, chosen)      when either is set
+W      = min(known window, 300,000)     when neither is set
 A + B + C + tool schemas + framing + reserved D + margin <= W
 ```
 
-For a detected 1M model, W is 300k: C targets 180k and can grow to 225k.
-System/tools/output requirements can lower those C budgets. Once C exceeds its
-ceiling, oldest indexed completed units leave the outgoing clone until it reaches
-the target. The persisted boundary prevents old units returning on the next turn,
-so C grows through the 60–75% band before another cut. Cache warmth and message
-counts do not override these token bands. Token counts are conservative estimates;
-provider tokenization and image accounting can differ.
+The model form offers 128k, 256k, 512k and 1M, prefilled with the catalogue's
+context length when it reports one, and requires a value to save. A chosen value
+replaces the automatic 300k ceiling, so it is the user's cost control: a larger
+window folds later and sends more per request.
+
+| Path | Trim starts | Trim target |
+|---|---|---|
+| Main chat, fold healthy | only when the request cannot fit W | 60% W |
+| Main chat, fold failed | 80% W | 60% W |
+| Room lanes | 75% W | 60% W |
+
+A trim removes the oldest indexed completed units from the outgoing clone until
+it reaches the target. The persisted boundary prevents old units returning on the
+next turn. Cache warmth and message counts do not override these points. Token
+counts are conservative estimates; provider tokenization and image accounting can
+differ.
 
 Recovery runs before the first provider request; no failed model call or manual
 `/compact` is required. If an old session has messages in its transcript missing
@@ -407,10 +479,10 @@ coverage while keeping the exact copies readable.
 
 The latest user request, unfinished/live tool round, attachments, and messages
 without a durable original or recovery copy are protected. Assistant tool calls and all their results stay together.
-If protected live context exceeds the normal 75% band, recovery can borrow spare
+If protected live context exceeds the trim point, recovery can borrow spare
 room within W, after accounting for A, the actual B, schemas, framing, margin, and
 a useful reply (up to 4,096 reserved tokens, proportionally less on small models).
-The 300k maximum never increases. Only when that complete budget still overflows
+W never increases. Only when that complete budget still overflows
 do large assistant/tool bodies become read-pointer stubs, largest first and only
 until the request fits. Calls, arguments, replay metadata, and the active user
 request stay intact.
@@ -451,14 +523,16 @@ boundary/index entries.
 open leaf > immutable kickoff charter. Assistant drafts never set the objective.
 Repeated goal/clear phrases during tool continuations do not rewrite provenance.
 
-**Settings:** `short_send_enabled` is the master switch. `context_window_limit`
-(0 = automatic) can lower the operating ceiling; `context_model_alias` supplies
-an explicit OpenRouter capability ID. Both are exposed in GUI session settings
+**Settings:** `short_send_enabled` is the master switch for both the fold lane and
+the trim. Each model entry carries `context_window`, chosen in the model form.
+The session's `context_window_limit` (0 = unset) lowers it further, or sets the
+ceiling for a model without one; `context_model_alias` supplies
+an explicit OpenRouter capability ID. The two session values are exposed in GUI settings
 and persisted in session `settings.json`. `max_output_tokens` requests a reply
 limit (a positive custom value takes priority; 0 = 128k), clamped by available
 room and provider output metadata. Sub-agent requests share the 128k default
 and clamp on every host, including direct xAI. Context and reply ceilings are
-separate: a 128k context fallback does not leave room for a full 128k reply. Generic
+separate: a 128k context window does not leave room for a full 128k reply. Generic
 chat completions, Anthropic, and Command Code receive this calculated limit.
 Codex OAuth rejects output-limit fields, so its output is provider-controlled;
 input shaping still reserves reply room.
@@ -468,7 +542,7 @@ handlers are removed from General settings; saving current settings leaves these
 legacy values untouched.
 
 `/compact` is a separate, explicitly requested operation that rewrites the visible
-conversation. DRSS never invokes it.
+conversation. DRSS never invokes it; the fold lane only changes what is sent.
 
 ---
 
@@ -496,7 +570,7 @@ Heavy thresholds: `token_est >= 400` (≈1 600 chars) for general messages, `>= 
 
 Snippet extraction skips leading noise lines (box-drawing, fences, blank lines) so the first snippet character is real semantic text; leading noise would otherwise make blobs unsearchable.
 
-The DRSS `drss_index` / `drss_terms` tables provide deterministic search and counts. Original message content is preserved by DRSS. Explicit resend can truncate abandoned history; `/compact` preserves the archive. Archive appends are best-effort, so DRSS protects any live message it cannot match to an archived record.
+The DRSS `drss_index` / `drss_terms` tables provide deterministic search and counts, and `drss_fold` holds the current fold summary. Original message content is preserved by DRSS. Explicit resend can truncate abandoned history; `/compact` preserves the archive. Archive appends are best-effort, so DRSS protects any live message it cannot match to an archived record.
 
 The archive survives `/compact` — it is never rewritten on compaction.
 
@@ -741,7 +815,7 @@ routing + hard behaviour only, not a per-tool encyclopedia.
 | App | `src-agent/src/app/runtime/actions/` | `apply_action` (Action dispatcher) |
 | App | `src-agent/src/app/runtime/commands/` | `apply_slash` (Command dispatcher) |
 | App | `src-agent/src/app/runtime/stream/` | `start_stream_task`, `abort_current` (`run.rs`); `finish_stream`, `advance_turn` (`turn.rs`); `process_tools`, `run_tool` (`tools/`) |
-| App | `src-agent/src/app/runtime/shortsend/` | DRSS: `shape` (`window.rs`), token budgets (`budget.rs`), objective (`goal.rs`), recovery |
+| App | `src-agent/src/app/runtime/shortsend/` | DRSS: fold lane (`fold.rs`), `shape` (`window.rs`), token budgets (`budget.rs`), objective (`goal.rs`), recovery |
 | App | `src-agent/src/app/runtime/terminal.rs` | Terminal setup/teardown helpers |
 | App | `src-agent/src/app/mcp/` | MCP client (`connect.rs`, `proxy.rs`), JSON import and project `.mcp.json` (`project.rs`), `${VAR}` expansion, `koma mcp` CLI (`cli.rs`) |
 | App | `src-agent/src/app/harness.rs` | `classify_prompt`, `classify_toolcall`, `workspace_allowed`, `Verdict` |

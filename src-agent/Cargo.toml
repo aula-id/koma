@@ -36,6 +36,8 @@ quick-xml = "0.39"
 globset = "0.4"
 infer = "0.16"
 base64 = "0.22"
+aho-corasick = "1"
+tokenizers = { version = "=0.23.2", default-features = false, features = ["fancy-regex"] }
 aes-gcm = "0.10"
 rand = "0.8"
 zip = { version = "2", default-features = false, features = ["deflate"] }

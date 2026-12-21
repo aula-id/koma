@@ -244,6 +244,10 @@ pub(super) fn apply_compaction_result(
     };
     let seeded = plan_seed.is_some() || mission_seed.is_some();
 
+    // A fold still running was planned against the conversation being replaced.
+    if let Some(rt) = state.rest.sessions.get(idx) {
+        rt.fold.cancel();
+    }
     if let Some(sess) = state
         .rest
         .sessions
@@ -271,6 +275,8 @@ pub(super) fn apply_compaction_result(
             fail_compaction(state, idx, format!("save failed: {error}"));
             return;
         }
+        // Nothing left in the rewritten chat is covered by a fold or trim.
+        let _ = crate::model::msglog::drss::drop_fold(&sess.path);
     }
     // Refresh the project-awareness summary post-compaction: the project is often
     // better understood after a compact, and this also satisfies the "applies on

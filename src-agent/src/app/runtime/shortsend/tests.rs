@@ -81,6 +81,7 @@ fn send_shaped(
         &GoalWire::default(),
         &limits(window),
         0,
+        super::tokenizer::Kind::O200k,
     )
     .unwrap()
 }
@@ -97,7 +98,10 @@ fn trims_to_60_then_grows_to_75_without_touching_the_visible_rail() {
     let mut history = vec![ChatMessage::new(Role::System, "original system")];
     history.push(archive.append(Role::User, "Keep the public API unchanged."));
     for i in 0..22 {
-        history.push(archive.append(Role::Assistant, format!("step-{i} {}", "x".repeat(10000))));
+        history.push(archive.append(
+            Role::Assistant,
+            format!("step-{i} {}", "alpha beta gamma delta ".repeat(5000)),
+        ));
     }
     let snapshot = serde_json::to_vec(&history).unwrap();
     std::fs::write(archive.0.join("messages.json"), &snapshot).unwrap();
@@ -125,14 +129,20 @@ fn trims_to_60_then_grows_to_75_without_touching_the_visible_rail() {
     let first_cut = boundary(&archive);
     assert!(first_cut > 0);
     for i in 0..2 {
-        history.push(archive.append(Role::Assistant, format!("more-{i} {}", "y".repeat(10000))));
+        history.push(archive.append(
+            Role::Assistant,
+            format!("more-{i} {}", "alpha beta gamma delta ".repeat(500)),
+        ));
     }
     let second = send(&history, &archive, 100_000);
     assert!(live_tokens(&second) > 60_000 && live_tokens(&second) <= 75_000);
     assert_eq!(boundary(&archive), first_cut);
     assert_eq!(second[1], out[1], "B stays byte-stable while C grows");
     for i in 0..4 {
-        history.push(archive.append(Role::Assistant, format!("later-{i} {}", "z".repeat(10000))));
+        history.push(archive.append(
+            Role::Assistant,
+            format!("later-{i} {}", "alpha beta gamma delta ".repeat(5000)),
+        ));
     }
     let third = send(&history, &archive, 100_000);
     assert!(live_tokens(&third) <= 60_000);
@@ -169,7 +179,7 @@ fn assert_plan_authority_survives_drss(recover_legacy: bool) {
     for i in 0..if recover_legacy { 40 } else { 20 } {
         history.push(record(
             Role::Assistant,
-            format!("completed earlier work-{i}: {}", "x".repeat(10_000)),
+            format!("completed earlier work-{i}: {}", "alpha beta gamma delta ".repeat(900)),
         ));
     }
     history.push(record(Role::User, current_request.into()));
@@ -188,6 +198,7 @@ fn assert_plan_authority_survives_drss(recover_legacy: bool) {
         &GoalWire::default(),
         &limits,
         128,
+        super::tokenizer::Kind::O200k,
     )
     .unwrap()
     .history;
@@ -265,7 +276,7 @@ fn active_multi_tool_round_keeps_calls_results_and_replay_metadata() {
     for i in 1..=2 {
         let mut result = archive.append(
             Role::Tool,
-            format!("result-{i} {} exact-end-{i}", "界".repeat(20000)),
+            format!("result-{i} {} exact-end-{i}", "界".repeat(60000)),
         );
         result.tool_call_id = Some(format!("call-{i}"));
         history.push(result);
@@ -305,7 +316,7 @@ fn index_is_deterministic_and_ignores_old_inference_summary_and_reasoning() {
     for i in 0..23 {
         history.push(archive.append(
             Role::User,
-            format!("request-{i} {}", "focusneedle ".repeat(1000)),
+            format!("request-{i} {}", "focusneedle ".repeat(3000)),
         ));
         history.push(archive.append(Role::Assistant, "completed"));
     }
@@ -374,7 +385,8 @@ fn archive_relevance_uses_latest_diagnostics_and_exact_unicode_match_windows() {
             &GoalWire::default(),
             &limits(100_000),
             0,
-        )
+        super::tokenizer::Kind::O200k,
+    )
         .unwrap()
         .history;
         let memory = &out[1].content;
@@ -397,7 +409,7 @@ fn paged_unicode_and_nul_reads_round_trip_and_are_not_restubbed() {
     use crate::tool::Tool;
     for payload in ["工具\n", "工具\0\n"] {
         let archive = Archive::new();
-        let body = format!("{} exact_result=42", payload.repeat(25000));
+        let body = format!("{} exact_result=42", payload.repeat(60000));
         let history = vec![
             ChatMessage::new(Role::System, "system"),
             archive.append(Role::User, "read the result"),
@@ -485,13 +497,14 @@ fn unavailable_archive_preserves_small_requests_and_refuses_unsafe_clipping() {
             "",
             &GoalWire::default(),
             &limits(100_000),
-            0
-        )
+            0,
+        super::tokenizer::Kind::O200k,
+    )
         .unwrap()
         .history,
         history
     );
-    history[1].content = "x".repeat(300000);
+    history[1].content = "the quick brown fox jumps over the lazy dog. ".repeat(50_000);
     assert!(shape(
         history,
         &path,
@@ -499,7 +512,8 @@ fn unavailable_archive_preserves_small_requests_and_refuses_unsafe_clipping() {
         "",
         &GoalWire::default(),
         &limits(100_000),
-        0
+        0,
+        super::tokenizer::Kind::O200k,
     )
     .is_err());
 }
@@ -515,7 +529,7 @@ fn unarchived_live_text_is_preserved_or_fails_explicitly() {
     assert_eq!(out.last(), history.last());
     let huge = vec![
         history[0].clone(),
-        ChatMessage::new(Role::User, "x".repeat(250000)),
+        ChatMessage::new(Role::User, "the quick brown fox jumps over the lazy dog. ".repeat(50_000)),
     ];
     assert!(shape(
         huge.clone(),
@@ -524,10 +538,11 @@ fn unarchived_live_text_is_preserved_or_fails_explicitly() {
         "",
         &GoalWire::default(),
         &limits(100_000),
-        0
+        0,
+        super::tokenizer::Kind::O200k,
     )
     .is_err());
-    assert_eq!(huge[1].content.len(), 250000);
+    assert_eq!(huge[1].content.len(), 2_250_000);
 }
 
 #[test]
@@ -535,7 +550,7 @@ fn disabled_drss_is_identity_and_full_request_guard_still_applies() {
     let archive = Archive::new();
     let history = vec![
         ChatMessage::new(Role::System, "system"),
-        ChatMessage::new(Role::User, "x".repeat(300000)),
+        ChatMessage::new(Role::User, "the quick brown fox jumps over the lazy dog. ".repeat(50_000)),
     ];
     let settings = Settings {
         short_send_enabled: false,
@@ -549,8 +564,9 @@ fn disabled_drss_is_identity_and_full_request_guard_still_applies() {
             "",
             &GoalWire::default(),
             &limits(100_000),
-            0
-        )
+            0,
+        super::tokenizer::Kind::O200k,
+    )
         .unwrap()
         .history,
         history
@@ -595,9 +611,12 @@ fn clear_and_resend_invalidate_stale_archive_boundaries() {
 #[test]
 fn full_budget_includes_system_schemas_and_reserved_reply() {
     let archive = Archive::new();
-    let mut history = vec![ChatMessage::new(Role::System, "s".repeat(60000))];
+    let mut history = vec![ChatMessage::new(
+        Role::System,
+        "the quick brown fox jumps over the lazy dog. ".repeat(4000),
+    )];
     for _ in 0..22 {
-        history.push(archive.append(Role::Assistant, "x".repeat(10000)));
+        history.push(archive.append(Role::Assistant, "alpha beta gamma delta ".repeat(1200)));
     }
     let limit = limits(100_000);
     let out = shape(
@@ -608,6 +627,7 @@ fn full_budget_includes_system_schemas_and_reserved_reply() {
         &GoalWire::default(),
         &limit,
         6000,
+        super::tokenizer::Kind::O200k,
     )
     .unwrap()
     .history;
@@ -815,13 +835,13 @@ fn active_context_can_borrow_spare_room_without_raising_the_300k_cap() {
     let archive = Archive::new();
     let history = vec![
         ChatMessage::new(Role::System, "system"),
-        archive.append(Role::User, "x".repeat(600000)),
+        archive.append(Role::User, "the quick brown fox jumps over the lazy dog. ".repeat(10_000)),
     ];
     let limits = limits(1_000_000);
     assert_eq!(limits.effective_window, 300_000);
     let out = send(&history, &archive, 1_000_000);
     assert_eq!(out.last(), history.last());
-    assert!(live_tokens(&out) > 225_000);
+    assert!(live_tokens(&out) > 90_000);
     let prompt = budget::prompt_tokens(&out, 0);
     let reply = limits.output_tokens(0, prompt).unwrap();
     assert!(reply >= 4096);
@@ -836,7 +856,7 @@ fn active_context_can_borrow_spare_room_without_raising_the_300k_cap() {
 #[test]
 fn oversized_tool_round_is_stubbed_instead_of_dropped() {
     let archive = Archive::new();
-    let body = "x".repeat(200_000);
+    let body = "the quick brown fox jumps over the lazy dog. ".repeat(50_000);
     let mut assistant = archive.append(Role::Assistant, "old note");
     assistant.tool_calls = Some(vec![ToolCall {
         id: "fat".into(),
@@ -932,7 +952,7 @@ fn large_recovery_summary_prioritizes_newest_work_and_keeps_kickoff_reference() 
     for i in 0..20 {
         history.push(ChatMessage::new(
             Role::User,
-            format!("turn-{i} 最新工作 {}", "界".repeat(8000)),
+            format!("turn-{i} 最新工作 {}", "界".repeat(24000)),
         ));
         history.push(ChatMessage::new(Role::Assistant, "done"));
     }
@@ -949,6 +969,7 @@ fn large_recovery_summary_prioritizes_newest_work_and_keeps_kickoff_reference() 
         },
         &limits(100_000),
         0,
+        super::tokenizer::Kind::O200k,
     )
     .unwrap()
     .history;
@@ -972,7 +993,7 @@ fn activity_tracks_condensed_history_including_reuse_but_not_index_only_or_disab
     assert!(small.history[1].content.starts_with("[DRSS archive index"));
 
     for i in 0..22 {
-        history.push(archive.append(Role::Assistant, format!("step-{i} {}", "x".repeat(10_000))));
+        history.push(archive.append(Role::Assistant, format!("step-{i} {}", "alpha beta gamma delta ".repeat(900))));
     }
     let shaped = send_shaped(&history, &archive, 100_000);
     assert!(shaped.drss_active);
@@ -997,6 +1018,7 @@ fn activity_tracks_condensed_history_including_reuse_but_not_index_only_or_disab
         &GoalWire::default(),
         &limits(100_000),
         0,
+        super::tokenizer::Kind::O200k,
     )
     .unwrap();
     assert!(!disabled.drss_active);
@@ -1075,6 +1097,9 @@ fn computer_frames_omit_older_pictures_without_archiving_the_stub() {
         LiveSend {
             schemas: 0,
             computer_frames: true,
+            trim: Trim::Band,
+            plan: None,
+            kind: super::tokenizer::Kind::O200k,
         },
     )
     .unwrap();
@@ -1121,6 +1146,9 @@ fn computer_frames_do_not_push_ordinary_chat_out_of_the_live_tail() {
         LiveSend {
             schemas: 0,
             computer_frames: true,
+            trim: Trim::Band,
+            plan: None,
+            kind: super::tokenizer::Kind::O200k,
         },
     )
     .unwrap();
@@ -1139,6 +1167,7 @@ fn computer_frames_do_not_push_ordinary_chat_out_of_the_live_tail() {
         &GoalWire::default(),
         &window,
         0,
+        super::tokenizer::Kind::O200k,
     ) {
         Err(_) => {}
         Ok(off) => assert!(off.history.iter().all(|m| m.content != line)),

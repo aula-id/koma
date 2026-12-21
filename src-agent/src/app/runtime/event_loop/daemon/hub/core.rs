@@ -46,11 +46,28 @@ pub(crate) enum HubInbound {
 /// An async [`ClientRequest::ListModels`] result, tagged with the client that asked, so
 /// the daemon loop's [`DaemonHub::drain_list_models`] can reply to exactly that client via
 /// the per-client seq'd `send_to` (a background task can't touch the per-client seq
-/// directly). `models` is the fetched model-id list, EMPTY on a failed/empty GET.
+/// directly). `models` is the fetched model-id list, EMPTY on a failed/empty GET;
+/// `context_lengths` holds the context window of those that report one.
 pub(super) struct ListModelsReply {
     pub(super) client_id: u64,
     pub(super) provider: String,
     pub(super) models: Vec<String>,
+    pub(super) context_lengths: std::collections::BTreeMap<String, u64>,
+}
+
+impl ListModelsReply {
+    pub(super) fn new(
+        client_id: u64,
+        provider: String,
+        catalogue: Vec<crate::dto::openrouter::ModelInfo>,
+    ) -> Self {
+        Self {
+            client_id,
+            provider,
+            context_lengths: crate::model::context_window::reported_windows(&catalogue),
+            models: catalogue.into_iter().map(|m| m.id).collect(),
+        }
+    }
 }
 
 /// An async [`ClientRequest::ListRoutes`] result, tagged with the client that asked, so
@@ -365,6 +382,7 @@ impl DaemonHub {
                     crate::ipc::proto::DaemonEvent::ModelList {
                         provider: reply.provider,
                         models: reply.models,
+                        context_lengths: reply.context_lengths,
                     },
                 );
             }

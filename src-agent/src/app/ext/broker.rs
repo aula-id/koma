@@ -1503,6 +1503,7 @@ fn apply_models_register(config: &mut AppConfig, ext_id: &str, params: &Value) -
                 roles: Vec::new(),
                 role: None,
                 source_uuid: None,
+                context_window: None,
             };
             let u = entry.uuid.clone();
             config.models.push(entry);

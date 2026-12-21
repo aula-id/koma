@@ -42,6 +42,7 @@ fn a_plan_sub_agent_runs_a_tool_round_and_closes_its_child() {
         account_id: String::new(),
         oauth_uuid: String::new(),
         install_id: String::new(),
+        context_window: 0,
     };
     let mut ctx = super::tool_deny_tests::tool_ctx();
     ctx.workspace = work.clone();

@@ -12,7 +12,7 @@ import type { PushEnvelope } from './types/envelope'
 import type { BranchInfo, GitPushMode, GitStatus, KeyInfo, KeyReveal, RepoEntry, StashEntry } from './types/git'
 import type { AgentEntry, CatalogueModelEntry, CatalogueProviderEntry, DyingMark, LspInstallProgress, LspRuntimeServer, LspServerStatus } from './types/session'
 import type { ActivityBarLayout, ActivitySlice, AnalyticsSlice, ConfigSlice, GraphSlice, HubSlice, ImportGraphSlice, OAuthSlice, SessionSlice, StoreSlice, TutorialSlice, UiSlice } from './types/slices'
-import type { ModelListEntry, RouteEntry } from '../types/config'
+import type { ModelContexts, ModelListEntry, RouteEntry } from '../types/config'
 
 export type KomaState = {
   webSearchValues: import('../types/web-search').SearchReply | null
@@ -35,6 +35,9 @@ export type KomaState = {
   // Live per-provider model-id catalogue, keyed by the most recent
   // ListModels reply's provider (see ModelForm's provider-select trigger).
   modelList: ModelListEntry[]
+  // Reported context windows from that same reply, tagged with its provider so
+  // ModelForm never prefills from another provider's catalogue.
+  modelContexts: ModelContexts
   // Live per-model route (OpenRouter endpoint) list from the most recent
   // ListRoutes reply — carries the provider+modelId it was fetched for so the
   // consumer can ignore a stale reply. `null` until the first reply lands.

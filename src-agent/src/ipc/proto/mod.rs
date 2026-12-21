@@ -442,6 +442,9 @@ pub enum ClientRequest {
         route: Option<String>,
         roles: Vec<String>,
         scope: String,
+        /// Context window in tokens. Absent keeps the edited entry's value.
+        #[serde(default)]
+        context_window: Option<u64>,
     },
     /// Remove the model with `uuid` from the `scope` catalogue (`"global"`/`"local"`)
     /// and persist.
@@ -1281,6 +1284,9 @@ pub enum DaemonEvent {
     ModelList {
         provider: String,
         models: Vec<String>,
+        /// Model id to context window, for the ids in `models` that report one.
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        context_lengths: std::collections::BTreeMap<String, u64>,
     },
     /// One-shot reply to a [`ClientRequest::ListRoutes`]: the model's live provider-route
     /// list (`GET {endpoint}/models/{model_id}/endpoints`), each route flattened to the

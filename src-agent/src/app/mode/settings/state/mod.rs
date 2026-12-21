@@ -292,6 +292,7 @@ impl SettingsState {
                 // Fold the legacy single-role field into the multi-role list on load.
                 roles: m.effective_roles(),
                 route: source.route.clone(),
+                context_window: source.context_window,
                 session_only,
                 // Carry the clone-source identity through the settings editor so a
                 // save that doesn't touch this model preserves the GUI picker match.

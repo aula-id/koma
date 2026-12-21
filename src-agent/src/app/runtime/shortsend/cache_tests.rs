@@ -22,6 +22,7 @@ fn tool_continuations_keep_b_and_refresh_only_on_intent_or_budget_changes() {
             goal,
             &limits(window),
             0,
+            super::tokenizer::Kind::O200k,
         )
         .unwrap()
         .history
@@ -118,7 +119,7 @@ fn recovery_memory_refreshes_when_omitted_legacy_references_change() {
     for i in 0..16 {
         history.push(ChatMessage::new(
             Role::User,
-            format!("legacy-{i} {}", "x".repeat(15_000)),
+            format!("legacy-{i} {}", "alpha beta gamma delta ".repeat(2000)),
         ));
         history.push(ChatMessage::new(Role::Assistant, "done"));
     }

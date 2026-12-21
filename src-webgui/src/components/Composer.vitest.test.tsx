@@ -111,3 +111,26 @@ it('rejects a zip drop without attaching it', async () => {
   expect(requests.some((request) => request.r === 'AttachFile' || request.r === 'AttachPaste')).toBe(false)
   expect(screen.queryByRole('group')).toBeNull()
 })
+
+it('shows folding… in the thinking bubble while the fold wait runs', () => {
+  render(<Composer />)
+  const thinkingBubble = () =>
+    document.querySelector('[aria-hidden="true"] span')?.textContent ?? ''
+
+  act(() => {
+    useKoma.setState((state) => ({ session: { ...state.session, working: true, folding: false } }))
+  })
+  // Wander word path: a non-empty bubble that is not the fold label.
+  expect(thinkingBubble()).not.toBe('folding…')
+  expect(thinkingBubble()).not.toBe('')
+
+  act(() => {
+    useKoma.setState((state) => ({ session: { ...state.session, working: true, folding: true } }))
+  })
+  expect(thinkingBubble()).toBe('folding…')
+
+  act(() => {
+    useKoma.setState((state) => ({ session: { ...state.session, working: true, folding: false } }))
+  })
+  expect(thinkingBubble()).not.toBe('folding…')
+})

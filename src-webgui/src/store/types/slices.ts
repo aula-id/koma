@@ -44,6 +44,10 @@ export type SessionSlice = {
   // y/a/n decision. Drives the ApprovalOverlay modal (risky/classifier pause) +
   // the inline plan controls (plan_ready pause). REPLACED on each Snapshot.
   awaitingApproval: boolean
+  // DRSS fold wait (host status `"folding..."`): true while the daemon folds
+  // older context before sending. The thinking bubble shows `folding…` instead
+  // of the wander word while set. REPLACED on each Snapshot.
+  folding: boolean
   // The classifier's reason for a risky pause (null for a plan_ready / non-
   // classifier park). Shown as the "why" in the approval card.
   modelRoutes: ModelRoute[]

@@ -320,6 +320,7 @@ fn commit(config: &mut AppConfig, parsed: &Parsed) -> Result<(), String> {
                 roles,
                 role: None,
                 source_uuid: existing.and_then(|model| model.source_uuid.clone()),
+                context_window: existing.and_then(|model| model.context_window),
             },
         );
     }

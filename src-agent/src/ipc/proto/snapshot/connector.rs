@@ -127,6 +127,8 @@ pub struct ModelDraftSnapshot {
     pub roles: Vec<String>,
     pub route: Option<String>,
     pub session_only: bool,
+    #[serde(default)]
+    pub context_window: Option<u64>,
 }
 
 /// A serde-safe projection of the add-provider modal.
@@ -170,4 +172,8 @@ pub struct ModelModalSnapshot {
     /// Scope chosen at open time: `false` = global, `true` = session-local.
     #[serde(default)]
     pub session_only: bool,
+    #[serde(default)]
+    pub context_window: Option<u64>,
+    #[serde(default)]
+    pub context_reported: Option<u64>,
 }

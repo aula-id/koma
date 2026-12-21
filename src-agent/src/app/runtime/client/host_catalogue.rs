@@ -15,7 +15,9 @@
 /// picker's spinner clears. Mirrors the daemon's attached-path `ClientRequest::ListModels`
 /// handler (`hub::requests_read`), but sources the provider from disk since the swapper holds
 /// no in-memory `AppConfig`.
-pub(super) async fn fetch_models_for_provider(provider: &str) -> Vec<String> {
+pub(super) async fn fetch_models_for_provider(
+    provider: &str,
+) -> Vec<crate::dto::openrouter::ModelInfo> {
     let cfg = crate::model::app_config::AppConfig::load();
     if let Some(p) = cfg.providers.iter().find(|p| p.uuid == provider) {
         let c = crate::app::runtime::session_mgmt::build_client();
@@ -27,16 +29,9 @@ pub(super) async fn fetch_models_for_provider(provider: &str) -> Vec<String> {
             oauth_uuid: "",
             install_id: "",
         };
-        let mut models = c
-            .list_models(conn)
-            .await
-            .map(|v| v.into_iter().map(|m| m.id).collect::<Vec<_>>())
-            .unwrap_or_default();
+        let mut models = c.list_models(conn).await.unwrap_or_default();
         if models.is_empty() {
-            models = crate::service::catalogue_overlay::models_for(&p.endpoint)
-                .into_iter()
-                .map(|m| m.id)
-                .collect();
+            models = crate::service::catalogue_overlay::models_for(&p.endpoint);
         }
         return models;
     }
@@ -51,10 +46,7 @@ pub(super) async fn fetch_models_for_provider(provider: &str) -> Vec<String> {
             )
             .await;
         }
-        return crate::service::catalogue_overlay::oauth_catalogue_for(&conn.uuid, conn.provider)
-            .into_iter()
-            .map(|m| m.id)
-            .collect();
+        return crate::service::catalogue_overlay::oauth_catalogue_for(&conn.uuid, conn.provider);
     }
     Vec::new()
 }

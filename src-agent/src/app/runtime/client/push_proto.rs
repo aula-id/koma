@@ -117,6 +117,12 @@ pub(super) enum PushEnvelope {
         /// (tool approve/deny card).
         #[serde(rename = "pendingCall")]
         pending_call: Option<PushPendingCall>,
+        /// DRSS fold wait in flight: the foreground session's status is
+        /// `"folding..."` (the daemon's `StreamEvent::Folding` marker). React
+        /// shows `folding…` in the thinking bubble instead of the wander word.
+        /// Folded into the fingerprint so the flip re-emits the Snapshot on its own.
+        #[serde(rename = "folding")]
+        folding: bool,
         // ─── SDLC projection (mode=sdlc only; None/omitted otherwise) ───
         /// SDLC phase when mode is sdlc. Cleared on mode switch.
         #[serde(rename = "sdlcPhase", skip_serializing_if = "Option::is_none")]
@@ -342,9 +348,13 @@ pub(super) enum PushEnvelope {
     /// `ListModels` — the Connector ModelForm REPLACES its model-id picker options with
     /// `models`. Pushed out-of-band (not fingerprinted) whenever the daemon answers a
     /// `ListModels`; `provider` is echoed so the form can drop a stale/out-of-order reply.
+    #[serde(rename_all = "camelCase")]
     ModelList {
         provider: String,
         models: Vec<String>,
+        /// Context window of the ids in `models` that report one (`contextLengths`).
+        #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        context_lengths: std::collections::BTreeMap<String, u64>,
     },
     /// One-shot live provider-route list for `modelId` under `provider` (uuid), answering a
     /// `ListRoutes` — the Connector ModelForm REPLACES its ROUTE picker options with the
@@ -1029,8 +1039,17 @@ pub(super) fn push_switching(push: &dyn Fn(String), to: &str) {
 /// Connector model-id picker. Shared by the UN-ATTACHED swapper fallback
 /// ([`super::host_swapper`]) so a detached `ListModels` lands the SAME envelope the attached
 /// `push_loop` re-push produces — byte-compatible (echoed `provider` + `models`).
-pub(super) fn push_model_list(push: &dyn Fn(String), provider: String, models: Vec<String>) {
-    super::render::emit(push, &PushEnvelope::ModelList { provider, models });
+pub(super) fn push_model_list(
+    push: &dyn Fn(String),
+    provider: String,
+    catalogue: Vec<crate::dto::openrouter::ModelInfo>,
+) {
+    let env = PushEnvelope::ModelList {
+        provider,
+        context_lengths: crate::model::context_window::reported_windows(&catalogue),
+        models: catalogue.into_iter().map(|m| m.id).collect(),
+    };
+    super::render::emit(push, &env);
 }
 
 /// Emit a one-shot `RouteList` envelope for the GUI Connector route picker, flattening each

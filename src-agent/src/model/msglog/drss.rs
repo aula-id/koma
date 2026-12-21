@@ -1,6 +1,6 @@
 //! Incremental deterministic archive index. Never indexes the reasoning column.
 use anyhow::Result;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -99,6 +99,8 @@ fn tables(conn: &Connection) -> Result<()> {
         covered INTEGER NOT NULL DEFAULT 0);
         CREATE VIRTUAL TABLE IF NOT EXISTS drss_recovery_fts USING fts5(
         content, role UNINDEXED, content='drss_recovery', content_rowid='rowid');
+        CREATE TABLE IF NOT EXISTS drss_fold (
+        id INTEGER PRIMARY KEY CHECK(id=1), through INTEGER NOT NULL, summary TEXT NOT NULL);
         INSERT OR IGNORE INTO drss_state VALUES(1,0,1);",
     )?;
     Ok(())
@@ -117,7 +119,88 @@ pub struct RecoveryRef {
     pub covered: bool,
 }
 
+/// A model-written summary standing in for every archived row up to `through`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fold {
+    pub through: i64,
+    pub summary: String,
+}
+
+/// Identity of the archived rows a summary is built from. `/clear`, rewind and
+/// resend change it, including when SQLite later reuses a deleted row id.
+fn span_digest(conn: &Connection, through: i64) -> Result<String> {
+    let start_id: i64 = conn.query_row("SELECT start_id FROM drss_state WHERE id=1", [], |r| {
+        r.get(0)
+    })?;
+    let mut hash = Sha256::new();
+    hash.update(start_id.to_le_bytes());
+    let mut stmt = conn.prepare(
+        "SELECT d.msg_id,d.fingerprint FROM drss_index d JOIN messages m ON m.id=d.msg_id
+        WHERE d.msg_id>=?1 AND d.msg_id<=?2 ORDER BY d.msg_id",
+    )?;
+    for row in stmt.query_map(params![start_id, through], |r| {
+        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+    })? {
+        let (id, fingerprint) = row?;
+        hash.update(id.to_le_bytes());
+        hash.update(fingerprint);
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+/// Store a finished summary unless the history it covers changed while the
+/// model was writing it. Returns whether it was stored.
+pub fn commit_fold(session_dir: &Path, fold: &Fold, span: &str) -> Result<bool> {
+    let mut conn = Index::load(session_dir)?.conn;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if span_digest(&tx, fold.through)? != span {
+        return Ok(false);
+    }
+    tx.execute(
+        "INSERT INTO drss_fold(id,through,summary) VALUES(1,?1,?2)
+         ON CONFLICT(id) DO UPDATE SET through=excluded.through,summary=excluded.summary",
+        params![fold.through, fold.summary],
+    )?;
+    tx.commit()?;
+    Ok(true)
+}
+
+/// Called after `/compact` rewrote the live conversation: nothing left in it is
+/// covered by an earlier summary or trim.
+pub fn drop_fold(session_dir: &Path) -> Result<()> {
+    let conn = super::open(session_dir)?;
+    tables(&conn)?;
+    conn.execute_batch(
+        "DELETE FROM drss_fold;
+        DELETE FROM drss_memory;
+        UPDATE drss_recovery SET covered=0;
+        UPDATE drss_state SET boundary=start_id-1 WHERE id=1;",
+    )?;
+    Ok(())
+}
+
 impl Index {
+    /// The stored summary, unless `/clear` moved the conversation past it.
+    pub fn fold(&self) -> Result<Option<Fold>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT through,summary FROM drss_fold WHERE id=1 AND through>=?1",
+                [self.start_id],
+                |r| {
+                    Ok(Fold {
+                        through: r.get(0)?,
+                        summary: r.get(1)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    pub fn span_digest(&self, through: i64) -> Result<String> {
+        span_digest(&self.conn, through)
+    }
+
     /// Save exact copies of legacy messages absent from the original archive.
     /// Prefix-derived keys distinguish repeated messages and remain stable as
     /// the conversation grows. Original messages/IDs and usage are untouched.
@@ -377,6 +460,11 @@ pub(super) fn reset(conn: &Connection, clear: bool) -> Result<()> {
         DELETE FROM drss_index WHERE msg_id NOT IN (SELECT id FROM messages);
         DELETE FROM drss_memory;
         UPDATE drss_recovery SET covered=0;",
+    )?;
+    // A summary survives a rewind that only removed rows newer than it.
+    conn.execute(
+        "DELETE FROM drss_fold WHERE ?1 OR through>?2",
+        params![clear, max],
     )?;
     if clear {
         conn.execute(

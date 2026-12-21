@@ -59,6 +59,9 @@ pub(super) fn drain_stream(
                     drss_active,
                 } => {
                     let rt = &mut state.rest.sessions[idx];
+                    if rt.status == "folding..." {
+                        rt.status = "thinking".into();
+                    }
                     let prepared = crate::service::context_limits::ContextUsage {
                         prompt_tokens,
                         effective_window,
@@ -85,6 +88,14 @@ pub(super) fn drain_stream(
                         }
                         _ => rt.context_usage = Some(prepared),
                     }
+                }
+                StreamEvent::Folding => {
+                    state.rest.sessions[idx].status = "folding...".into();
+                }
+                StreamEvent::FoldFailed(reason) => {
+                    state.rest.sessions[idx].set_toast(format!(
+                        "context fold failed, older history trimmed: {reason}"
+                    ));
                 }
                 StreamEvent::Usage {
                     prompt_tokens,

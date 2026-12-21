@@ -129,6 +129,7 @@ fn run_agent(tool: &str) -> (Vec<AgentEvent>, Vec<String>) {
         account_id: String::new(),
         oauth_uuid: String::new(),
         install_id: String::new(),
+        context_window: 0,
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

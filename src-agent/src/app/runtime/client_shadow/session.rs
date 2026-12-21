@@ -78,6 +78,7 @@ pub(crate) fn shadow_session_runtime(s: &SessionSnapshot) -> SessionRuntime {
     // composite `working` so a parked/streaming background session keeps the shadow
     // ticking fast and shimmering, matching the daemon.
     rt.waiting = s.working;
+    rt.status = s.status.clone();
     rt.awaiting_approval = s.awaiting_approval;
     rt.approval_reason = s.approval_reason.clone();
     // The pending tool-call round + cursor so the Chat-mode approval overlay (gated

@@ -4,6 +4,7 @@ use crate::app::mode::settings::{ModelField, ModelModal, ModelRole};
 use crate::app::mode::SettingsState;
 use crate::app::state::AppStateRest;
 use crate::dto::openrouter::ModelInfo;
+use crate::model::context_window;
 use crate::view::theme::Palette;
 use ratatui::{
     layout::Rect,
@@ -355,6 +356,28 @@ pub(crate) fn draw_model_form(
                 Span::styled(rule_str, Style::default().fg(palette.dim)),
             ]));
         }
+    }
+
+    // Row: Context window toggle.
+    {
+        let active = focused(ModelField::Context);
+        let lc = if active { palette.accent } else { palette.dim };
+        let label = Span::styled(
+            format!("{:<width$}", "Context", width = label_w),
+            Style::default().fg(lc),
+        );
+        let (value, vc) = match modal.context_window {
+            Some(tokens) => (context_window::label(tokens), palette.dim),
+            None => (context_window::REQUIRED.to_string(), palette.warn),
+        };
+        let tc = if active { palette.accent } else { vc };
+        lines.push(Line::from(vec![
+            label,
+            Span::styled(
+                truncate(&format!("\u{2039} {value} \u{203a}"), val_w),
+                Style::default().fg(tc),
+            ),
+        ]));
     }
 
     // Row: Role readout (edit mode only).

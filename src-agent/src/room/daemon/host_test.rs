@@ -257,7 +257,7 @@ fn drss_shapes_a_long_lane_from_its_archive_and_keeps_the_live_turn() {
 
     let limits = ContextLimits { requested_model: "m".into(), matched_model: None, match_method: "test".into(), catalogue_source: "test".into(), catalog_window: None, route_window: None, effective_window: 24_000, auto_output_tokens: 2_000, max_completion_tokens: None };
     let goal = GoalWire { source: "room".into(), objective: "find the staging host".into(), charter: String::new() };
-    let shaped = shape(history, &dir, &crate::model::settings::Settings::default(), "what is the staging host?", &goal, &limits, 500).expect("shape");
+    let shaped = shape(history, &dir, &crate::model::settings::Settings::default(), "what is the staging host?", &goal, &limits, 500, crate::app::runtime::shortsend::tokenizer::Kind::O200k).expect("shape");
 
     assert!(shaped.drss_active, "a lane over its window is condensed");
     assert!(shaped.history.len() < before, "older turns left the outgoing request");

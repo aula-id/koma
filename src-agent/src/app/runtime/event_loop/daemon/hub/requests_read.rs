@@ -416,22 +416,11 @@ impl DaemonHub {
                 };
                 // On any error, fall through to the overlay below (the picker
                 // shows curated ids rather than nothing).
-                let mut models = c
-                    .list_models(conn)
-                    .await
-                    .map(|v| v.into_iter().map(|m| m.id).collect::<Vec<_>>())
-                    .unwrap_or_default();
+                let mut models = c.list_models(conn).await.unwrap_or_default();
                 if models.is_empty() {
-                    models = crate::service::catalogue_overlay::models_for(&endpoint)
-                        .into_iter()
-                        .map(|m| m.id)
-                        .collect();
+                    models = crate::service::catalogue_overlay::models_for(&endpoint);
                 }
-                let _ = tx.send(super::core::ListModelsReply {
-                    client_id,
-                    provider: prov,
-                    models,
-                });
+                let _ = tx.send(super::core::ListModelsReply::new(client_id, prov, models));
             });
         } else if let Some(conn) = state
             .rest
@@ -454,24 +443,13 @@ impl DaemonHub {
                 let models = crate::service::catalogue_overlay::oauth_catalogue_for(
                     &conn_uuid,
                     conn_provider,
-                )
-                .into_iter()
-                .map(|m| m.id)
-                .collect();
-                let _ = tx.send(super::core::ListModelsReply {
-                    client_id,
-                    provider,
-                    models,
-                });
+                );
+                let _ = tx.send(super::core::ListModelsReply::new(client_id, provider, models));
             });
         } else {
             // Unknown provider uuid — reply empty so the GUI picker's spinner
             // clears rather than hanging with no answer.
-            let _ = tx.send(super::core::ListModelsReply {
-                client_id,
-                provider,
-                models: Vec::new(),
-            });
+            let _ = tx.send(super::core::ListModelsReply::new(client_id, provider, Vec::new()));
         }
     }
 

@@ -81,6 +81,13 @@ pub struct SessionSnapshot {
     pub loaded_skill_names: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub model_routes: Vec<crate::app::resolve::RoleResolution>,
+    /// The full session status line (`SessionRuntime::status`, e.g.
+    /// `"folding..."` while the DRSS fold wait runs). Empty when unset; the GUI
+    /// maps it to its own derived flags (`folding`) rather than showing the raw
+    /// string. `#[serde(default, skip_serializing_if)]` keeps the unset case +
+    /// version-skewed peers wire-free.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub status: String,
     /// Queued mid-turn follow-up / steer messages (full text). Drives the pending
     /// panel between transcript + composer and lets clients edit/remove per item.
     /// Empty = no panel. Cap is enforced daemon-side (5).

@@ -528,6 +528,9 @@ pub(super) struct PushModel {
     pub(super) route: String,
     pub(super) roles: Vec<&'static str>,
     pub(super) scope: &'static str,
+    /// The model's chosen context window in tokens — `contextWindow`, omitted when unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) context_window: Option<u64>,
     /// The SYNTHETIC "advertised free" flag (wave-3+4 free-pin): `true` ONLY for the
     /// keyless koma-free row the host prepends to the quick-picker list (its `id` is the
     /// opaque `KOMA_FREE_SENTINEL`, not a real config uuid); `false` for every real

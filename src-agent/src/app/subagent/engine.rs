@@ -789,7 +789,10 @@ async fn stream_step(
     // Owned clone of the inherited MCP tool defs, moved into the task alongside
     // `advertise` (same pattern — see doc comment above `stream_step`).
     let mcp_tools = mcp_tools.to_vec();
-    let prompt_est = crate::app::runtime::shortsend::estimate_prompt_tokens_for_max_clamp(&history);
+    let prompt_est = crate::app::runtime::shortsend::estimate_prompt_tokens_for_max_clamp_kind(
+        &history,
+        crate::app::runtime::shortsend::tokenizer::Kind::for_model(&resolved.model_id),
+    );
     let max_tokens = crate::service::openrouter::effective_max_output_tokens(
         limits.settings_cap,
         limits.context_window,
@@ -877,6 +880,8 @@ async fn stream_step(
             // Lifecycle / accounting events the sub-agent doesn't track here.
             StreamEvent::Done
             | StreamEvent::ContextPrepared { .. }
+            | StreamEvent::Folding
+            | StreamEvent::FoldFailed(_)
             | StreamEvent::Compacted { .. }
             | StreamEvent::HarnessVerdict { .. }
             | StreamEvent::EndpointsLoaded { .. }

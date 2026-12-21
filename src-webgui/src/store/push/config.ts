@@ -63,7 +63,10 @@ export function pushConfig(set: StoreSet, get: StoreGet, env: PushEnvelope): boo
         break
       }
       case 'ModelList':
-        set(() => ({ modelList: env.models }))
+        set(() => ({
+          modelList: env.models,
+          modelContexts: { provider: env.provider, lengths: env.contextLengths ?? {} },
+        }))
         break
       case 'RouteList':
         set(() => ({

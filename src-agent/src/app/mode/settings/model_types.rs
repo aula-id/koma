@@ -62,6 +62,7 @@ pub enum ModelField {
     Provider,
     Model,
     Route,
+    Context,
     Role,
     Save,
     Cancel,
@@ -170,6 +171,9 @@ pub struct ModelDraft {
     /// provider name. `None` = Auto (let OpenRouter route). Only meaningful for
     /// OpenRouter-served models; ignored for other providers.
     pub route: Option<String>,
+    /// Context window in tokens (mirrors
+    /// [`crate::model::app_config::ModelEntry::context_window`]); `None` = unset.
+    pub context_window: Option<u64>,
     /// `true` = saved for this session only (not persisted globally);
     /// `false` = global scope.
     pub session_only: bool,
@@ -193,8 +197,7 @@ pub struct ModelDraft {
 /// The field layout is computed (never hardcoded): `field` indexes into the
 /// `Vec<ModelField>` returned by [`SettingsState::model_modal_fields`]. The base
 /// run is `Name, Provider, Model`; a `Route` field is inserted (OpenRouter +
-/// model selected) and a `Role` field is inserted (EDIT mode); `Save, Cancel`
-/// always close the list. Resolve the focused field with
+/// model selected), then `Context`, `Role`; `Save, Cancel` always close the list. Resolve the focused field with
 /// [`SettingsState::mm_current_field`] instead of comparing raw indices.
 #[derive(Clone, Debug)]
 pub struct ModelModal {
@@ -232,6 +235,11 @@ pub struct ModelModal {
     pub route: Option<String>,
     /// Cursor into the Route options list (0 = Auto; 1..=N index `endpoints`).
     pub route_sel: usize,
+    /// Draft context window in tokens; the form cannot be saved while `None`.
+    pub context_window: Option<u64>,
+    /// The window the catalogue reported for the picked model (or the one the edited
+    /// entry already stored), offered alongside the presets.
+    pub context_reported: Option<u64>,
     // --- endpoints area: per-model provider list (display only) ---
     /// Fetched per-model provider endpoints. `None` until a fetch resolves;
     /// `Some(vec)` once loaded (an empty vec means "no providers found", also
@@ -271,6 +279,8 @@ impl ModelModal {
             result_sel: 0,
             route: None,
             route_sel: 0,
+            context_window: None,
+            context_reported: None,
             endpoints: None,
             endpoints_loading: false,
             endpoints_for: None,

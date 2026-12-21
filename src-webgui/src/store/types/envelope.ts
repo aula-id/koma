@@ -53,6 +53,11 @@ export type PushEvent =
       // pause or a non-classifier park). Optional-tolerant: a host build that
       // doesn't project these yet leaves the gate closed.
       awaitingApproval?: boolean
+      // DRSS fold wait (host `SessionRuntime.status == "folding..."`): true while
+      // the daemon folds older context before sending. The thinking bubble shows
+      // `folding…` instead of the wander word while set. Optional-tolerant: a
+      // host build that doesn't project it yet leaves the bubble unchanged.
+      folding?: boolean
       loadedSkillNames?: string[]
       modelRoutes?: ModelRoute[]
       approvalReason?: string | null
@@ -178,7 +183,7 @@ export type PushEvent =
     }
   // Reply to GuiReq ListModels — live per-provider model-id catalogue. Field
   // is `models` to match the daemon's PushEnvelope::ModelList { provider, models }.
-  | { k: 'ModelList'; provider: string; models: ModelListEntry[] }
+  | { k: 'ModelList'; provider: string; models: ModelListEntry[]; contextLengths?: Record<string, number> }
   // Reply to GuiReq ListRoutes — live per-model OpenRouter endpoint list. Echoes
   // the provider+modelId it was fetched for so ModelForm can discard a stale
   // reply that no longer matches its current selection. Empty `routes` = a

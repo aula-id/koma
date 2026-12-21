@@ -390,6 +390,9 @@ fn footer_hint(st: &SettingsState) -> String {
         if cur == Some(ModelField::Route) {
             return "↑↓ provider/move · enter pin + next · esc cancel".to_string();
         }
+        if cur == Some(ModelField::Context) {
+            return "↑↓ field · ←→/enter window · esc cancel".to_string();
+        }
         if cur == Some(ModelField::Role) {
             return "enter roles · esc cancel".to_string();
         }

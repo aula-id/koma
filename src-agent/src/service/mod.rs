@@ -41,6 +41,10 @@ pub enum StreamEvent {
         effective_window: u64,
         drss_active: bool,
     },
+    /// Dispatch is blocked until the background context fold finishes.
+    Folding,
+    /// The fold failed, so this request is trimmed without a summary.
+    FoldFailed(String),
     /// Token/cost accounting for the in-flight generation. Arrives on the final
     /// streaming chunk, just before [`StreamEvent::Done`]; stashed and committed
     /// with the assistant message. `cached_tokens` is the share of `prompt_tokens`

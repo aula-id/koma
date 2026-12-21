@@ -116,6 +116,7 @@ pub(crate) fn shadow_settings(s: SettingsSnapshot) -> SettingsState {
                 // (the authoritative daemon SettingsState owns it) and this shadow is
                 // never persisted, so None here can't clobber the real value.
                 source_uuid: None,
+                context_window: m.context_window,
             })
             .collect(),
         model_sel: s.model_sel,
@@ -171,6 +172,8 @@ fn shadow_model_modal(m: ModelModalSnapshot) -> ModelModal {
         endpoints_loading: m.endpoints_loading,
         endpoints_for: m.endpoints_for,
         session_only: m.session_only,
+        context_window: m.context_window,
+        context_reported: m.context_reported,
     }
 }
 

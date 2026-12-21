@@ -83,6 +83,7 @@ export function pushSession(set: StoreSet, get: StoreGet, env: PushEnvelope): bo
               // Adopt the projected approval gate; defensive fallbacks for a host
               // build that doesn't project it yet (gate closed, no pending call).
               awaitingApproval: env.awaitingApproval ?? false,
+              folding: env.folding ?? false,
               modelRoutes: env.modelRoutes ?? [],
               approvalReason: env.approvalReason ?? null,
               pendingCall: env.pendingCall ?? null,

@@ -659,6 +659,8 @@ pub struct SessionRuntime {
     /// is deferred (non-blocking) rather than slept on. Applied by the event loop to
     /// this session by index.
     pub compact_pending: Option<(String, Vec<crate::dto::chat::ChatMessage>)>,
+    /// Background context fold. Outlives the stream task so Esc keeps the work.
+    pub fold: crate::app::runtime::shortsend::FoldLane,
     /// Path of the session whose on-disk `session.lock` THIS instance currently
     /// holds (its active session's directory). `reconcile_session_lock` keeps it
     /// in lock-step with the active session: it releases this lock when switching
@@ -853,6 +855,7 @@ impl SessionRuntime {
             compact_anim_start: None,
             compact_apply_at: None,
             compact_pending: None,
+            fold: Default::default(),
             held_lock: None,
             provider_caches: false,
             last_send_at: None,

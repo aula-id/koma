@@ -204,6 +204,7 @@ fn push_model(m: &crate::model::app_config::ModelEntry, scope: &'static str) -> 
         route: m.route.clone().unwrap_or_default(),
         roles: m.effective_roles().into_iter().map(role_token).collect(),
         scope,
+        context_window: m.context_window,
         free: false,
         // A local override remembers the global uuid it was cloned from (set by
         // `set_session_main`); `None` on every global entry.
@@ -236,6 +237,7 @@ fn koma_free_synthetic_model(providers: &[crate::model::app_config::ProviderConn
         route: String::new(),
         roles: vec!["main"],
         scope: "global",
+        context_window: None,
         free: true,
         // The synthetic free row is not a clone of any global — no source identity.
         source_uuid: None,
@@ -312,6 +314,7 @@ pub(super) fn push_config(
             pm.model_id = source.model_id.clone();
             pm.provider = source.provider_uuid.clone();
             pm.route = source.route.clone().unwrap_or_default();
+            pm.context_window = source.context_window;
         }
         if is_koma_free_backed(m) {
             pm.free = true;

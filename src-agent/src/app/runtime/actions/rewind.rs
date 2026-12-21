@@ -4,10 +4,12 @@
 use anyhow::Result;
 
 use crate::app::mode::{Mode, RewindState};
+use crate::app::runtime::shortsend::archive_ids;
 use crate::app::runtime::stream::abort_current;
 use crate::app::state::AppState;
 use crate::dto::chat::Role;
 use crate::model::msglog;
+use crate::model::msglog::drss::Index;
 
 /// Handle `Action::OpenRewind`: build the picker from the active conversation's
 /// user messages and swap into `Mode::MessageRewind`.
@@ -66,11 +68,17 @@ pub(super) fn handle_rewind_cancel(state: &mut AppState) -> Result<()> {
 /// that, step 4 calls `msglog::truncate_after(cut_id)`, which deletes the archived
 /// `messages`/`blobs` rows `>= cut_id` and rewinds the summary watermark — the ONE
 /// place the otherwise append-only archive is pruned. `cut_id` is the sqlite id of
-/// the selected user turn: the live conversation and the sqlite archive append user
-/// messages in the same chronological order, so the Nth user message in
-/// `messages[0..idx]` lines up with the Nth entry of `user_message_ids()`. A missing
-/// id (archive out of sync / disabled) just skips the cap — the reload + watermark
-/// rails already prevent resurrection on their own.
+/// the selected user turn, resolved by CONTENT: the live body (messages excluding
+/// the leading system row) is fingerprinted against the DRSS archive index via
+/// `archive_ids`, the same 1:1 alignment `shape`/`survey` use, so the body
+/// position of the selected turn maps to its archive row. An ordinal mapping
+/// would be wrong after `/clear` (the live chat restarts at ordinal 0 while the
+/// archive still holds pre-clear rows) or `/compact` (the live chat is rewritten),
+/// and would delete history that should survive. Accepted limitation: identical
+/// repeated user turns can resolve to the wrong occurrence. A missing id
+/// (index load fails, or no content match — archive out of sync / disabled)
+/// just skips the cap — the reload + watermark rails already prevent
+/// resurrection on their own.
 pub(super) fn handle_rewind_to_message(idx: usize, state: &mut AppState) -> Result<()> {
     // 1. Fully cancel any in-flight turn so nothing can resume onto the cut history.
     //    `abort_current` now tears down the WHOLE round (stream + approval +
@@ -139,17 +147,23 @@ pub(super) fn rewind_to_vec_index(state: &mut AppState, idx: usize) -> Result<()
         *state.mode_mut() = Mode::Chat;
         return Ok(());
     };
-    // The selected message is the Nth user turn (0-based) where N = the count of
-    // User-role messages strictly before `idx`. That same N indexes the archive's
-    // ascending user-id list, giving the sqlite id of the FIRST dropped row.
-    let user_ordinal = messages[..idx]
-        .iter()
-        .filter(|m| m.role == Role::User)
-        .count();
+    // Resolve the archive cut by content: fingerprint the live body (messages
+    // excluding the leading System row, exactly as `window.rs`/`fold.rs` call
+    // `archive_ids`) against the DRSS index, so body positions align 1:1 with
+    // archive ids. The selected turn's body position accounts for the
+    // system-row offset; no offset when there is no system row.
+    let has_system = messages.first().is_some_and(|m| m.role == Role::System);
+    let body: &[crate::dto::chat::ChatMessage] = if has_system {
+        &messages[1..]
+    } else {
+        messages
+    };
+    let body_pos = if has_system { idx.saturating_sub(1) } else { idx };
     let session_dir = sess.path.clone();
-    let cut_id = msglog::user_message_ids(&session_dir)
-        .get(user_ordinal)
-        .copied();
+    let cut_id = Index::load(&session_dir)
+        .ok()
+        .and_then(|index| archive_ids(&index, body).get(body_pos).copied())
+        .flatten();
 
     // 2. Cut the live conversation + messages.json at the boundary.
     sess.conversation.truncate_to_before_index(idx);
@@ -182,4 +196,139 @@ pub(super) fn rewind_to_vec_index(state: &mut AppState, idx: usize) -> Result<()
     state.rest.fg_mut().status = "rewound - edit and press Enter to resend".into();
     *state.mode_mut() = Mode::Chat;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::conversation::Conversation;
+    use crate::model::session::Session;
+    use crate::model::settings::Settings;
+    use std::path::{Path, PathBuf};
+
+    fn temp_session_dir() -> PathBuf {
+        let path = std::env::temp_dir().join(format!("koma-rewind-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    /// Build a chat state whose live conversation and sqlite archive both hold
+    /// `users` (in order), returning the archive user ids in append order.
+    fn state_with(path: &Path, users: &[&str]) -> (AppState, Vec<i64>) {
+        let mut conversation = Conversation::new("system");
+        let mut ids = Vec::new();
+        for user in users {
+            conversation.push_user(*user);
+            ids.push(msglog::append(path, Role::User, user, None, None).unwrap());
+        }
+        let mut state = AppState::new(Mode::Chat);
+        state.rest.fg_mut().session = Some(Session::new(
+            "rewind-test".into(),
+            path.to_path_buf(),
+            "rewind-test".into(),
+            Settings::default(),
+            conversation,
+        ));
+        (state, ids)
+    }
+
+    fn append_user_live_and_archive(state: &mut AppState, path: &Path, text: &str) -> i64 {
+        state
+            .rest
+            .fg_mut()
+            .session
+            .as_mut()
+            .unwrap()
+            .conversation
+            .push_user(text);
+        msglog::append(path, Role::User, text, None, None).unwrap()
+    }
+
+    fn last_user_index(state: &AppState) -> usize {
+        state
+            .rest
+            .fg()
+            .session
+            .as_ref()
+            .unwrap()
+            .conversation
+            .messages()
+            .iter()
+            .rposition(|m| m.role == Role::User)
+            .unwrap()
+    }
+
+    #[test]
+    fn plain_rewind_keeps_rows_before_the_cut() {
+        let path = temp_session_dir();
+        let (mut state, ids) = state_with(
+            &path,
+            &[
+                "user one",
+                "user two",
+                "user three",
+                "user four",
+                "user five",
+            ],
+        );
+        // Vec index 3 is "user three" (system at 0).
+        rewind_to_vec_index(&mut state, 3).unwrap();
+        assert_eq!(msglog::user_message_ids(&path), ids[..2].to_vec());
+        let _ = std::fs::remove_dir_all(&path);
+    }
+
+    #[test]
+    fn rewind_after_clear_keeps_pre_clear_archive_rows() {
+        let path = temp_session_dir();
+        let (mut state, ids) = state_with(
+            &path,
+            &[
+                "pre-clear one",
+                "pre-clear two",
+                "pre-clear three",
+                "pre-clear four",
+                "pre-clear five",
+            ],
+        );
+        crate::app::runtime::commands::clear::handle_clear(&mut state).unwrap();
+        let new_id = append_user_live_and_archive(&mut state, &path, "post-clear prompt");
+        let idx = last_user_index(&state);
+        rewind_to_vec_index(&mut state, idx).unwrap();
+        // The rewound post-clear turn is gone; all 5 pre-clear rows survive.
+        let remaining = msglog::user_message_ids(&path);
+        assert_eq!(remaining, ids);
+        assert!(!remaining.contains(&new_id));
+        let _ = std::fs::remove_dir_all(&path);
+    }
+
+    #[test]
+    fn rewind_after_compact_keeps_archived_rows() {
+        let path = temp_session_dir();
+        let (mut state, ids) = state_with(
+            &path,
+            &[
+                "compact one",
+                "compact two",
+                "compact three",
+                "compact four",
+                "compact five",
+            ],
+        );
+        {
+            let sess = state.rest.fg_mut().session.as_mut().unwrap();
+            let (_to_summarize, kept_tail) = sess.conversation.split_for_compaction(1);
+            sess.conversation
+                .apply_compaction("summary of earlier work".into(), kept_tail);
+        }
+        crate::model::msglog::drss::drop_fold(&path).unwrap();
+        let new_id = append_user_live_and_archive(&mut state, &path, "post-compact prompt");
+        let idx = last_user_index(&state);
+        rewind_to_vec_index(&mut state, idx).unwrap();
+        // Compaction rewrote the live chat but not the archive: rewinding the
+        // new turn must leave all 5 archived user rows intact.
+        let remaining = msglog::user_message_ids(&path);
+        assert_eq!(remaining, ids);
+        assert!(!remaining.contains(&new_id));
+        let _ = std::fs::remove_dir_all(&path);
+    }
 }

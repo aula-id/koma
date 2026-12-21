@@ -160,6 +160,7 @@ fn oauth_model_entry(provider_uuid: &str) -> ModelEntry {
         roles: vec![ModelRole::Main],
         role: None,
         source_uuid: None,
+        context_window: None,
     }
 }
 
@@ -1096,6 +1097,7 @@ fn commandcode_oauth_config(model_id: &str, commandcode_chat: Option<&str>) -> A
         roles: vec![ModelRole::Main],
         role: None,
         source_uuid: None,
+        context_window: None,
     });
     config
 }
@@ -1153,6 +1155,7 @@ fn kilocode_claude_model_stays_openai() {
         roles: vec![ModelRole::Main],
         role: None,
         source_uuid: None,
+        context_window: None,
     });
     let resolved = resolve_role(&config, &Settings::default(), ModelRole::Main).unwrap();
     assert_eq!(resolved.api_type, ApiType::OpenAiCompatible);

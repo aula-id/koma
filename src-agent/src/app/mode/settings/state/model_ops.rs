@@ -236,6 +236,9 @@ impl SettingsState {
                 // re-synced when endpoints load / the user navigates the list.
                 route: m.route.clone(),
                 route_sel: 0,
+                context_window: m.context_window,
+                // Keep a non-preset stored value selectable after stepping away.
+                context_reported: m.context_window,
                 endpoints: None,
                 endpoints_loading: false,
                 endpoints_for: None,
@@ -284,6 +287,7 @@ impl SettingsState {
                 provider_uuid,
                 roles: m.roles.clone(),
                 route: m.route.clone(),
+                context_window: m.context_window,
                 session_only,
                 // A modal edit re-authors the model from its fields; it carries no
                 // clone-source (only `set_session_main`'s GUI clone sets one). A
