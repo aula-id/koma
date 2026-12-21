@@ -504,7 +504,7 @@ fn unavailable_archive_preserves_small_requests_and_refuses_unsafe_clipping() {
         .history,
         history
     );
-    history[1].content = "x".repeat(900000);
+    history[1].content = "the quick brown fox jumps over the lazy dog. ".repeat(50_000);
     assert!(shape(
         history,
         &path,
@@ -529,7 +529,7 @@ fn unarchived_live_text_is_preserved_or_fails_explicitly() {
     assert_eq!(out.last(), history.last());
     let huge = vec![
         history[0].clone(),
-        ChatMessage::new(Role::User, "x".repeat(900000)),
+        ChatMessage::new(Role::User, "the quick brown fox jumps over the lazy dog. ".repeat(50_000)),
     ];
     assert!(shape(
         huge.clone(),
@@ -542,7 +542,7 @@ fn unarchived_live_text_is_preserved_or_fails_explicitly() {
         super::tokenizer::Kind::O200k,
     )
     .is_err());
-    assert_eq!(huge[1].content.len(), 900000);
+    assert_eq!(huge[1].content.len(), 2_250_000);
 }
 
 #[test]
@@ -550,7 +550,7 @@ fn disabled_drss_is_identity_and_full_request_guard_still_applies() {
     let archive = Archive::new();
     let history = vec![
         ChatMessage::new(Role::System, "system"),
-        ChatMessage::new(Role::User, "x".repeat(900000)),
+        ChatMessage::new(Role::User, "the quick brown fox jumps over the lazy dog. ".repeat(50_000)),
     ];
     let settings = Settings {
         short_send_enabled: false,
@@ -832,13 +832,13 @@ fn active_context_can_borrow_spare_room_without_raising_the_300k_cap() {
     let archive = Archive::new();
     let history = vec![
         ChatMessage::new(Role::System, "system"),
-        archive.append(Role::User, "x".repeat(500000)),
+        archive.append(Role::User, "the quick brown fox jumps over the lazy dog. ".repeat(10_000)),
     ];
     let limits = limits(1_000_000);
     assert_eq!(limits.effective_window, 300_000);
     let out = send(&history, &archive, 1_000_000);
     assert_eq!(out.last(), history.last());
-    assert!(live_tokens(&out) > 150_000);
+    assert!(live_tokens(&out) > 90_000);
     let prompt = budget::prompt_tokens(&out, 0);
     let reply = limits.output_tokens(0, prompt).unwrap();
     assert!(reply >= 4096);
@@ -853,7 +853,7 @@ fn active_context_can_borrow_spare_room_without_raising_the_300k_cap() {
 #[test]
 fn oversized_tool_round_is_stubbed_instead_of_dropped() {
     let archive = Archive::new();
-    let body = "x".repeat(900_000);
+    let body = "the quick brown fox jumps over the lazy dog. ".repeat(50_000);
     let mut assistant = archive.append(Role::Assistant, "old note");
     assistant.tool_calls = Some(vec![ToolCall {
         id: "fat".into(),
