@@ -1,4 +1,4 @@
-export type SearchProvider = 'built_in' | 'firecrawl' | 'tavily' | 'exa'
+export type SearchProvider = 'built_in' | 'firecrawl' | 'tavily' | 'exa' | 'keenable'
 export type SearchStatus = { provider: SearchProvider; saved_keys: SearchProvider[] }
 export type SearchReply = { req_seq: number; status: SearchStatus; error: string | null }
 export const SEARCH_PROVIDERS: { id: SearchProvider; label: string; website: string }[] = [
@@ -6,6 +6,7 @@ export const SEARCH_PROVIDERS: { id: SearchProvider; label: string; website: str
   { id: 'firecrawl', label: 'Firecrawl', website: 'https://www.firecrawl.dev' },
   { id: 'tavily', label: 'Tavily', website: 'https://www.tavily.com' },
   { id: 'exa', label: 'Exa', website: 'https://exa.ai' },
+  { id: 'keenable', label: 'Keenable', website: 'https://keenable.ai' },
 ]
 export function canEnable(status: SearchStatus, provider: SearchProvider, draft: string): boolean {
   return provider === 'built_in' || !!draft.trim() || status.saved_keys.includes(provider)

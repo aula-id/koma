@@ -10,15 +10,17 @@ pub enum SearchProvider {
     Firecrawl,
     Tavily,
     Exa,
+    Keenable,
 }
 impl SearchProvider {
-    pub const ALL: [Self; 4] = [Self::BuiltIn, Self::Firecrawl, Self::Tavily, Self::Exa];
+    pub const ALL: [Self; 5] = [Self::BuiltIn, Self::Firecrawl, Self::Tavily, Self::Exa, Self::Keenable];
     pub fn label(self) -> &'static str {
         match self {
             Self::BuiltIn => "Built-in DuckDuckGo",
             Self::Firecrawl => "Firecrawl",
             Self::Tavily => "Tavily",
             Self::Exa => "Exa",
+            Self::Keenable => "Keenable",
         }
     }
 }
@@ -39,6 +41,7 @@ pub struct WebSearchConfig {
     pub firecrawl_key: SearchKey,
     pub tavily_key: SearchKey,
     pub exa_key: SearchKey,
+    pub keenable_key: SearchKey,
 }
 impl WebSearchConfig {
     pub fn key(&self, provider: SearchProvider) -> &str {
@@ -47,6 +50,7 @@ impl WebSearchConfig {
             SearchProvider::Firecrawl => &self.firecrawl_key.0,
             SearchProvider::Tavily => &self.tavily_key.0,
             SearchProvider::Exa => &self.exa_key.0,
+            SearchProvider::Keenable => &self.keenable_key.0,
         }
         .trim()
     }
@@ -72,6 +76,7 @@ impl WebSearchConfig {
                     SearchProvider::Firecrawl => &mut self.firecrawl_key,
                     SearchProvider::Tavily => &mut self.tavily_key,
                     SearchProvider::Exa => &mut self.exa_key,
+                    SearchProvider::Keenable => &mut self.keenable_key,
                     _ => unreachable!(),
                 };
                 *slot = SearchKey(trimmed);
