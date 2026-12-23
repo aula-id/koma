@@ -18,6 +18,10 @@ fn request(provider: SearchProvider, query: &str) -> (&'static str, Value) {
             "https://api.exa.ai/search",
             json!({"query":query,"numResults":8,"type":"auto","contents":{"highlights":true}}),
         ),
+        SearchProvider::Keenable => (
+            "https://api.keenable.ai/v1/search",
+            json!({"query":query,"max_results":8}),
+        ),
         SearchProvider::BuiltIn => unreachable!(),
     }
 }
@@ -68,6 +72,11 @@ fn parse(
                     .to_string(),
                 SearchProvider::Tavily => r
                     .get("content")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                SearchProvider::Keenable => r
+                    .get("snippet")
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string(),
@@ -221,6 +230,9 @@ mod tests {
                     assert_eq!(payload["type"], "auto");
                     assert_eq!(payload["contents"], json!({"highlights":true}));
                 }
+                SearchProvider::Keenable => {
+                    assert_eq!(payload["max_results"], 8);
+                }
                 _ => unreachable!(),
             }
             for status in [401, 403, 402, 429, 432, 433, 500] {
@@ -234,6 +246,9 @@ mod tests {
                 }
                 SearchProvider::Tavily => {
                     r#"{"results":[{"title":"Title","url":"https://example.com","content":"Snippet"}]}"#
+                }
+                SearchProvider::Keenable => {
+                    r#"{"results":[{"title":"Title","url":"https://example.com","snippet":"Snippet"}]}"#
                 }
                 _ => {
                     r#"{"results":[{"title":"Title","url":"https://example.com","highlights":["Snippet"]}]}"#
@@ -317,6 +332,7 @@ mod tests {
             c.firecrawl_key.0 = "test-key".into();
             c.tavily_key.0 = "test-key".into();
             c.exa_key.0 = "test-key".into();
+            c.keenable_key.0 = "test-key".into();
             assert!(perform(c, "hello".into(), endpoint, Duration::from_secs(2))
                 .unwrap()
                 .contains("no results"));
